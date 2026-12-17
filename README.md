@@ -1,8 +1,19 @@
-# 猎杀 (Predator)
+<p align="center">
+  <img src="docs/predator-badge.jpg" alt="Predator Emblem" width="220" />
+</p>
 
-> **3D Multi-Agent Autonomous Tactical Combat & Squad Coordination Arena**
->
-> **「猎杀（Predator）」—— 面向多异构地面机器人 3v3 对抗的 3D 战术博弈、协同决策与实时仿真平台。**
+<h1 align="center">猎杀 (Predator)</h1>
+
+<p align="center">
+  <b>3D Multi-Agent Autonomous Tactical Combat &amp; Squad Coordination Arena</b><br/>
+  面向多异构地面机器人 3v3 对抗的 3D 战术博弈、协同决策与实时仿真平台
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Engine-Godot%204.3%20%2B%20C%2B%2B%20OpenMP-dc2626?style=flat-square" alt="Engine" />
+  <img src="https://img.shields.io/badge/Inference-ONNX%20%3C1ms-b91c1c?style=flat-square" alt="ONNX" />
+  <img src="https://img.shields.io/badge/License-MIT-1f2937?style=flat-square" alt="License" />
+</p>
 
 ---
 
