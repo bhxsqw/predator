@@ -55,6 +55,14 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 		"info_wave_fresh": true, "info_wave_sample_accum": 0.0,
 		"info_wave_seq": 0,
 		"info_wave_snapshot": {},
+		"radar_vuln_enabled": true, "radar_mark_rate": randf_range(0.020, 0.032),
+		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
+		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
+		"dart_enabled": true, "dart_accuracy": randf_range(0.68, 0.90),
+		"dart_ammo_rem": 8, "dart_cur_win": -1,
+		"dart_win_start": [randf_range(60.0, 75.0), randf_range(205.0, 225.0)],
+		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
+		"recent_dart_hit_s": 0.0,
 	}
 
 var team_state := {
@@ -74,6 +82,14 @@ var team_state := {
 		"info_wave_decode_prob": 0.88, "info_wave_last_t": 0.0,
 		"info_wave_fresh": true, "info_wave_sample_accum": 0.0,
 		"info_wave_seq": 0, "info_wave_snapshot": {},
+		"radar_vuln_enabled": true, "radar_mark_rate": 0.025,
+		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
+		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
+		"dart_enabled": true, "dart_accuracy": 0.78,
+		"dart_ammo_rem": 8, "dart_cur_win": -1,
+		"dart_win_start": [65.0, 215.0],
+		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
+		"recent_dart_hit_s": 0.0,
 	},
 	"blue": {
 		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
@@ -91,6 +107,14 @@ var team_state := {
 		"info_wave_decode_prob": 0.88, "info_wave_last_t": 0.0,
 		"info_wave_fresh": true, "info_wave_sample_accum": 0.0,
 		"info_wave_seq": 0, "info_wave_snapshot": {},
+		"radar_vuln_enabled": true, "radar_mark_rate": 0.025,
+		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
+		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
+		"dart_enabled": true, "dart_accuracy": 0.78,
+		"dart_ammo_rem": 8, "dart_cur_win": -1,
+		"dart_win_start": [65.0, 215.0],
+		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
+		"recent_dart_hit_s": 0.0,
 	},
 }
 
@@ -166,6 +190,7 @@ func _physics_process(delta: float) -> void:
 
 	_step_virtual_heavy_tech_core(delta)
 	_step_radar_and_info_wave(delta)
+	_step_radar_vuln_and_darts(delta)
 	_step_supply_and_outpost_heal(delta)
 	_step_territories(delta)
 	_step_fortress_breach(delta)
@@ -221,6 +246,99 @@ func _step_virtual_heavy_tech_core(delta: float) -> void:
 					emit_signal("econ_notice", "", "%s虚拟重装兑换 Lv.%d 科技核心! (+%d 金币/10s%s)" % [t_lbl, lv, int(ts["tech_core_income_per_10s"]), def_s], true)
 			else:
 				ts["tech_core_progress_s"] = prog
+
+func _step_radar_vuln_and_darts(delta: float) -> void:
+	## v13.0: Official Radar Double Vulnerability ('双倍易伤') & Dart System ('飞镖系统') 1:1 with C++ engine!
+	for t_key in ["red", "blue"]:
+		var opp_key := "blue" if t_key == "red" else "red"
+		var ts: Dictionary = team_state[t_key]
+		var t_lbl := "红方" if t_key == "red" else "蓝方"
+		var o_lbl := "蓝方" if t_key == "red" else "红方"
+
+		var dbl_act: float = float(ts.get("radar_dbl_active_s", 0.0))
+		if dbl_act > 0.0:
+			ts["radar_dbl_active_s"] = maxf(0.0, dbl_act - delta)
+		var dbl_cd: float = float(ts.get("radar_dbl_cd_s", 0.0))
+		if dbl_cd > 0.0:
+			ts["radar_dbl_cd_s"] = maxf(0.0, dbl_cd - delta)
+
+		if bool(ts.get("radar_vuln_enabled", false)) and bool(ts.get("radar_on", false)) and int(ts.get("radar_dbl_total_earned", 0)) < 2:
+			var tracked_cnt := 0
+			for r in robots.values():
+				if is_instance_valid(r) and r.team == opp_key and r.is_alive and not r.weakened:
+					tracked_cnt += 1
+			if tracked_cnt > 0:
+				var prog: float = float(ts.get("radar_mark_prog", 0.0)) + float(ts.get("radar_mark_rate", 0.024)) * (0.40 + 0.25 * float(tracked_cnt)) * delta
+				if prog >= 1.0:
+					ts["radar_mark_prog"] = 0.0
+					ts["radar_dbl_charges"] = mini(2, int(ts.get("radar_dbl_charges", 0)) + 1)
+					ts["radar_dbl_total_earned"] = int(ts.get("radar_dbl_total_earned", 0)) + 1
+				else:
+					ts["radar_mark_prog"] = prog
+
+		if int(ts.get("radar_dbl_charges", 0)) > 0 and float(ts.get("radar_dbl_active_s", 0.0)) <= 0.0 and float(ts.get("radar_dbl_cd_s", 0.0)) <= 0.0 and elapsed_s >= 40.0:
+			var own_fighting := false
+			var opp_ready := 0
+			for r in robots.values():
+				if not is_instance_valid(r) or not r.is_alive:
+					continue
+				if r.team == t_key and r.time_since_combat < 3.5:
+					own_fighting = true
+				elif r.team == opp_key and not r.weakened:
+					opp_ready += 1
+			if own_fighting or opp_ready >= 2:
+				ts["radar_dbl_charges"] = int(ts["radar_dbl_charges"]) - 1
+				ts["radar_dbl_active_s"] = 30.0
+				ts["radar_dbl_cd_s"] = 45.0
+				emit_signal("econ_notice", "", "%s雷达触发全场双倍易伤! (%s承受+100%%易伤 30s)" % [t_lbl, o_lbl], true)
+
+		var r_hit: float = float(ts.get("recent_dart_hit_s", 0.0))
+		if r_hit > 0.0:
+			ts["recent_dart_hit_s"] = maxf(0.0, r_hit - delta)
+
+		if bool(ts.get("dart_enabled", false)) and int(ts.get("dart_ammo_rem", 0)) > 0:
+			var wins: Array = ts.get("dart_win_start", [65.0, 215.0])
+			var wdur: float = float(ts.get("dart_win_dur", 25.0))
+			var active_w := -1
+			for wi in range(wins.size()):
+				var ws := float(wins[wi])
+				if elapsed_s >= ws and elapsed_s <= ws + wdur:
+					active_w = wi
+					break
+			if active_w >= 0:
+				if int(ts.get("dart_cur_win", -1)) != active_w:
+					ts["dart_cur_win"] = active_w
+					ts["dart_salvo_fired"] = 0
+					ts["dart_fire_cd"] = randf_range(2.0, 3.8)
+					emit_signal("econ_notice", "", "%s飞镖发射舱门开启! (第%d轮齐射)" % [t_lbl, active_w + 1], true)
+				if int(ts.get("dart_salvo_fired", 0)) < 4 and int(ts.get("dart_ammo_rem", 0)) > 0:
+					var fcd: float = float(ts.get("dart_fire_cd", 0.0)) - delta
+					if fcd <= 0.0:
+						ts["dart_fire_cd"] = randf_range(3.2, 4.8)
+						ts["dart_salvo_fired"] = int(ts["dart_salvo_fired"]) + 1
+						ts["dart_ammo_rem"] = int(ts["dart_ammo_rem"]) - 1
+						if randf() < float(ts.get("dart_accuracy", 0.78)):
+							var ots: Dictionary = team_state[opp_key]
+							if float(ots.get("outpost_hp", 0.0)) > 0.0:
+								ots["outpost_hp"] = maxf(0.0, float(ots["outpost_hp"]) - 250.0)
+								if float(ots["outpost_hp"]) <= 0.0:
+									ots["outpost_ever_destroyed"] = true
+								emit_signal("econ_notice", "", "%s飞镖命中%s前哨站! (-250 HP, 剩余 %.0f)" % [t_lbl, o_lbl, float(ots["outpost_hp"])], true)
+							else:
+								ots["base_hp"] = maxf(0.0, float(ots["base_hp"]) - 250.0)
+								ots["base_min_hp"] = minf(float(ots.get("base_min_hp", 10000.0)), float(ots["base_hp"]))
+								if float(ots["base_hp"]) <= 4000.0:
+									ots["base_armor_open"] = true
+								if float(ots["base_hp"]) <= 0.0:
+									match_running = false
+								emit_signal("econ_notice", "", "%s飞镖命中%s基地! (-250 HP, 剩余 %.0f)" % [t_lbl, o_lbl, float(ots["base_hp"])], true)
+							ts["recent_dart_hit_s"] = 12.0
+					else:
+						ts["dart_fire_cd"] = fcd
+
+func is_team_double_vulnerable(target_team: String) -> bool:
+	var opp := "blue" if target_team == "red" else "red"
+	return float(team_state.get(opp, {}).get("radar_dbl_active_s", 0.0)) > 0.0
 
 func _step_radar_and_info_wave(delta: float) -> void:
 	## Official RMUC 2027 Own-Half Visual Radar (ego_x <= 15.0m) + Sec 5.7.4 Info Wave ('解析波')!

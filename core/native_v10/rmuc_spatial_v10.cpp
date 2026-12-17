@@ -22,8 +22,8 @@ constexpr int H = 15;
 constexpr int N = W * H; // 420
 constexpr int NUM_ROBOTS = 6; // 0..2 Red [sentry, leg_1, tunnel_1], 3..5 Blue [sentry, leg_1, tunnel_1]
 constexpr int OBS_CH = 24; // v11.2: +ch22 infantry_voice_callout (Leg<->Tun ONLY), +ch23 own_half_radar & info_wave!
-constexpr int OBS_VEC = 80; // v11.2: +vc[64..71] Infantry kill-feed/comms (0 Sentry), +vc[72..79] Info Wave & own-half invaders!
-constexpr int CRITIC_VEC = 104; // v11.2: +critic[96..103] man-adv & radar/info-wave CTDE state
+constexpr int OBS_VEC = 96; // v13.0: +vc[80..95] Radar Double Vulnerability & Dart System!
+constexpr int CRITIC_VEC = 120; // v13.0: +critic[104..119] full CTDE Radar-Vuln & Dart ground truth
 constexpr int EP_STATS_DIM = 18; // v11.4: +[16] dmg_dealt_r, +[17] dmg_taken_r for Fight-vs-Macro Scorecard
 constexpr double kPi = 3.14159265358979323846;
 
@@ -297,6 +297,25 @@ struct TeamState {
   float tech_core_cooldown_s = 8.0f;
   float tech_core_income_per_10s = 0.0f;
   float tech_core_income_timer_s = 0.0f;
+
+  // v13.0: Official Radar Double Vulnerability ('双倍易伤') & Dart System ('飞镖系统')
+  bool radar_vuln_enabled = false;
+  float radar_mark_rate = 0.0f;
+  float radar_mark_prog = 0.0f;
+  int radar_dbl_charges = 0;
+  int radar_dbl_total_earned = 0;
+  float radar_dbl_active_s = 0.0f;
+  float radar_dbl_cd_s = 0.0f;
+
+  bool dart_enabled = false;
+  float dart_accuracy = 0.0f;
+  int dart_ammo_rem = 0;
+  int dart_cur_win = -1;
+  float dart_win_start[2] = {65.0f, 215.0f};
+  float dart_win_dur = 25.0f;
+  int dart_salvo_fired = 0;
+  float dart_fire_cd = 0.0f;
+  float recent_dart_hit_s = 0.0f;
 };
 
 struct MatchEnv {
@@ -319,6 +338,9 @@ struct MatchEnv {
   bool eval_aim_override_active = false;
   float eval_red_aim = 1.0f;
   float eval_blue_aim = 1.0f;
+  // v13.0 eval overrides: -1 = domain-randomized, 0 = force OFF, 1 = force ON (strong)
+  int eval_radar_vuln_mode = -1;
+  int eval_dart_mode = -1;
 
   // Step diagnostics for quantitative auditing
   float step_crossfire_shots_r = 0.0f;
@@ -550,6 +572,54 @@ struct MatchEnv {
       for (int ek = 0; ek < 3; ++ek) {
         team[ti].radar_own_half_cell[ek] = -1;
         team[ti].radar_own_half_age[ek] = 99.0f;
+      }
+      // v13.0: Radar Double Vulnerability ('双倍易伤') domain randomization
+      if (eval_radar_vuln_mode == 0 || !team[ti].radar_on) {
+        team[ti].radar_vuln_enabled = false;
+        team[ti].radar_mark_rate = 0.0f;
+      } else if (eval_radar_vuln_mode == 1) {
+        team[ti].radar_vuln_enabled = true;
+        team[ti].radar_mark_rate = 0.028f;
+      } else {
+        float uv = rng.uniform();
+        if (uv < 0.22f) {
+          team[ti].radar_vuln_enabled = false;
+          team[ti].radar_mark_rate = 0.0f;
+        } else if (uv < 0.62f) {
+          team[ti].radar_vuln_enabled = true;
+          team[ti].radar_mark_rate = rng.uniform(0.011f, 0.020f);
+        } else {
+          team[ti].radar_vuln_enabled = true;
+          team[ti].radar_mark_rate = rng.uniform(0.022f, 0.036f);
+        }
+      }
+      // v13.0: Dart System ('飞镖系统') domain randomization (full match mode == 1)
+      team[ti].dart_win_start[0] = rng.uniform(55.0f, 85.0f);
+      team[ti].dart_win_start[1] = rng.uniform(195.0f, 245.0f);
+      team[ti].dart_win_dur = 25.0f;
+      if (mode == 0 || eval_dart_mode == 0) {
+        team[ti].dart_enabled = false;
+        team[ti].dart_ammo_rem = 0;
+        team[ti].dart_accuracy = 0.0f;
+      } else if (eval_dart_mode == 1) {
+        team[ti].dart_enabled = true;
+        team[ti].dart_ammo_rem = 8;
+        team[ti].dart_accuracy = 0.85f;
+      } else {
+        float ud = rng.uniform();
+        if (ud < 0.30f) {
+          team[ti].dart_enabled = false;
+          team[ti].dart_ammo_rem = 0;
+          team[ti].dart_accuracy = 0.0f;
+        } else if (ud < 0.65f) {
+          team[ti].dart_enabled = true;
+          team[ti].dart_ammo_rem = 8;
+          team[ti].dart_accuracy = rng.uniform(0.30f, 0.62f);
+        } else {
+          team[ti].dart_enabled = true;
+          team[ti].dart_ammo_rem = 8;
+          team[ti].dart_accuracy = rng.uniform(0.72f, 0.96f);
+        }
       }
       init_virtual_heavy(team[ti]);
     }
@@ -802,6 +872,8 @@ struct MatchEnv {
     // Official RMUC 2027 defense stacking cap: additive across sources capped strictly at 50% (except Sentry enh_defense = 99%)
     def = enh_def ? 0.99f : std::min(0.50f, def);
     if (is_breaching_enemy_fortress(r)) vuln = std::max(vuln, 1.00f);
+    // v13.0: Official Radar Double Vulnerability (+100% vulnerability while opponent's Double-Vuln window is active!)
+    if (team[1 - r.team].radar_dbl_active_s > 0.0f) vuln += 1.00f;
 
     float mult = std::max(0.01f, 1.0f - def + vuln);
     return mult;
@@ -1304,6 +1376,76 @@ struct MatchEnv {
                 ts.tech_core_cooldown_s = 18.0f; // official cooldown between Tech Core tiers
                 // Immediately unlock higher Infantry level caps if XP already accumulated!
                 for (int k = 1; k < 3; ++k) sync_infantry_level(rob[ti * 3 + k], true);
+              }
+            }
+          }
+        }
+        // v13.0: Radar Double Vulnerability ('双倍易伤') progression & trigger
+        if (ts.radar_dbl_active_s > 0.0f) ts.radar_dbl_active_s = std::max(0.0f, ts.radar_dbl_active_s - dt);
+        if (ts.radar_dbl_cd_s > 0.0f) ts.radar_dbl_cd_s = std::max(0.0f, ts.radar_dbl_cd_s - dt);
+        if (ts.radar_vuln_enabled && ts.radar_dbl_total_earned < 2) {
+          int opp_t = 1 - ti;
+          int tracked_cnt = 0;
+          for (int ek = 0; ek < 3; ++ek) {
+            const Robot& er = rob[opp_t * 3 + ek];
+            if (!er.alive) continue;
+            if (ts.radar_own_half_age[ek] < 2.5f || !er.weakened) tracked_cnt += 1;
+          }
+          if (tracked_cnt > 0) {
+            ts.radar_mark_prog += ts.radar_mark_rate * (0.40f + 0.25f * static_cast<float>(tracked_cnt)) * dt;
+            if (ts.radar_mark_prog >= 1.0f) {
+              ts.radar_mark_prog = 0.0f;
+              ts.radar_dbl_charges = std::min(2, ts.radar_dbl_charges + 1);
+              ts.radar_dbl_total_earned += 1;
+            }
+          }
+        }
+        if (ts.radar_dbl_charges > 0 && ts.radar_dbl_active_s <= 0.0f && ts.radar_dbl_cd_s <= 0.0f && t >= 40.0f) {
+          bool own_fighting = false;
+          int opp_alive_ready = 0;
+          int opp_t = 1 - ti;
+          for (int k = 0; k < 3; ++k) {
+            if (rob[ti * 3 + k].alive && rob[ti * 3 + k].time_since_combat < 3.5f) own_fighting = true;
+            if (rob[opp_t * 3 + k].alive && !rob[opp_t * 3 + k].weakened) opp_alive_ready += 1;
+          }
+          if (own_fighting || opp_alive_ready >= 2) {
+            ts.radar_dbl_charges -= 1;
+            ts.radar_dbl_active_s = 30.0f;
+            ts.radar_dbl_cd_s = 45.0f;
+          }
+        }
+        // v13.0: Dart System ('飞镖系统') hatch windows & outpost/base burst strikes
+        if (ts.recent_dart_hit_s > 0.0f) ts.recent_dart_hit_s = std::max(0.0f, ts.recent_dart_hit_s - dt);
+        if (ts.dart_enabled && ts.dart_ammo_rem > 0) {
+          int active_w = -1;
+          for (int w = 0; w < 2; ++w) {
+            if (t >= ts.dart_win_start[w] && t <= ts.dart_win_start[w] + ts.dart_win_dur) {
+              active_w = w;
+              break;
+            }
+          }
+          if (active_w >= 0) {
+            if (ts.dart_cur_win != active_w) {
+              ts.dart_cur_win = active_w;
+              ts.dart_salvo_fired = 0;
+              ts.dart_fire_cd = rng.uniform(2.0f, 3.8f);
+            }
+            if (ts.dart_salvo_fired < 4 && ts.dart_ammo_rem > 0) {
+              ts.dart_fire_cd -= dt;
+              if (ts.dart_fire_cd <= 0.0f) {
+                ts.dart_fire_cd = rng.uniform(3.2f, 4.8f);
+                ts.dart_salvo_fired += 1;
+                ts.dart_ammo_rem -= 1;
+                if (rng.uniform() < ts.dart_accuracy) {
+                  int opp_t = 1 - ti;
+                  if (team[opp_t].outpost_hp > 0.0f) {
+                    team[opp_t].outpost_hp = std::max(0.0f, team[opp_t].outpost_hp - 250.0f);
+                  } else {
+                    team[opp_t].base_hp = std::max(0.0f, team[opp_t].base_hp - 250.0f);
+                    team[opp_t].base_min_hp = std::min(team[opp_t].base_min_hp, team[opp_t].base_hp);
+                  }
+                  ts.recent_dart_hit_s = 12.0f;
+                }
               }
             }
           }
@@ -2507,6 +2649,32 @@ struct MatchEnv {
         for (int z = 0; z < 6; ++z) vc[vi++] = 0.0f;
       }
       vc[vi++] = team[for_team].radar_on ? (static_cast<float>(own_half_invaders) / 3.0f) : 0.0f;
+      // v13.0 [80..95]: Official Radar Double Vulnerability ('双倍易伤') & Dart System ('飞镖系统')
+      auto dart_hatch_signal = [&](int tm_i) -> float {
+        const TeamState& dts = team[tm_i];
+        if (!dts.dart_enabled || dts.dart_ammo_rem <= 0) return 0.0f;
+        for (int w = 0; w < 2; ++w) {
+          if (t >= dts.dart_win_start[w] && t <= dts.dart_win_start[w] + dts.dart_win_dur) return 1.0f;
+          if (t >= dts.dart_win_start[w] - 15.0f && t < dts.dart_win_start[w]) return 0.5f;
+        }
+        return 0.0f;
+      };
+      vc[vi++] = std::clamp(team[for_team].radar_mark_prog, 0.0f, 1.0f);
+      vc[vi++] = static_cast<float>(team[for_team].radar_dbl_charges) * 0.5f;
+      vc[vi++] = (team[for_team].radar_dbl_active_s > 0.0f) ? 1.0f : 0.0f;
+      vc[vi++] = std::clamp(team[for_team].radar_dbl_active_s / 30.0f, 0.0f, 1.0f);
+      vc[vi++] = (team[opp].radar_dbl_active_s > 0.0f) ? 1.0f : 0.0f;
+      vc[vi++] = std::clamp(team[opp].radar_dbl_active_s / 30.0f, 0.0f, 1.0f);
+      vc[vi++] = static_cast<float>(team[opp].radar_dbl_charges) * 0.5f;
+      vc[vi++] = team[for_team].dart_enabled ? 1.0f : 0.0f;
+      vc[vi++] = dart_hatch_signal(for_team);
+      vc[vi++] = static_cast<float>(team[for_team].dart_ammo_rem) / 8.0f;
+      vc[vi++] = (team[opp].outpost_hp <= 0.0f) ? 1.0f : 0.0f;
+      vc[vi++] = dart_hatch_signal(opp);
+      vc[vi++] = static_cast<float>(team[opp].dart_ammo_rem) / 8.0f;
+      vc[vi++] = std::clamp(team[for_team].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
+      vc[vi++] = std::clamp(team[opp].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
+      vc[vi++] = 0.5f * ((team[for_team].radar_vuln_enabled ? 1.0f : 0.0f) + (team[for_team].dart_enabled ? 1.0f : 0.0f));
     }
   }
 
@@ -2585,6 +2753,23 @@ struct MatchEnv {
     out[idx++] = team[opp].radar_on ? 1.0f : 0.0f;
     out[idx++] = is_info_wave_fresh(for_team) ? 1.0f : 0.0f;
     out[idx++] = is_info_wave_fresh(opp) ? 1.0f : 0.0f;
+    // v13.0 [104..119]: Full CTDE Radar Double Vulnerability & Dart System ground truth
+    out[idx++] = team[for_team].radar_vuln_enabled ? 1.0f : 0.0f;
+    out[idx++] = team[opp].radar_vuln_enabled ? 1.0f : 0.0f;
+    out[idx++] = std::clamp(team[for_team].radar_mark_prog, 0.0f, 1.0f);
+    out[idx++] = std::clamp(team[opp].radar_mark_prog, 0.0f, 1.0f);
+    out[idx++] = static_cast<float>(team[for_team].radar_dbl_charges) * 0.5f;
+    out[idx++] = static_cast<float>(team[opp].radar_dbl_charges) * 0.5f;
+    out[idx++] = std::clamp(team[for_team].radar_dbl_active_s / 30.0f, 0.0f, 1.0f);
+    out[idx++] = std::clamp(team[opp].radar_dbl_active_s / 30.0f, 0.0f, 1.0f);
+    out[idx++] = team[for_team].dart_enabled ? 1.0f : 0.0f;
+    out[idx++] = team[opp].dart_enabled ? 1.0f : 0.0f;
+    out[idx++] = team[for_team].dart_accuracy;
+    out[idx++] = team[opp].dart_accuracy;
+    out[idx++] = static_cast<float>(team[for_team].dart_ammo_rem) / 8.0f;
+    out[idx++] = static_cast<float>(team[opp].dart_ammo_rem) / 8.0f;
+    out[idx++] = std::clamp(team[for_team].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
+    out[idx++] = std::clamp(team[opp].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
   }
 
   // Advance one macro step (decision_dt = 1.0s = 10 x 0.1s physics substeps) and compute Red rewards [3]
@@ -2719,8 +2904,8 @@ struct MatchEnv {
         bool in_own_sup = (g_map.zone_bits[rob[k].cell] & Z_RED_SUP) != 0;
         bool need_ammo_k = (k > 0) ? (rob[k].ammo < 45.0f && team[0].gold >= 100.0f)
                                    : (rob[k].ammo < 80.0f && rob[k].free_ammo_bank >= 40.0f);
-        if (in_own_sup && (rob[k].hp >= rob[k].max_hp * 0.90f) && !need_ammo_k && rob[k].time_since_combat >= 3.0f) {
-          sup_afk_pen = -0.09f;
+        if (in_own_sup && (rob[k].hp >= rob[k].max_hp * 0.85f) && !need_ammo_k && rob[k].time_since_combat >= 1.5f) {
+          sup_afk_pen = -0.18f;
         } else if (k > 0 && rob[k].ammo <= 0.5f && team[0].gold >= 100.0f && !on_opp_fort_obj) {
           sup_afk_pen = -0.08f;
         }
@@ -2881,6 +3066,14 @@ void rmuc_v10_set_eval_aim(void* ptr, float red_aim, float blue_aim) {
       env.team[0].aim_skill = red_aim;
       env.team[1].aim_skill = blue_aim;
     }
+  }
+}
+
+void rmuc_v10_set_eval_mechs(void* ptr, int radar_vuln_mode, int dart_mode) {
+  auto* pool = static_cast<rmuc_v10::VecEnvPool*>(ptr);
+  for (auto& env : pool->envs) {
+    env.eval_radar_vuln_mode = radar_vuln_mode;
+    env.eval_dart_mode = dart_mode;
   }
 }
 

@@ -43,7 +43,7 @@ V10_W = 28
 V10_H = 15
 V10_N = V10_W * V10_H  # 420
 V10_OBS_CH = 24
-V10_OBS_VEC = 80
+V10_OBS_VEC = 96
 XP_THRESHOLDS_V11 = (0.0, 550.0, 1100.0, 1650.0, 2200.0, 2750.0, 3300.0, 3850.0, 4400.0, 5000.0)
 V11_GRU_DIM = 64
 V10_N_SECTORS = 98
@@ -1696,6 +1696,39 @@ class SpatialV10PolicyBackend:
             for _ in range(6):
                 vc[vi] = 0.0; vi += 1
         vc[vi] = (float(own_half_invaders) / 3.0) if radar_on else 0.0; vi += 1
+        # v13.0 [80..95]: Official Radar Double Vulnerability ('双倍易伤') & Dart System ('飞镖系统')
+        def _dart_hatch_sig(t_dict: Dict[str, Any]) -> float:
+            if not bool(t_dict.get("dart_enabled", False)) or int(t_dict.get("dart_ammo_rem", 0)) <= 0:
+                return 0.0
+            wins = t_dict.get("dart_win_start", [65.0, 215.0])
+            wdur = float(t_dict.get("dart_win_dur", 25.0))
+            if isinstance(wins, list):
+                for ws in wins:
+                    wsf = float(ws)
+                    if elapsed_s >= wsf and elapsed_s <= wsf + wdur:
+                        return 1.0
+                    if elapsed_s >= wsf - 15.0 and elapsed_s < wsf:
+                        return 0.5
+            return 0.0
+
+        own_dbl_act = float(own_t.get("radar_dbl_active_s", 0.0))
+        opp_dbl_act = float(opp_t.get("radar_dbl_active_s", 0.0))
+        vc[vi] = max(0.0, min(1.0, float(own_t.get("radar_mark_prog", 0.0)))); vi += 1
+        vc[vi] = float(own_t.get("radar_dbl_charges", 0)) * 0.5; vi += 1
+        vc[vi] = 1.0 if own_dbl_act > 0.0 else 0.0; vi += 1
+        vc[vi] = max(0.0, min(1.0, own_dbl_act / 30.0)); vi += 1
+        vc[vi] = 1.0 if opp_dbl_act > 0.0 else 0.0; vi += 1
+        vc[vi] = max(0.0, min(1.0, opp_dbl_act / 30.0)); vi += 1
+        vc[vi] = float(opp_t.get("radar_dbl_charges", 0)) * 0.5; vi += 1
+        vc[vi] = 1.0 if bool(own_t.get("dart_enabled", False)) else 0.0; vi += 1
+        vc[vi] = _dart_hatch_sig(own_t); vi += 1
+        vc[vi] = float(own_t.get("dart_ammo_rem", 0)) / 8.0; vi += 1
+        vc[vi] = 1.0 if float(opp_t.get("outpost_hp", 1000.0)) <= 0.0 else 0.0; vi += 1
+        vc[vi] = _dart_hatch_sig(opp_t); vi += 1
+        vc[vi] = float(opp_t.get("dart_ammo_rem", 0)) / 8.0; vi += 1
+        vc[vi] = max(0.0, min(1.0, float(own_t.get("recent_dart_hit_s", 0.0)) / 12.0)); vi += 1
+        vc[vi] = max(0.0, min(1.0, float(opp_t.get("recent_dart_hit_s", 0.0)) / 12.0)); vi += 1
+        vc[vi] = 0.5 * ((1.0 if bool(own_t.get("radar_vuln_enabled", False)) else 0.0) + (1.0 if bool(own_t.get("dart_enabled", False)) else 0.0)); vi += 1
         assert vi == V10_OBS_VEC, f"Expected {V10_OBS_VEC}D ego vec, built {vi}D"
 
         sp = np.nan_to_num(sp_flat.reshape(1, V10_OBS_CH, V10_W, V10_H), nan=0.0, posinf=0.0, neginf=0.0)
@@ -1847,12 +1880,12 @@ def serve(
     sentry_dir: Path,
     infantry_dir: Path,
     commit_window_s: float = 4.5,
-    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v12_1_spatial_league",
+    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v13_0_predator_league",
     v10_temp: float = 0.22,
 ) -> None:
     v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(v10_dir)
-    if not v10_onnx_files and v10_dir.name == "v12_1_spatial_league":
-        for cand_name in ("v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
+    if not v10_onnx_files and v10_dir.name == "v13_0_predator_league":
+        for cand_name in ("v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
             fb_dir = SENTRY_RL_ROOT / "pretrained" / cand_name
             v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(fb_dir)
             if v10_onnx_files:
@@ -2084,7 +2117,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=19827)
-    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v12_1_spatial_league")
+    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v13_0_predator_league")
     ap.add_argument("--v10-temp", type=float, default=0.18)
     ap.add_argument("--model-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_sentry")
     ap.add_argument("--infantry-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_infantry")

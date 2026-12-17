@@ -1474,6 +1474,8 @@ func get_effective_damage_mult() -> float:
 	def_bonus = 0.99 if enh_def else minf(0.50, def_bonus)
 	if MatchRules.is_breaching_enemy_fortress(self):
 		vuln = maxf(vuln, 1.00)
+	if MatchRules.is_team_double_vulnerable(team):
+		vuln += 1.00
 	return maxf(0.01, 1.0 - def_bonus + vuln)
 
 func apply_infantry_level_stats(grant_hp_delta: bool = true) -> void:

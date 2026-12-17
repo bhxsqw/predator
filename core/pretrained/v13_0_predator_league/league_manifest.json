@@ -1,0 +1,30 @@
+{
+  "version": "v13.0",
+  "created": "2026-12-17",
+  "styles": [
+    {
+      "name": "predator_apex_v13",
+      "onnx": "predator_apex_v13.onnx",
+      "source_ckpt": "checkpoints/v13_0_predator_apex/best.pt",
+      "obs_vec_dim": 96,
+      "num_experts": 4,
+      "role": "4-Expert GRU-Routed PredatorMoE flagship (TOTAL 79.3, Greedy 79.2% win, K/D 1.33, DmgTr 1.04, 71.9% vs FixedLeague, 75.0% No-Mech, 62.5% Full-Mech Radar-Vuln+Darts, dynamic router sw=0.117)"
+    },
+    {
+      "name": "brawler_v12_1",
+      "onnx": "brawler_v12_1.onnx",
+      "source_ckpt": "checkpoints/v12_1_brawler/latest.pt",
+      "obs_vec_dim": 80,
+      "num_experts": 1,
+      "role": "8/8 WARN_OK wide-spread high-pressure brawler (TOTAL 72.3, Macro 93.5, Div 97.1, 70.8% win, 62.5% vs Pro-20Hz-Aim)"
+    },
+    {
+      "name": "anchor_v12_1",
+      "onnx": "anchor_v12_1.onnx",
+      "source_ckpt": "checkpoints/v12_1_anchor/best.pt",
+      "obs_vec_dim": 80,
+      "num_experts": 1,
+      "role": "8/8 WARN_OK tactical anchor (Fight 70.4, Greedy K/D 1.51, DmgTr 1.04, 62.5% vs Pro-20Hz-Aim)"
+    }
+  ]
+}

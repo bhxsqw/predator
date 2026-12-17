@@ -78,6 +78,10 @@ class SpatialTrainConfig:
     # Win-gated JSD behavioral diversity for Exploiters (0.0 for normal Main Squad)
     novelty_refs: List[str] = field(default_factory=list)
     novelty_coef: float = 0.0
+    # v13.0 PredatorMoE: End-to-end GRU-driven soft tactical formation router & PFSP PSRO opponent weighting
+    num_experts: int = 1
+    router_mi_coef: float = 0.015
+    pfsp_beta: float = 1.5
     # Optional warm-start checkpoint
     resume_ckpt: Optional[str] = None
     reset_econ_head: bool = False  # Re-init econ_head unbiased when entering full match (pure +-1 trade-off learning!)
@@ -363,11 +367,32 @@ class SpatialSquadTrainer:
         self.env = SpatialVecEnvV10(num_envs=cfg.num_envs, seed=cfg.seed)
         if cfg.pure_win_reward:
             self.env.set_pure_win(True)
-        self.model = SpatialSquadActorCritic().to(self.device)
+        self.model = SpatialSquadActorCritic(
+            obs_ch=OBS_CH,
+            obs_vec=OBS_VEC,
+            critic_vec=CRITIC_VEC,
+            num_experts=cfg.num_experts,
+        ).to(self.device)
         if cfg.resume_ckpt:
             ck = torch.load(cfg.resume_ckpt, map_location=self.device, weights_only=False)
-            self.model.load_state_dict(ck["model_state_dict"])
-            print(f"[Resume] Loaded weights from {cfg.resume_ckpt}", flush=True)
+            sd = ck["model_state_dict"]
+            cur_sd = self.model.state_dict()
+            patched = {}
+            for k, v in sd.items():
+                if k not in cur_sd:
+                    continue
+                if v.shape == cur_sd[k].shape:
+                    patched[k] = v
+                elif v.ndim == 2 and v.shape[0] == cur_sd[k].shape[0] and v.shape[1] < cur_sd[k].shape[1]:
+                    # Zero-pad expanded input columns (e.g. 80D -> 96D Radar-Vuln/Darts or 104D -> 120D CTDE critic!)
+                    w_new = torch.zeros_like(cur_sd[k])
+                    w_new[:, : v.shape[1]] = v
+                    patched[k] = w_new
+            missing, unexpected = self.model.load_state_dict(patched, strict=False)
+            print(
+                f"[Resume] Loaded weights from {cfg.resume_ckpt} (matched={len(patched)}, missing={len(missing)})",
+                flush=True,
+            )
         if cfg.reset_econ_head:
             nn.init.orthogonal_(self.model.econ_head.weight, gain=0.05)
             nn.init.zeros_(self.model.econ_head.bias)
@@ -434,13 +459,19 @@ class SpatialSquadTrainer:
 
         # Assign Blue opponent per env: -1=scripted, 0..F-1=fixed_opp, F..=sp_pool
         opp_source = np.full(E, -1, dtype=np.int32)
+        fixed_opp_win_ema = np.full(max(1, len(self.fixed_opp_models)), 0.50, dtype=np.float64)
 
         def _assign_opp(e_idx: int, global_step: int) -> None:
             n_fix = len(self.fixed_opp_models)
             n_sp = len(self.sp_models)
             u = self.rng.random()
             if n_fix > 0 and u < cfg.fixed_opponent_prob:
-                opp_source[e_idx] = int(self.rng.integers(0, n_fix))
+                if n_fix > 1 and cfg.pfsp_beta > 0.0:
+                    w_pfsp = np.power(np.clip(1.05 - fixed_opp_win_ema[:n_fix], 0.08, 1.05), cfg.pfsp_beta)
+                    probs = w_pfsp / np.sum(w_pfsp)
+                    opp_source[e_idx] = int(self.rng.choice(n_fix, p=probs))
+                else:
+                    opp_source[e_idx] = int(self.rng.integers(0, n_fix))
             elif n_sp > 0 and global_step >= cfg.self_play_start_step and u < (cfg.fixed_opponent_prob + cfg.self_play_prob):
                 opp_source[e_idx] = n_fix + int(self.rng.integers(0, n_sp))
             else:
@@ -547,6 +578,9 @@ class SpatialSquadTrainer:
                     st = ep_stats[e]
                     w = int(round(float(st[1])))
                     win_f = 1.0 if w == 0 else (0.5 if w < 0 else 0.0)
+                    osrc_e = int(opp_source[e])
+                    if 0 <= osrc_e < len(self.fixed_opp_models):
+                        fixed_opp_win_ema[osrc_e] = 0.92 * fixed_opp_win_ema[osrc_e] + 0.08 * win_f
                     recent_wins.append(win_f)
                     recent_spreads.append(float(st[5]))
                     recent_xfs.append(float(st[6]))
@@ -612,6 +646,9 @@ class SpatialSquadTrainer:
             self.model.train()
             mb_size = max(64, B // cfg.num_minibatches)
             ent_vals = []
+            moe_usage_acc = None
+            moe_std_acc = 0.0
+            moe_usage_cnt = 0
             use_amp = (self.device.type == "cuda")
             for _ in range(cfg.ppo_epochs):
                 perm = self.rng.permutation(B)
@@ -642,6 +679,20 @@ class SpatialSquadTrainer:
                         v_loss = 0.5 * torch.max((new_v.float() - mb_ret) ** 2, (v_clip - mb_ret) ** 2).mean()
                         ent_mean = ent.float().mean()
                         loss = pg_loss + cfg.vf_coef * v_loss - ent_now * ent_mean
+                        # v13.0 PredatorMoE Sharp Mutual Information regularizer:
+                        # Minimizing (1.20 * H_cond - 1.50 * H_marg) has its unique global optimum at
+                        # sharp, decisive per-state dynamic switching (low H_cond) with balanced multi-expert
+                        # utilization across match situations (high H_marg) — prevents both uniform averaging & collapse!
+                        rw = self.model._last_router_weights
+                        if rw is not None and cfg.router_mi_coef > 0.0:
+                            w_mean = rw.mean(dim=0)
+                            h_marg = -(w_mean * torch.log(w_mean + 1e-8)).sum()
+                            h_cond = -(rw * torch.log(rw + 1e-8)).sum(dim=-1).mean()
+                            loss = loss + cfg.router_mi_coef * (1.20 * h_cond - 1.50 * h_marg)
+                            w_np = w_mean.detach().cpu().numpy()
+                            moe_usage_acc = w_np if moe_usage_acc is None else (moe_usage_acc + w_np)
+                            moe_std_acc += float(rw.detach().std(dim=0).mean().item())
+                            moe_usage_cnt += 1
 
                     self.optimizer.zero_grad(set_to_none=True)
                     loss.backward()
@@ -671,10 +722,15 @@ class SpatialSquadTrainer:
                 bb_m = float(np.mean(recent_bbs[-120:])) if recent_bbs else 0.0
                 hl_m = float(np.mean(recent_heals[-120:])) if recent_heals else 0.0
                 jsd_str = f" | jsd={float(np.mean(recent_jsds[-120:])):.3f}" if recent_jsds else ""
+                moe_str = ""
+                if moe_usage_acc is not None and moe_usage_cnt > 0:
+                    mu = moe_usage_acc / float(moe_usage_cnt)
+                    msw = moe_std_acc / float(moe_usage_cnt)
+                    moe_str = " | moe=[" + ",".join(f"{x:.2f}" for x in mu) + f"] sw={msw:.2f}"
                 print(
                     f"[Upd {upd:4d}/{num_updates}] step={global_step:8d} | SPS={sps:7.0f} "
                     f"| win={w_m*100:5.1f}% | spread={sp_m:4.2f}m | xf={xf_m*100:4.1f}% | bb={bb_m*100:4.1f}% "
-                    f"| heal={hl_m:4.2f} | ent={np.mean(ent_vals):.2f} | sp={len(self.sp_models)}{jsd_str}",
+                    f"| heal={hl_m:4.2f} | ent={np.mean(ent_vals):.2f} | sp={len(self.sp_models)}{jsd_str}{moe_str}",
                     flush=True,
                 )
 

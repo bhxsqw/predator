@@ -24,12 +24,14 @@ def _ortho_init(module: nn.Module, gain: float = 1.0) -> None:
 
 
 def arch_from_ckpt(ckpt_arch: Dict[str, object]) -> Dict[str, object]:
-    """Normalize saved checkpoint `arch` dict with full backward compatibility for legacy v10 checkpoints."""
+    """Normalize saved checkpoint `arch` dict with full backward compatibility for legacy v10/v11/v12 checkpoints."""
     arch: Dict[str, object] = {k: v for k, v in ckpt_arch.items() if k != "num_sectors"}
     if "use_fine_cell" not in arch:
         arch["use_fine_cell"] = False
     if "use_gru" not in arch:
         arch["use_gru"] = False
+    if "num_experts" not in arch:
+        arch["num_experts"] = 1
     return arch
 
 
@@ -57,14 +59,15 @@ class SpatialSquadActorCritic(nn.Module):
     def __init__(
         self,
         obs_ch: int = 24,
-        obs_vec: int = 80,
-        critic_vec: int = 104,
+        obs_vec: int = 96,
+        critic_vec: int = 120,
         base_ch: int = 40,
         key_dim: int = 48,
         hid: int = 96,
         gru_dim: int = 64,
         use_fine_cell: bool = True,
         use_gru: bool = True,
+        num_experts: int = 1,
     ) -> None:
         super().__init__()
         self.obs_ch = int(obs_ch)
@@ -77,6 +80,8 @@ class SpatialSquadActorCritic(nn.Module):
         self.fine_key_dim = 48
         self.use_fine_cell = bool(use_fine_cell)
         self.use_gru = bool(use_gru)
+        self.num_experts = max(1, int(num_experts))
+        self._last_router_weights: Optional[torch.Tensor] = None
 
         self.arch: Dict[str, object] = {
             "obs_ch": self.obs_ch,
@@ -88,6 +93,7 @@ class SpatialSquadActorCritic(nn.Module):
             "gru_dim": self.gru_dim,
             "use_fine_cell": self.use_fine_cell,
             "use_gru": self.use_gru,
+            "num_experts": self.num_experts,
             "num_sectors": N_SECTORS,
         }
 
@@ -150,12 +156,26 @@ class SpatialSquadActorCritic(nn.Module):
             head_ctx_dim = self.base_ch * 2 + 96
             critic_in_dim = self.critic_vec + self.base_ch * 2
 
-        # Stage A macro-sector query
-        self.query_proj = nn.Sequential(
-            nn.Linear(head_ctx_dim, self.hid if self.use_gru else 96),
-            nn.SiLU(),
-            nn.Linear(self.hid if self.use_gru else 96, self.key_dim),
-        )
+        # Stage A macro-sector query (single head or v13.0 PredatorMoE K-expert soft-routed tactical heads!)
+        if self.num_experts > 1:
+            self.moe_router = nn.Sequential(
+                nn.Linear(head_ctx_dim, 64),
+                nn.LayerNorm(64),
+                nn.SiLU(),
+                nn.Linear(64, self.num_experts),
+            )
+            self.query_proj = nn.Sequential(
+                nn.Linear(head_ctx_dim, self.hid),
+                nn.SiLU(),
+                nn.Linear(self.hid, self.num_experts * self.key_dim),
+            )
+        else:
+            self.moe_router = None
+            self.query_proj = nn.Sequential(
+                nn.Linear(head_ctx_dim, self.hid if self.use_gru else 96),
+                nn.SiLU(),
+                nn.Linear(self.hid if self.use_gru else 96, self.key_dim),
+            )
         self.logit_scale = nn.Parameter(torch.tensor(1.0 / (self.key_dim ** 0.5), dtype=torch.float32))
 
         # Stage B: Within-sector 1m fine-cell pointer (CNN feature map + raw skip from key tactical channels)
@@ -169,7 +189,7 @@ class SpatialSquadActorCritic(nn.Module):
             self.fine_query_proj = nn.Sequential(
                 nn.Linear(head_ctx_dim, self.hid),
                 nn.SiLU(),
-                nn.Linear(self.hid, self.fine_key_dim),
+                nn.Linear(self.hid, self.num_experts * self.fine_key_dim),
             )
 
         self.head_mlp = nn.Sequential(
@@ -177,9 +197,9 @@ class SpatialSquadActorCritic(nn.Module):
             nn.LayerNorm(128),
             nn.SiLU(),
         )
-        self.stance_head = nn.Linear(128, 6)
-        self.intent_head = nn.Linear(128, 3)
-        self.econ_head = nn.Linear(128, 3)
+        self.stance_head = nn.Linear(128, self.num_experts * 6)
+        self.intent_head = nn.Linear(128, self.num_experts * 3)
+        self.econ_head = nn.Linear(128, self.num_experts * 3)
 
         self.critic = nn.Sequential(
             nn.Linear(critic_in_dim, 256),
@@ -208,6 +228,8 @@ class SpatialSquadActorCritic(nn.Module):
         _ortho_init(self.stance_head, gain=0.05)
         _ortho_init(self.intent_head, gain=0.05)
         _ortho_init(self.econ_head, gain=0.05)
+        if self.moe_router is not None:
+            _ortho_init(self.moe_router[-1], gain=0.05)
         _ortho_init(self.critic[-1], gain=1.0)
 
     def mask_fine_logits_for_sector(
@@ -239,6 +261,7 @@ class SpatialSquadActorCritic(nn.Module):
         stance_mask: torch.Tensor,
         econ_mask: torch.Tensor,
         h_in: Optional[torch.Tensor] = None,
+        forced_expert: Optional[int] = None,
     ) -> Tuple[
         torch.Tensor,  # sec_logits    [B, 98]
         torch.Tensor,  # fine_logits   [B, 420]
@@ -249,6 +272,10 @@ class SpatialSquadActorCritic(nn.Module):
         torch.Tensor,  # h_out         [B, gru_dim]
     ]:
         B = spatial.shape[0]
+        if spatial.shape[1] > self.obs_ch:
+            spatial = spatial[:, : self.obs_ch]
+        if vec.shape[-1] > self.obs_vec:
+            vec = vec[:, : self.obs_vec]
         coords = self.coord_grid.expand(B, -1, -1, -1).to(dtype=spatial.dtype)
         h = self.stem(torch.cat([spatial, coords], dim=1))
         h = self.rb1(h)
@@ -276,6 +303,18 @@ class SpatialSquadActorCritic(nn.Module):
             head_ctx = torch.cat([ego, pooled], dim=1)
             critic_ctx = pooled.float()
 
+        # v13.0 PredatorMoE: Learned end-to-end GRU-driven soft tactical formation router
+        if self.num_experts > 1 and self.moe_router is not None:
+            if forced_expert is not None:
+                router_w = torch.zeros(B, self.num_experts, dtype=torch.float32, device=spatial.device)
+                router_w[:, int(forced_expert)] = 1.0
+            else:
+                router_w = F.softmax(self.moe_router(head_ctx).float(), dim=-1)  # [B, K]
+            self._last_router_weights = router_w
+        else:
+            router_w = None
+            self._last_router_weights = None
+
         # Stage A: Fine cell features -> masked average onto 98 (14x7) symmetric spatial sectors in exact FP32!
         cm_f = (cell_mask > 0.5).float()                                # [B, 420]
         G = self.sec_gather.float()                                     # [98, 420]
@@ -288,7 +327,11 @@ class SpatialSquadActorCritic(nn.Module):
         sec_fine_bias = self.spatial_bias_head(h_cat).float().reshape(B, N_CELLS) * cm_f          # [B, 420]
         sec_bias = torch.matmul(sec_fine_bias, G.t()) * inv_cnt                                   # [B, 98]
 
-        query = self.query_proj(head_ctx).float()
+        q_raw = self.query_proj(head_ctx).float()
+        if router_w is not None:
+            query = (q_raw.view(B, self.num_experts, self.key_dim) * router_w.unsqueeze(-1)).sum(dim=1)
+        else:
+            query = q_raw
         scale = torch.clamp(self.logit_scale.float(), 0.08, 2.0)
         raw_sec = torch.bmm(query.unsqueeze(1), sec_keys).squeeze(1) * scale + sec_bias
 
@@ -301,7 +344,11 @@ class SpatialSquadActorCritic(nn.Module):
             fine_in = torch.cat([h, tac_raw], dim=1)
             f_keys = self.fine_key_proj(fine_in).float().reshape(B, self.fine_key_dim, N_CELLS)  # [B, 48, 420]
             f_bias = self.fine_bias_head(fine_in).float().reshape(B, N_CELLS)                    # [B, 420]
-            f_q = self.fine_query_proj(head_ctx).float()                                         # [B, 48]
+            fq_raw = self.fine_query_proj(head_ctx).float()
+            if router_w is not None:
+                f_q = (fq_raw.view(B, self.num_experts, self.fine_key_dim) * router_w.unsqueeze(-1)).sum(dim=1)
+            else:
+                f_q = fq_raw
             raw_fine = torch.bmm(f_q.unsqueeze(1), f_keys).squeeze(1) * (1.0 / (self.fine_key_dim ** 0.5)) + f_bias
             fine_logits = torch.where(cell_mask > 0.5, raw_fine, neg_inf)
         else:
@@ -312,12 +359,21 @@ class SpatialSquadActorCritic(nn.Module):
             )
 
         hm = self.head_mlp(head_ctx)
-        stance_logits = torch.where(stance_mask > 0.5, self.stance_head(hm).float(), neg_inf)
-        intent_logits = self.intent_head(hm).float()
-        econ_logits = torch.where(econ_mask > 0.5, self.econ_head(hm).float(), neg_inf)
+        st_raw = self.stance_head(hm).float()
+        in_raw = self.intent_head(hm).float()
+        ec_raw = self.econ_head(hm).float()
+        if router_w is not None:
+            st_raw = (st_raw.view(B, self.num_experts, 6) * router_w.unsqueeze(-1)).sum(dim=1)
+            in_raw = (in_raw.view(B, self.num_experts, 3) * router_w.unsqueeze(-1)).sum(dim=1)
+            ec_raw = (ec_raw.view(B, self.num_experts, 3) * router_w.unsqueeze(-1)).sum(dim=1)
+        stance_logits = torch.where(stance_mask > 0.5, st_raw, neg_inf)
+        intent_logits = in_raw
+        econ_logits = torch.where(econ_mask > 0.5, ec_raw, neg_inf)
         return sec_logits, fine_logits, stance_logits, intent_logits, econ_logits, critic_ctx, h_out
 
     def forward_value(self, critic_vec: torch.Tensor, critic_ctx: torch.Tensor) -> torch.Tensor:
+        if critic_vec.shape[-1] > self.critic_vec:
+            critic_vec = critic_vec[:, : self.critic_vec]
         return self.critic(torch.cat([critic_vec.float(), critic_ctx.float()], dim=1)).squeeze(-1).float()
 
     @torch.no_grad()

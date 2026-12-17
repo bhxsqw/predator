@@ -32,6 +32,9 @@ def main() -> None:
     p.add_argument("--fixed-opponent-prob", type=float, default=0.0)
     p.add_argument("--novelty-refs", type=str, default="")
     p.add_argument("--novelty-coef", type=float, default=0.0)
+    p.add_argument("--num-experts", type=int, default=1)
+    p.add_argument("--router-mi-coef", type=float, default=0.015)
+    p.add_argument("--pfsp-beta", type=float, default=1.5)
     p.add_argument("--resume", type=str, default=None)
     p.add_argument("--eval-every", type=int, default=25)
     p.add_argument("--eval-episodes", type=int, default=48)
@@ -61,6 +64,9 @@ def main() -> None:
         fixed_opponent_prob=args.fixed_opponent_prob,
         novelty_refs=nov_refs,
         novelty_coef=args.novelty_coef,
+        num_experts=args.num_experts,
+        router_mi_coef=args.router_mi_coef,
+        pfsp_beta=args.pfsp_beta,
         resume_ckpt=args.resume,
         eval_every_updates=args.eval_every,
         eval_episodes=args.eval_episodes,

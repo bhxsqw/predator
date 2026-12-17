@@ -12,8 +12,8 @@ W = 28
 H = 15
 N_CELLS = W * H  # 420
 OBS_CH = 24
-OBS_VEC = 80
-CRITIC_VEC = 104
+OBS_VEC = 96
+CRITIC_VEC = 120
 EP_STATS_DIM = 18
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -65,6 +65,9 @@ def _get_lib(so_path: Path = DEFAULT_SO, bin_path: Path = DEFAULT_BIN) -> ctypes
 
         lib.rmuc_v10_set_eval_aim.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_float]
         lib.rmuc_v10_set_eval_aim.restype = None
+
+        lib.rmuc_v10_set_eval_mechs.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        lib.rmuc_v10_set_eval_mechs.restype = None
 
         lib.rmuc_v10_get_scripted_acts.argtypes = [ctypes.c_void_p, ctypes.c_int, c_i32_p, c_i32_p]
         lib.rmuc_v10_get_scripted_acts.restype = None
@@ -197,6 +200,9 @@ class SpatialVecEnvV10:
 
     def set_eval_aim(self, red_aim: float = -1.0, blue_aim: float = -1.0) -> None:
         self.lib.rmuc_v10_set_eval_aim(self.ptr, float(red_aim), float(blue_aim))
+
+    def set_eval_mechs(self, radar_vuln_mode: int = -1, dart_mode: int = -1) -> None:
+        self.lib.rmuc_v10_set_eval_mechs(self.ptr, int(radar_vuln_mode), int(dart_mode))
 
     def get_scripted_acts(self, for_team: int, styles: np.ndarray) -> np.ndarray:
         st = np.ascontiguousarray(styles, dtype=np.int32)
