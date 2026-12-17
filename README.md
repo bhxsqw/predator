@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/predator-badge.jpg" alt="Predator Emblem" width="220" />
+  <img src="docs/predator-badge.png" alt="Predator Emblem" width="200" />
 </p>
 
 <h1 align="center">猎杀 (Predator)</h1>
