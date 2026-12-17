@@ -1,0 +1,581 @@
+extends Node3D
+## Main Scene Controller: Dark Esports Lobby/Settings UI, Fullscreen (F11), Rock-Solid Mouse Gimbal (_input),
+## Single-Player & LAN Host-Client, OB Spectator Camera, RL & SZU+V-APF+MPC Auto-Aim Bridges.
+
+const ARENA_SCRIPT = preload("res://scripts/arena_builder.gd")
+const ROBOT_SCRIPT = preload("res://scripts/robot_controller.gd")
+const HUD_SCRIPT = preload("res://scripts/hud.gd")
+const RL_BRIDGE_SCRIPT = preload("res://scripts/rl_bridge.gd")
+const AIM_BRIDGE_SCRIPT = preload("res://scripts/aim_bridge.gd")
+
+var arena_node: Node3D
+var robots_root: Node3D
+var hud_node: CanvasLayer
+var rl_bridge: Node
+var aim_bridge: Node
+var ob_camera: Camera3D
+
+var menu := preload("res://scripts/arena_menu.gd").new()
+var lobby_layer: CanvasLayer
+var ip_edit: LineEdit
+var team_opt: OptionButton
+var arch_opt: OptionButton
+var status_lbl: Label
+
+var settings_layer: CanvasLayer
+var chk_rl: CheckBox
+var chk_aim: CheckBox
+var chk_fpv: CheckBox
+var chk_fullscreen: CheckBox
+var slider_hit_rate: HSlider
+var lbl_hit_rate: Label
+var slider_sens: HSlider
+var lbl_sens: Label
+var edit_aim_script: LineEdit
+
+var controlled_robot: Node = null
+var local_test_robots: Array = []
+var local_test_idx: int = 0
+var is_ob_mode: bool = false
+var ob_yaw: float = 0.0
+var ob_pitch: float = deg_to_rad(-40.0)
+var client_push_accum: float = 0.0
+var mouse_locked_in_match: bool = false
+
+func _ready() -> void:
+	_setup_environment()
+	_setup_subsystems()
+	_build_lobby_ui()
+	_build_settings_ui()
+	_refresh_lobby_status()
+
+	NetworkManager.peer_spawn_requested.connect(_on_peer_spawn_requested)
+	NetworkManager.snapshot_received.connect(_on_snapshot_received)
+	NetworkManager.connected_to_host.connect(_on_connected_to_host)
+	NetworkManager.connection_failed_signal.connect(_on_connection_failed)
+
+func _setup_environment() -> void:
+	var world_env := WorldEnvironment.new()
+	var env := Environment.new()
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.06, 0.09, 0.15)
+	sky_mat.sky_horizon_color = Color(0.14, 0.18, 0.25)
+	sky_mat.ground_bottom_color = Color(0.04, 0.05, 0.07)
+	sky_mat.ground_horizon_color = Color(0.10, 0.12, 0.16)
+	sky.sky_material = sky_mat
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.glow_enabled = false
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("b1c1d5")
+	env.ambient_light_energy = 0.31
+	world_env.environment = env
+	add_child(world_env)
+
+	# Stadium overhead key light (2-split shadow cascade covers the 28x15m field crisply at 2x speed!)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-58.0, 32.0, 0.0)
+	sun.light_color = Color(1.0, 0.98, 0.95)
+	sun.light_energy = 1.02
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 48.0
+	sun.shadow_blur = 1.4
+	sun.shadow_enabled = true
+	add_child(sun)
+
+	# Cool fill rim light so shadows are crisp, never muddy black
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-35.0, -145.0, 0.0)
+	fill.light_color = Color(0.65, 0.80, 1.0)
+	fill.light_energy = 0.20
+	fill.shadow_enabled = false
+	add_child(fill)
+
+func _setup_subsystems() -> void:
+	arena_node = Node3D.new()
+	arena_node.name = "Arena"
+	arena_node.set_script(ARENA_SCRIPT)
+	add_child(arena_node)
+
+	robots_root = Node3D.new()
+	robots_root.name = "Robots"
+	add_child(robots_root)
+
+	ob_camera = Camera3D.new()
+	ob_camera.name = "OBCamera"
+	ob_camera.position = GameConfig.rm_to_godot(14.0, -8.0, 13.4)
+	ob_camera.rotation = Vector3(ob_pitch, ob_yaw, 0.0)
+	ob_camera.fov = 65.0
+	ob_camera.current = true
+	add_child(ob_camera)
+
+	hud_node = CanvasLayer.new()
+	hud_node.name = "HUD"
+	hud_node.set_script(HUD_SCRIPT)
+	hud_node.visible = false
+	add_child(hud_node)
+
+	rl_bridge = Node.new()
+	rl_bridge.name = "RLBridge"
+	rl_bridge.set_script(RL_BRIDGE_SCRIPT)
+	rl_bridge.enabled = AppSettings.enable_rl_bridge
+	add_child(rl_bridge)
+	# Pre-warm RL ONNX server while user is in Lobby so matches get live RL decisions at t=0.0s!
+	if AppSettings.enable_rl_bridge and DisplayServer.get_name() != "headless":
+		AppSettings.sync_background_bridges("blue", true)
+
+	aim_bridge = Node.new()
+	aim_bridge.name = "AimBridge"
+	aim_bridge.set_script(AIM_BRIDGE_SCRIPT)
+	add_child(aim_bridge)
+
+func _build_lobby_ui() -> void:
+	menu.build_lobby(self)
+
+func _build_settings_ui() -> void:
+	menu.build_settings(self)
+
+func _open_settings() -> void:
+	chk_rl.button_pressed = AppSettings.enable_rl_bridge
+	chk_aim.button_pressed = AppSettings.enable_auto_aim
+	chk_fpv.button_pressed = AppSettings.default_fpv
+	chk_fullscreen.button_pressed = AppSettings.fullscreen
+	slider_hit_rate.value = AppSettings.rl_hit_rate
+	lbl_hit_rate.text = "哨兵模拟命中率    %d%%" % int(round(AppSettings.rl_hit_rate * 100.0))
+	slider_sens.value = AppSettings.mouse_sensitivity
+	lbl_sens.text = "鼠标灵敏度    %.4f" % AppSettings.mouse_sensitivity
+	edit_aim_script.text = AppSettings.aim_script_path
+	settings_layer.visible = true
+	mouse_locked_in_match = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _close_settings() -> void:
+	settings_layer.visible = false
+	if not lobby_layer.visible:
+		mouse_locked_in_match = true
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _apply_and_close_settings() -> void:
+	AppSettings.enable_rl_bridge = chk_rl.button_pressed
+	AppSettings.enable_auto_aim = chk_aim.button_pressed
+	AppSettings.default_fpv = chk_fpv.button_pressed
+	AppSettings.fullscreen = chk_fullscreen.button_pressed
+	AppSettings.rl_hit_rate = slider_hit_rate.value
+	AppSettings.mouse_sensitivity = slider_sens.value
+	if edit_aim_script.text.strip_edges() != "":
+		AppSettings.aim_script_path = edit_aim_script.text.strip_edges()
+	AppSettings.save_settings()
+
+	rl_bridge.enabled = AppSettings.enable_rl_bridge
+	for r in MatchRules.get_all_robots():
+		if is_instance_valid(r) and r.control_mode == "rl_ai":
+			r.rl_hit_rate = AppSettings.rl_hit_rate
+	if is_instance_valid(controlled_robot):
+		controlled_robot.first_person = AppSettings.default_fpv
+		if not is_ob_mode:
+			controlled_robot.set_active_camera(true)
+
+	if not lobby_layer.visible:
+		var enemy_col := "blue"
+		if is_instance_valid(controlled_robot):
+			enemy_col = "blue" if controlled_robot.team == "red" else "red"
+		AppSettings.sync_background_bridges(enemy_col, MatchRules.is_authority())
+
+	_refresh_lobby_status()
+	_close_settings()
+
+func _return_to_lobby() -> void:
+	settings_layer.visible = false
+	mouse_locked_in_match = false
+	NetworkManager.shutdown()
+	AppSettings.stop_all_bridges()
+	_clear_robots()
+	MatchRules.match_running = false
+	hud_node.visible = false
+	lobby_layer.visible = true
+	menu.preview.make_current()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_refresh_lobby_status()
+
+func _refresh_lobby_status() -> void:
+	if not is_instance_valid(status_lbl):
+		return
+	var rl_txt := "开" if AppSettings.enable_rl_bridge else "关"
+	var aim_txt := "开" if AppSettings.enable_auto_aim else "关"
+	status_lbl.text = "%s     /     RL 决策(哨兵+步兵)  %s     /     视觉自瞄  %s" % [
+		"第一人称" if AppSettings.default_fpv else "第三人称", rl_txt, aim_txt
+	]
+
+func _selected_team() -> String:
+	return "red" if team_opt.selected == 0 else "blue"
+
+func _selected_archetype() -> String:
+	match arch_opt.selected:
+		0: return "leg_infantry"
+		1: return "tunnel_infantry"
+		2: return "tunnel_sentry"
+		_: return "ob"
+
+func _on_start_singleplayer() -> void:
+	NetworkManager.shutdown()
+	_clear_robots()
+	MatchRules.reset_match()
+
+	# Full active 3v3 single-player match:
+	# - Your teammates (including your team's RL v8.0 Sentry + active tactical infantry) fight alongside you
+	# - Press Tab anytime to take over any teammate; the previous car seamlessly returns to AI!
+	var r_leg := _spawn_robot("red_leg_1", "red", "leg_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, -1.1))
+	var r_tun := _spawn_robot("red_tunnel_1", "red", "tunnel_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, 1.1))
+	var r_sen := _spawn_robot("red_sentry", "red", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_SUPPLY") + Vector3(0.7, 0.15, -0.6))
+
+	var b_sen := _spawn_robot("blue_sentry", "blue", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("B_SUPPLY") + Vector3(-0.7, 0.15, 0.6))
+	var b_leg := _spawn_robot("blue_leg_1", "blue", "leg_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("B_BASE") + Vector3(-1.6, 0.15, 1.1))
+	var b_tun := _spawn_robot("blue_tunnel_1", "blue", "tunnel_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("B_BASE") + Vector3(-1.6, 0.15, -1.1))
+	for ai_r in [r_leg, r_tun, r_sen, b_sen, b_leg, b_tun]:
+		ai_r.rl_hit_rate = AppSettings.rl_hit_rate
+
+	var my_team := _selected_team()
+	local_test_robots = [r_leg, r_tun, r_sen] if my_team == "red" else [b_leg, b_tun, b_sen]
+	var enemy_col := "blue" if my_team == "red" else "red"
+
+	var sel := _selected_archetype()
+	if sel == "ob":
+		_enter_match(null, true)
+	else:
+		local_test_idx = 0 if sel == "leg_infantry" else (1 if sel == "tunnel_infantry" else 2)
+		_select_local_robot(local_test_robots[local_test_idx])
+		_enter_match(controlled_robot, false)
+
+	rl_bridge.enabled = AppSettings.enable_rl_bridge
+	AppSettings.sync_background_bridges(enemy_col, true)
+	if rl_bridge.enabled and not rl_bridge.connected:
+		rl_bridge._try_connect()
+
+func _on_host_lan() -> void:
+	var err := NetworkManager.host_lan()
+	if err != OK:
+		status_lbl.text = "创建局域网房间失败 (端口 19826 被占用? err=%d)" % err
+		return
+	_clear_robots()
+	MatchRules.reset_match()
+	local_test_robots.clear()
+
+	var rs := _spawn_robot("red_sentry", "red", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_SUPPLY") + Vector3(0.5, 0.15, 0.0))
+	var bs := _spawn_robot("blue_sentry", "blue", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("B_SUPPLY") + Vector3(-0.5, 0.15, 0.0))
+	rs.rl_hit_rate = AppSettings.rl_hit_rate
+	bs.rl_hit_rate = AppSettings.rl_hit_rate
+
+	var sel := _selected_archetype()
+	var t := _selected_team()
+	if sel == "ob":
+		_enter_match(null, true)
+	else:
+		var spawn_pos := GameConfig.get_node_godot_pos("R_BASE" if t == "red" else "B_BASE") + Vector3(1.5 if t == "red" else -1.5, 0.15, 0.0)
+		var r := _spawn_robot("%s_host_%s" % [t, sel], t, sel, "player", 1, spawn_pos)
+		_select_local_robot(r)
+		_enter_match(r, false)
+
+	rl_bridge.enabled = AppSettings.enable_rl_bridge
+	AppSettings.sync_background_bridges("blue" if t == "red" else "red", true)
+
+func _on_join_lan() -> void:
+	var ip := ip_edit.text.strip_edges()
+	if ip == "":
+		ip = "127.0.0.1"
+	status_lbl.text = "正在连接局域网房主 %s:19826 ..." % ip
+	var err := NetworkManager.join_lan(ip)
+	if err != OK:
+		status_lbl.text = "连接失败 (err=%d)" % err
+
+func _on_connected_to_host() -> void:
+	status_lbl.text = "已连接局域网房间!"
+	var sel := _selected_archetype()
+	var t := _selected_team()
+	if sel == "ob":
+		_enter_match(null, true)
+	else:
+		NetworkManager.rpc_id(1, "server_request_spawn", t, sel)
+		_enter_match(null, false)
+	AppSettings.sync_background_bridges("blue" if t == "red" else "red", false)
+
+func _on_connection_failed() -> void:
+	status_lbl.text = "连接局域网房主超时或失败，请检查 IP 与防火墙。"
+
+func _on_peer_spawn_requested(peer_id: int, team: String, archetype: String) -> void:
+	# The original random square included the solid base. Use free places
+	# on two rings, both inside the flat area around the new base plinth.
+	var spawn_pos := Vector3.ZERO
+	var best_clearance := -1.0
+	for i in 20:
+		var ring := 1.48 if i < 12 else 1.96
+		var angle := TAU * (i / 12.0 if i < 12 else (i-12+0.5)/8.0)
+		var point := GameConfig.Field.side(GameConfig.Field.BASE + Vector2.from_angle(angle)*ring, team == "blue")
+		var candidate := GameConfig.rm_to_godot(point.x,point.y,0.15)
+		var clearance := INF
+		for other in MatchRules.get_all_robots():
+			if is_instance_valid(other):
+				clearance = minf(clearance,candidate.distance_squared_to(other.global_position))
+		if clearance > best_clearance:
+			best_clearance = clearance
+			spawn_pos = candidate
+		if clearance >= 0.75*0.75:
+			break
+	var rid := "%s_p%d_%s" % [team, peer_id, archetype]
+	_spawn_robot(rid, team, archetype, "remote", peer_id, spawn_pos)
+
+func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
+	var my_peer := multiplayer.get_unique_id()
+	var seen := {}
+	for rd in robots_data:
+		var rid: String = str(rd["id"])
+		seen[rid] = true
+		if not MatchRules.robots.has(rid):
+			var is_mine := rid.contains("_p%d_" % my_peer)
+			var p: Array = rd["pos"]
+			var mode := "player" if is_mine else "remote"
+			var r := _spawn_robot(rid, str(rd["team"]), str(rd["archetype"]), mode, my_peer if is_mine else 1, Vector3(float(p[0]), float(p[1]), float(p[2])))
+			if is_mine and controlled_robot == null:
+				_select_local_robot(r)
+				hud_node.controlled_robot = r
+				aim_bridge.set_target_robot(r)
+		else:
+			var r: Node = MatchRules.robots[rid]
+			if r.control_mode != "player":
+				r.apply_network_state(rd)
+			else:
+				var was_alive: bool = r.is_alive
+				r.hp = float(rd.get("hp", r.hp))
+				r.is_alive = bool(rd.get("alive", r.is_alive))
+				r.ammo = int(rd.get("ammo", r.ammo))
+				if was_alive and not r.is_alive:
+					r.respawn_timer = clampf(10.0 + MatchRules.elapsed_s / 30.0, 10.0, 20.0)
+					r._set_dead_collision(true)
+				elif not was_alive and r.is_alive:
+					var rp: Array = rd.get("pos", [r.global_position.x, r.global_position.y, r.global_position.z])
+					r.global_position = Vector3(float(rp[0]), float(rp[1]), float(rp[2]))
+					r.velocity = Vector3.ZERO
+					r.respawn_timer = 0.0
+					r._set_dead_collision(false)
+					r.visible = true
+
+	for rid in MatchRules.robots.keys():
+		if not seen.has(rid):
+			var r: Node = MatchRules.robots[rid]
+			MatchRules.unregister_robot(rid)
+			if is_instance_valid(r):
+				r.queue_free()
+
+func _spawn_robot(rid: String, team: String, archetype: String, mode: String, owner_peer: int, pos: Vector3) -> CharacterBody3D:
+	var r := CharacterBody3D.new()
+	r.set_script(ROBOT_SCRIPT)
+	r.robot_id = rid
+	r.team = team
+	r.archetype = archetype
+	r.control_mode = mode
+	r.peer_owner_id = owner_peer
+	r.first_person = AppSettings.default_fpv
+	r.gimbal_yaw = -PI * 0.5 if team == "red" else PI * 0.5 # Face center of arena on spawn!
+	r.position = pos
+	if is_instance_valid(aim_bridge):
+		r.native_accel = aim_bridge.native_accel
+	robots_root.add_child(r)
+	MatchRules.register_robot(r)
+	return r
+
+func _clear_robots() -> void:
+	controlled_robot = null
+	local_test_robots.clear()
+	local_test_idx = 0
+	hud_node.controlled_robot = null
+	if arena_node.show_node_debug:
+		arena_node.toggle_node_debug()
+	MatchRules.clear_robots()
+	for c in robots_root.get_children():
+		c.queue_free()
+
+func _select_local_robot(r: Node) -> void:
+	if is_instance_valid(controlled_robot) and controlled_robot != r:
+		controlled_robot.set_active_camera(false)
+		if local_test_robots.has(controlled_robot):
+			# Hand previous Red teammate right back to active RL/tactical AI!
+			controlled_robot.control_mode = "rl_ai"
+	controlled_robot = r
+	if is_instance_valid(controlled_robot):
+		controlled_robot.control_mode = "player"
+		controlled_robot.first_person = AppSettings.default_fpv
+		controlled_robot.set_active_camera(not is_ob_mode)
+		hud_node.controlled_robot = controlled_robot
+		aim_bridge.set_target_robot(controlled_robot)
+
+func _enter_match(robot: Node, ob: bool) -> void:
+	lobby_layer.visible = false
+	settings_layer.visible = false
+	hud_node.visible = true
+	is_ob_mode = ob
+	hud_node.is_ob_mode = ob
+	hud_node.controlled_robot = robot
+	ob_camera.current = ob or not is_instance_valid(robot)
+	if is_instance_valid(robot) and not ob:
+		robot.set_active_camera(true)
+	mouse_locked_in_match = true
+	call_deferred("_capture_mouse_deferred")
+
+func _capture_mouse_deferred() -> void:
+	if not lobby_layer.visible and not settings_layer.visible:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _input(event: InputEvent) -> void:
+	# Global Fullscreen shortcut (F11 or Alt+Enter) works everywhere!
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_F11 or (event.keycode == KEY_ENTER and event.alt_pressed):
+			AppSettings.toggle_fullscreen()
+			if settings_layer.visible:
+				chk_fullscreen.button_pressed = AppSettings.fullscreen
+			get_viewport().set_input_as_handled()
+			return
+		if event.keycode == KEY_F2:
+			if settings_layer.visible:
+				_close_settings()
+			else:
+				_open_settings()
+			return
+		if settings_layer.visible:
+			if event.keycode == KEY_ESCAPE:
+				_close_settings()
+			return
+
+	if lobby_layer.visible:
+		return
+
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_ESCAPE:
+				mouse_locked_in_match = not mouse_locked_in_match
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mouse_locked_in_match else Input.MOUSE_MODE_VISIBLE
+			KEY_H:
+				hud_node.toggle_help()
+			KEY_F4:
+				arena_node.toggle_node_debug()
+			KEY_F3:
+				if is_ob_mode and not is_instance_valid(controlled_robot):
+					if local_test_robots.is_empty():
+						return
+					_select_local_robot(local_test_robots[local_test_idx])
+				is_ob_mode = not is_ob_mode
+				hud_node.is_ob_mode = is_ob_mode
+				if is_ob_mode:
+					if is_instance_valid(controlled_robot):
+						controlled_robot.set_active_camera(false)
+						if not NetworkManager.is_lan_active and local_test_robots.has(controlled_robot):
+							# Hand player's car back to live RL AI while spectating in OB mode!
+							controlled_robot.control_mode = "rl_ai"
+					ob_camera.current = true
+				elif is_instance_valid(controlled_robot):
+					ob_camera.current = false
+					if not NetworkManager.is_lan_active and local_test_robots.has(controlled_robot):
+						controlled_robot.control_mode = "player"
+					controlled_robot.set_active_camera(true)
+			KEY_V:
+				if not is_ob_mode and is_instance_valid(controlled_robot):
+					controlled_robot.toggle_camera_view()
+			KEY_Q:
+				if not is_ob_mode and is_instance_valid(controlled_robot):
+					controlled_robot.spin_top_enabled = not controlled_robot.spin_top_enabled
+			KEY_B:
+				_request_econ_action("buy_ammo")
+			KEY_R:
+				_request_econ_action("buyback")
+			KEY_G:
+				_request_econ_action("remote_heal")
+			KEY_TAB:
+				if local_test_robots.size() > 1 and not NetworkManager.is_lan_active:
+					local_test_idx = (local_test_idx + 1) % local_test_robots.size()
+					_select_local_robot(local_test_robots[local_test_idx])
+			KEY_1: _try_stance("mobile")
+			KEY_2: _try_stance("attack")
+			KEY_3: _try_stance("defense")
+			KEY_4: _try_stance("enh_mobile")
+			KEY_5: _try_stance("enh_attack")
+			KEY_6: _try_stance("enh_defense")
+
+	if settings_layer.visible:
+		return
+
+	# Clicking anywhere in match immediately re-locks mouse to gimbal
+	if event is InputEventMouseButton and event.pressed:
+		if not mouse_locked_in_match or Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+			mouse_locked_in_match = true
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+	# Handle mouse look in _input() so nothing can swallow it; works even if X11 drops CAPTURED!
+	if event is InputEventMouseMotion and mouse_locked_in_match:
+		var rel: Vector2 = event.relative
+		if rel.length_squared() > 0.0:
+			if is_ob_mode or not is_instance_valid(controlled_robot):
+				ob_yaw -= rel.x * AppSettings.mouse_sensitivity
+				ob_pitch = clampf(ob_pitch - rel.y * AppSettings.mouse_sensitivity, deg_to_rad(-85.0), deg_to_rad(85.0))
+				ob_camera.rotation = Vector3(ob_pitch, ob_yaw, 0.0)
+			else:
+				controlled_robot.apply_mouse_look(rel, AppSettings.mouse_sensitivity)
+
+func _try_stance(st: String) -> void:
+	if not is_ob_mode and is_instance_valid(controlled_robot):
+		controlled_robot.try_switch_stance(st)
+
+func _request_econ_action(action: String) -> void:
+	if is_ob_mode or not is_instance_valid(controlled_robot):
+		return
+	if NetworkManager.is_lan_active and not MatchRules.is_authority():
+		NetworkManager.rpc_id(1, "server_request_econ_action", controlled_robot.robot_id, action)
+		return
+	match action:
+		"buy_ammo": MatchRules.try_buy_ammo(controlled_robot, 100)
+		"buyback": MatchRules.try_buyback(controlled_robot)
+		"remote_heal": MatchRules.try_remote_heal(controlled_robot)
+
+func _physics_process(delta: float) -> void:
+	if lobby_layer.visible or settings_layer.visible:
+		return
+
+	# Optional keyboard arrow backup for gimbal control
+	var key_look := Vector2.ZERO
+	if Input.is_key_pressed(KEY_LEFT): key_look.x -= 1.0
+	if Input.is_key_pressed(KEY_RIGHT): key_look.x += 1.0
+	if Input.is_key_pressed(KEY_UP): key_look.y -= 1.0
+	if Input.is_key_pressed(KEY_DOWN): key_look.y += 1.0
+	if key_look.length_squared() > 0.0:
+		var k_delta := key_look * (2.4 * delta / maxf(AppSettings.mouse_sensitivity, 0.0005))
+		if is_ob_mode or not is_instance_valid(controlled_robot):
+			ob_yaw -= key_look.x * 2.2 * delta
+			ob_pitch = clampf(ob_pitch - key_look.y * 1.8 * delta, deg_to_rad(-85.0), deg_to_rad(85.0))
+			ob_camera.rotation = Vector3(ob_pitch, ob_yaw, 0.0)
+		else:
+			controlled_robot.apply_mouse_look(k_delta, AppSettings.mouse_sensitivity)
+
+	if is_ob_mode or not is_instance_valid(controlled_robot):
+		var ob_spd := 10.0 * delta
+		var basis := ob_camera.global_transform.basis
+		if Input.is_key_pressed(KEY_W): ob_camera.global_position -= basis.z * ob_spd
+		if Input.is_key_pressed(KEY_S): ob_camera.global_position += basis.z * ob_spd
+		if Input.is_key_pressed(KEY_A): ob_camera.global_position -= basis.x * ob_spd
+		if Input.is_key_pressed(KEY_D): ob_camera.global_position += basis.x * ob_spd
+		if Input.is_key_pressed(KEY_E): ob_camera.global_position.y += ob_spd
+		if Input.is_key_pressed(KEY_C): ob_camera.global_position.y -= ob_spd
+	elif NetworkManager.is_lan_active and not MatchRules.is_authority():
+		if not controlled_robot.is_alive:
+			return
+		client_push_accum += delta
+		if client_push_accum >= 1.0 / 30.0:
+			client_push_accum = 0.0
+			var cy: float = controlled_robot.chassis_visual.rotation.y if is_instance_valid(controlled_robot.chassis_visual) else 0.0
+			NetworkManager.rpc_id(
+				1, "server_push_player_transform",
+				controlled_robot.robot_id,
+				controlled_robot.global_position,
+				cy,
+				controlled_robot.gimbal_yaw,
+				controlled_robot.gimbal_pitch,
+				controlled_robot.stance
+			)

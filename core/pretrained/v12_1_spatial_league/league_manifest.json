@@ -1,0 +1,29 @@
+{
+  "version": "v12.1",
+  "created": "2026-12-17",
+  "styles": [
+    {
+      "name": "brawler_v12_1",
+      "onnx": "brawler_v12_1.onnx",
+      "source_ckpt": "checkpoints/v12_1_brawler/latest.pt",
+      "role": "Wide-spread high-pressure brawler (League #2 63.2, 62.5% vs Pro-20Hz-Aim, 7.57m spread, 16.0% OutCmp, 2.8% Stale)"
+    },
+    {
+      "name": "anchor_v12_1",
+      "onnx": "anchor_v12_1.onnx",
+      "source_ckpt": "checkpoints/v12_1_anchor/best.pt",
+      "role": "8/8 hard-gate WARN_OK tactical anchor (Fight #1 75.4, Greedy K/D 1.64, DmgTr 1.09, 62.5% vs Pro-20Hz-Aim)"
+    },
+    {
+      "name": "raider_v12_1",
+      "onnx": "raider_v12_1.onnx",
+      "source_ckpt": "checkpoints/v11_4_style3_exploiter/best.pt",
+      "role": "8/8 hard-gate WARN_OK OppFort raider & anchor counter (TOTAL #1 74.1, 62.5% vs anchor_v12_1, NoExp 81.3, 1.5% OutCmp, 1.4% Stale)"
+    }
+  ],
+  "pairwise_diversity": {
+    "brawler_vs_anchor_h2h_jsd": "0.49 / 0.49 (FormDiff 10.6m)",
+    "brawler_vs_raider_h2h_jsd": "0.46 / 0.26 (FormDiff 12.8m)",
+    "anchor_vs_raider_h2h_jsd": "0.50 / 0.62 (FormDiff 12.6m)"
+  }
+}

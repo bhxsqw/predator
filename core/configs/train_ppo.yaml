@@ -1,0 +1,497 @@
+# Recurrent Masked PPO Training Presets for RMUC 2027 Sentry
+
+presets:
+  # Fast sanity check (~20-30s on 8 cores)
+  smoke:
+    total_steps: 40960
+    num_envs: 8
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.025
+    ent_coef_end: 0.010
+    lr_start: 3.0e-4
+    lr_end: 1.0e-4
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 5
+    eval_interval_updates: 20
+    eval_episodes: 10
+    save_dir: "checkpoints/smoke"
+
+  # Stage 1: Fast baseline policy learning (~1.5M steps, ~3-5 min on 16 cores + GPU)
+  stage1_fast:
+    total_steps: 1500000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.030
+    ent_coef_end: 0.006
+    lr_start: 3.0e-4
+    lr_end: 3.0e-5
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    save_dir: "checkpoints/stage1_fast"
+
+  # v9.2 Fast Demo: Pure-Win + Zero-Sum Teamfight Tempo + Combat-First Arbitration + Advantage/Disadvantage Curriculum (500k steps, ~7 min!)
+  v9_2_demo_sentry:
+    total_steps: 500000
+    num_envs: 24
+    rollout_steps: 96
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.018
+    ent_coef_end: 0.0040
+    lr_start: 3.5e-4
+    lr_end: 5.0e-5
+    hidden_dim: 192
+    include_stance: true
+    use_pointer_head: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 40
+    eval_episodes: 16
+    self_play_start_step: 140000
+    self_play_min_eval_winrate: 0.45
+    self_play_prob: 0.55
+    self_play_save_interval_steps: 80000
+    self_play_pool_max: 6
+    use_pfsp: true
+    save_dir: "checkpoints/v9_2_demo_sentry"
+
+  # v9.1 Fast Demo: Real Base Lower-Armor Gate + Control-First Rewards + Anti-Overfit Entropy (400k steps, ~5.5 min!)
+  v9_1_demo_sentry:
+    total_steps: 400000
+    num_envs: 24
+    rollout_steps: 96
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.020
+    ent_coef_end: 0.0045
+    lr_start: 3.5e-4
+    lr_end: 6.0e-5
+    hidden_dim: 192
+    include_stance: true
+    use_pointer_head: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 40
+    eval_episodes: 16
+    self_play_start_step: 140000
+    self_play_min_eval_winrate: 0.45
+    self_play_prob: 0.55
+    self_play_save_interval_steps: 80000
+    self_play_pool_max: 6
+    use_pfsp: true
+    save_dir: "checkpoints/v9_1_demo_sentry"
+
+  # v9.0 Phase A: Full RMUC 2027 Rules + Wide Scenario DR (45% zero-radar, <=7m range, 3v3/4v4/asym, own-rebuild, strict single-robot LOS)
+  v9_0_sentry_base:
+    total_steps: 2000000
+    num_envs: 24
+    rollout_steps: 96
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.012
+    ent_coef_end: 0.0015
+    lr_start: 3.5e-4
+    lr_end: 2.0e-5
+    hidden_dim: 192
+    include_stance: true
+    use_pointer_head: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 400000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 150000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v9_0_sentry_base"
+
+  # v9.0 Phase C: Joint Co-Adaptation Fine-Tuning WITH Trained v9.0 RL Infantry on BOTH teams!
+  v9_0_sentry_coop:
+    total_steps: 1000000
+    num_envs: 16
+    rollout_steps: 96
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.18
+    vf_coef: 0.50
+    ent_coef_start: 0.005
+    ent_coef_end: 0.0012
+    lr_start: 1.5e-4
+    lr_end: 1.5e-5
+    hidden_dim: 192
+    include_stance: true
+    use_pointer_head: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 40
+    eval_episodes: 20
+    self_play_start_step: 150000
+    self_play_min_eval_winrate: 0.45
+    self_play_prob: 0.65
+    self_play_save_interval_steps: 120000
+    self_play_pool_max: 8
+    use_pfsp: true
+    coop_infantry_prob: 0.75
+    save_dir: "checkpoints/v9_0_sentry_coop"
+
+  # v8.3: Rules-Fixed Progression (Outpost -> Outpost Territory -> Base/Fortress) + 60% 3v3 Godot Mix + Siege DPS + 3s Long-Horizon
+  v8_3_sentry_rules_fixed:
+    total_steps: 2000000
+    num_envs: 24
+    rollout_steps: 96
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.012
+    ent_coef_end: 0.0012
+    lr_start: 3.5e-4
+    lr_end: 2.0e-5
+    hidden_dim: 192
+    include_stance: true
+    use_pointer_head: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 400000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 150000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v8_3_sentry_rules_fixed"
+
+  # v8.2: Long-Horizon (3s macro-step) + Restricted Tech Core Island Mask + Sharp Low-Entropy Convergence (2.0M steps = 6.0M match-sec!)
+  v8_2_sentry_long_horizon:
+    total_steps: 2000000
+    num_envs: 24
+    rollout_steps: 96
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.012
+    ent_coef_end: 0.0012
+    lr_start: 3.5e-4
+    lr_end: 2.0e-5
+    hidden_dim: 192
+    include_stance: true
+    use_pointer_head: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 400000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 150000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v8_2_sentry_long_horizon"
+
+  # v8.0: Node-Aware Pointer/Attention Head + Explicit 17mm Barrel Heat Pool + Nav Lag/Choke Congestion + Endgame Curriculum + Constraint-Aware Obs (5.0M steps)
+  v8_0_rmuc2027_pointer_heat:
+    total_steps: 5000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.018
+    ent_coef_end: 0.002
+    lr_start: 3.5e-4
+    lr_end: 2.5e-5
+    hidden_dim: 192
+    include_stance: true
+    use_pointer_head: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 20
+    self_play_start_step: 750000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.65
+    self_play_save_interval_steps: 250000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v8_0_rmuc2027_pointer_heat"
+
+  # v7.3: 56-Node High-Density Tactical Arena (Dual Spawn-Camp, 4-Angle Outpost, Pillar-Peek, Cover Flanks) + 100% Legal + Aux Heads + Counter-AI (4.5M steps)
+  v7_3_rmuc2027_56nodes:
+    total_steps: 4500000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.020
+    ent_coef_end: 0.0025
+    lr_start: 3.5e-4
+    lr_end: 2.5e-5
+    hidden_dim: 192
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 20
+    self_play_start_step: 750000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.65
+    self_play_save_interval_steps: 250000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v7_3_rmuc2027_56nodes"
+
+  # v7.2: 100% Real-Robot Legal Multi-Scale Telemetry + Training-Only Aux Heads + 50W/150W/200W Power Physics + 70% Procedural Counter-Sentry AI (4.0M steps)
+  v7_2_rmuc2027_legal_aux_counter:
+    total_steps: 4000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.018
+    ent_coef_end: 0.002
+    lr_start: 3.5e-4
+    lr_end: 2.5e-5
+    hidden_dim: 192
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 20
+    self_play_start_step: 700000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.65
+    self_play_save_interval_steps: 250000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v7_2_rmuc2027_legal_aux_counter"
+
+  # v7.1: Strict RMUC 2027 Info-Wave Permission Boundary + Team Auto-Aim Hit-Rate (24-72%) + Radar/Robot/TechCore Faults + PFSP (4.0M steps)
+  v7_1_rmuc2027_strict_info_faults:
+    total_steps: 4000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.018
+    ent_coef_end: 0.002
+    lr_start: 3.5e-4
+    lr_end: 2.5e-5
+    hidden_dim: 192
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 20
+    self_play_start_step: 700000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.65
+    self_play_save_interval_steps: 250000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v7_1_rmuc2027_strict_info_faults"
+
+  # v7.0: Official RMUC 2027 V1.0.0 + Full Infantry XP/Leveling (Lv.1-10) + Rune/Breach Curriculum + PFSP (4.0M steps)
+  v7_rmuc2027_xp_pfsp:
+    total_steps: 4000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.018
+    ent_coef_end: 0.002
+    lr_start: 3.5e-4
+    lr_end: 2.5e-5
+    hidden_dim: 192
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 20
+    self_play_start_step: 700000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.65
+    self_play_save_interval_steps: 250000
+    self_play_pool_max: 10
+    use_pfsp: true
+    save_dir: "checkpoints/v7_0_rmuc2027_xp_pfsp"
+
+  # v6.0: Official RMUC 2027 V1.0.0 (32-Node 6-Tunnel Exact Fig 5-23 + 6 Stances w/ 15s Enhanced + 10k Base)
+  v6_rmuc2027_v1:
+    total_steps: 2000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.015
+    ent_coef_end: 0.002
+    lr_start: 4.0e-4
+    lr_end: 4.0e-5
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 600000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 200000
+    self_play_pool_max: 8
+    save_dir: "checkpoints/v6_0_rmuc2027_v1"
+
+  # v4.1: Official Economy + Outpost Supply + Weakened Safety Mask + Tuned 4-Head Self-Play
+  v4_economy_selfplay:
+    total_steps: 2000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.012
+    ent_coef_end: 0.002
+    lr_start: 4.0e-4
+    lr_end: 4.0e-5
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 600000
+    self_play_min_eval_winrate: 0.50
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 200000
+    self_play_pool_max: 8
+    save_dir: "checkpoints/v5_3_pure_rmuc2027"
+
+  # Stage 2: Full high-precision tactical model with Live Self-Play League (2.0M steps)
+  v3_selfplay:
+    total_steps: 2000000
+    num_envs: 16
+    rollout_steps: 128
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 4
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_coef: 0.20
+    vf_coef: 0.50
+    ent_coef_start: 0.030
+    ent_coef_end: 0.006
+    lr_start: 3.0e-4
+    lr_end: 3.0e-5
+    hidden_dim: 128
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 10
+    eval_interval_updates: 50
+    eval_episodes: 20
+    self_play_start_step: 600000
+    self_play_prob: 0.60
+    self_play_save_interval_steps: 200000
+    self_play_pool_max: 8
+    save_dir: "checkpoints/v3_selfplay"
+
+  stage2_full:
+    total_steps: 5000000
+    num_envs: 16
+    rollout_steps: 192
+    seq_chunk_len: 32
+    ppo_epochs: 4
+    num_minibatches: 6
+    gamma: 0.992
+    gae_lambda: 0.95
+    clip_coef: 0.18
+    vf_coef: 0.50
+    ent_coef_start: 0.025
+    ent_coef_end: 0.004
+    lr_start: 2.5e-4
+    lr_end: 2.0e-5
+    hidden_dim: 192
+    include_stance: true
+    augment_human_directives: true
+    log_interval_updates: 15
+    eval_interval_updates: 75
+    eval_episodes: 30
+    save_dir: "checkpoints/stage2_full"

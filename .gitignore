@@ -1,0 +1,23 @@
+# Python / Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Compiled binaries & local engine caches
+*.so
+*.dll
+*.dylib
+sim/.godot/
+sim/tools/Godot*
+sim/tmp/
+sim/native/bin/
+
+# Large training artifacts & logs
+core/checkpoints/
+core/logs/
+core/artifacts/
+*.log
+*.tar.gz

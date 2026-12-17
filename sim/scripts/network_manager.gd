@@ -1,0 +1,138 @@
+extends Node
+## LAN Host-Client Multiplayer Manager (Godot 4 ENetMultiplayerPeer).
+## Single-player runs with no peer; LAN Host runs authoritative rules/RL/hits and broadcasts 30 Hz snapshots.
+
+signal peer_spawn_requested(peer_id: int, team: String, archetype: String)
+signal snapshot_received(robots_data: Array, match_data: Dictionary)
+signal connected_to_host()
+signal connection_failed_signal()
+
+const DEFAULT_PORT := 19826
+const Snapshot = preload("res://scripts/snapshot_codec.gd")
+var sync_accum: float = 0.0
+var is_lan_active: bool = false
+
+func _ready() -> void:
+	multiplayer.connected_to_server.connect(_on_connected_to_server)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+
+func host_lan(port: int = DEFAULT_PORT) -> int:
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(port, 16)
+	if err != OK:
+		return err
+	multiplayer.multiplayer_peer = peer
+	is_lan_active = true
+	return OK
+
+func join_lan(ip: String, port: int = DEFAULT_PORT) -> int:
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip, port)
+	if err != OK:
+		return err
+	multiplayer.multiplayer_peer = peer
+	is_lan_active = true
+	return OK
+
+func shutdown() -> void:
+	if multiplayer.has_multiplayer_peer():
+		multiplayer.multiplayer_peer.close()
+		multiplayer.multiplayer_peer = null
+	is_lan_active = false
+
+func _on_connected_to_server() -> void:
+	emit_signal("connected_to_host")
+
+func _on_connection_failed() -> void:
+	shutdown()
+	emit_signal("connection_failed_signal")
+
+func _on_peer_disconnected(peer_id: int) -> void:
+	if not MatchRules.is_authority():
+		return
+	for rid in MatchRules.robots.keys():
+		var r: Node = MatchRules.robots[rid]
+		if is_instance_valid(r) and r.peer_owner_id == peer_id:
+			MatchRules.unregister_robot(rid)
+			r.queue_free()
+
+func _physics_process(delta: float) -> void:
+	if not is_lan_active or not multiplayer.has_multiplayer_peer():
+		return
+	sync_accum += delta
+	if sync_accum < 1.0 / 30.0:
+		return
+	sync_accum = 0.0
+
+	if multiplayer.is_server() and not multiplayer.get_peers().is_empty():
+		var robots_data := []
+		for r in MatchRules.get_all_robots():
+			if is_instance_valid(r):
+				robots_data.append(r.serialize_state())
+		var m_data := MatchRules.serialize_match_state()
+		var frame := Snapshot.encode(robots_data, m_data)
+		if not frame.is_empty():
+			rpc("client_sync_snapshot", frame)
+
+@rpc("any_peer", "reliable")
+func server_request_spawn(team: String, archetype: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	emit_signal("peer_spawn_requested", sender, team, archetype)
+
+@rpc("any_peer", "reliable")
+func server_request_econ_action(robot_id: String, action: String) -> void:
+	if not multiplayer.is_server():
+		return
+	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
+		var r: Node = MatchRules.robots[robot_id]
+		if r.peer_owner_id == multiplayer.get_remote_sender_id():
+			match action:
+				"buy_ammo": MatchRules.try_buy_ammo(r, 100)
+				"buyback": MatchRules.try_buyback(r)
+				"remote_heal": MatchRules.try_remote_heal(r)
+
+@rpc("any_peer", "unreliable_ordered")
+func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy: float, gp: float, stance_str: String) -> void:
+	if not multiplayer.is_server():
+		return
+	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
+		var r: Node = MatchRules.robots[robot_id]
+		if r.peer_owner_id == multiplayer.get_remote_sender_id() and r.is_alive:
+			r.global_position = pos
+			if is_instance_valid(r.chassis_visual):
+				r.chassis_visual.rotation.y = cy
+			r.gimbal_yaw = gy
+			r.gimbal_pitch = gp
+			r.stance = stance_str
+
+@rpc("any_peer", "reliable")
+func server_request_fire(robot_id: String, spawn_pos: Vector3, vel: Vector3) -> void:
+	if not multiplayer.is_server():
+		return
+	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
+		var r: Node = MatchRules.robots[robot_id]
+		if r.peer_owner_id == multiplayer.get_remote_sender_id():
+			r.spawn_projectile(spawn_pos, vel, true)
+			rpc("client_spawn_visual_projectile", robot_id, r.team, spawn_pos, vel)
+
+@rpc("authority", "unreliable_ordered")
+func client_sync_snapshot(frame: PackedByteArray) -> void:
+	if multiplayer.is_server():
+		return
+	var snapshot := Snapshot.decode(frame)
+	if snapshot.is_empty():
+		return
+	MatchRules.apply_network_match_state(snapshot[1])
+	emit_signal("snapshot_received", snapshot[0], snapshot[1])
+
+@rpc("authority", "unreliable")
+func client_spawn_visual_projectile(robot_id: String, team: String, spawn_pos: Vector3, vel: Vector3) -> void:
+	if multiplayer.is_server():
+		return
+	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
+		var r: Node = MatchRules.robots[robot_id]
+		if r.control_mode != "player":
+			r.spawn_projectile(spawn_pos, vel, false)

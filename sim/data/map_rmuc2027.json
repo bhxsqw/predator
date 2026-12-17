@@ -1,0 +1,1840 @@
+{
+  "arena": {
+    "width_m": 28.0,
+    "height_m": 15.0,
+    "symmetry_center": [
+      14.0,
+      7.5
+    ]
+  },
+  "nodes": [
+    {
+      "id": "R_SUPPLY",
+      "team": "red",
+      "x": 1.8,
+      "y": 1.35,
+      "z": 0.0,
+      "tags": [
+        "supply",
+        "resource_station",
+        "workbench",
+        "spawn",
+        "forbidden_blue"
+      ]
+    },
+    {
+      "id": "R_BASE",
+      "team": "red",
+      "x": 2.411,
+      "y": 7.5,
+      "z": 0.0,
+      "tags": [
+        "base",
+        "base_buff_red",
+        "base_territory_red",
+        "spawn"
+      ]
+    },
+    {
+      "id": "R_VANTAGE",
+      "team": "red",
+      "x": 1.4,
+      "y": 12.2,
+      "z": 0.8,
+      "tags": [
+        "vantage",
+        "vantage_red",
+        "highland",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_TRAPEZOID",
+      "team": "red",
+      "x": 5.8,
+      "y": 12.6,
+      "z": 0.2,
+      "tags": [
+        "highland",
+        "trapezoid",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_TRAPEZOID_EXIT",
+      "team": "red",
+      "x": 12.9,
+      "y": 14.43,
+      "z": 0.2,
+      "tags": [
+        "highland",
+        "trapezoid_bridge",
+        "tunnel_exit"
+      ]
+    },
+    {
+      "id": "R_FORTRESS",
+      "team": "red",
+      "x": 6.571,
+      "y": 7.5,
+      "z": 0.15,
+      "tags": [
+        "fortress",
+        "fortress_red",
+        "base_territory_red"
+      ]
+    },
+    {
+      "id": "R_HW_SOUTH",
+      "team": "red",
+      "x": 9.53,
+      "y": 1.65,
+      "z": 0.2,
+      "tags": [
+        "highway",
+        "highway_south",
+        "tunnel_entry"
+      ]
+    },
+    {
+      "id": "R_HW_NORTH",
+      "team": "red",
+      "x": 9.53,
+      "y": 3.18,
+      "z": 0.0,
+      "tags": [
+        "highway",
+        "highway_north",
+        "tunnel_exit",
+        "staging"
+      ]
+    },
+    {
+      "id": "R_CENTRAL_FOOT",
+      "team": "red",
+      "x": 9.1,
+      "y": 7.5,
+      "z": 0.0,
+      "tags": [
+        "jump_pad",
+        "highland_foot",
+        "staging"
+      ]
+    },
+    {
+      "id": "R_RUNE_ZONE",
+      "team": "red",
+      "x": 9.6,
+      "y": 10.7,
+      "z": 0.0,
+      "tags": [
+        "rune_activation",
+        "flank"
+      ]
+    },
+    {
+      "id": "R_NEAR_EXIT",
+      "team": "red",
+      "x": 11.13,
+      "y": 13.46,
+      "z": 0.0,
+      "tags": [
+        "flank",
+        "tunnel_exit"
+      ]
+    },
+    {
+      "id": "R_OUTPOST",
+      "team": "red",
+      "x": 10.976,
+      "y": 3.6,
+      "z": 0.35,
+      "tags": [
+        "outpost",
+        "outpost_buff_red",
+        "central_highland",
+        "highland"
+      ]
+    },
+    {
+      "id": "R_TUNNEL_SOUTH",
+      "team": "red",
+      "x": 12.9,
+      "y": 0.57,
+      "z": 0.2,
+      "tags": [
+        "highway",
+        "highway_south",
+        "tunnel_entry",
+        "flank"
+      ]
+    },
+    {
+      "id": "R_CENTRAL_RAMP",
+      "team": "red",
+      "x": 12.15,
+      "y": 2.09,
+      "z": 0.2,
+      "tags": [
+        "slope",
+        "central_ramp",
+        "highway_south",
+        "staging"
+      ]
+    },
+    {
+      "id": "R_CENTRAL_BUFF",
+      "team": "red",
+      "x": 11.48,
+      "y": 7.5,
+      "z": 0.35,
+      "tags": [
+        "central_highland",
+        "highland",
+        "central_buff_red"
+      ]
+    },
+    {
+      "id": "R_ASSEMBLY",
+      "team": "red",
+      "x": 13.15,
+      "y": 8.35,
+      "z": 0.35,
+      "tags": [
+        "assembly",
+        "tech_core",
+        "heavy_only",
+        "central_highland",
+        "forbidden_blue"
+      ]
+    },
+    {
+      "id": "R_SUPPLY_CHOKE_E",
+      "team": "red",
+      "x": 4.5,
+      "y": 4.3,
+      "z": 0.0,
+      "tags": [
+        "spawn_camp",
+        "choke",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_SUPPLY_CHOKE_N",
+      "team": "red",
+      "x": 2.4,
+      "y": 4.4,
+      "z": 0.0,
+      "tags": [
+        "spawn_camp",
+        "choke",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_OUTPOST_COVER_W",
+      "team": "red",
+      "x": 8.65,
+      "y": 4.7,
+      "z": 0.0,
+      "tags": [
+        "outpost_siege",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_OUTPOST_SNIPE_E",
+      "team": "red",
+      "x": 13.5,
+      "y": 1.54,
+      "z": 0.2,
+      "tags": [
+        "outpost_siege",
+        "duel",
+        "highway_south",
+        "tunnel_entry",
+        "flank"
+      ]
+    },
+    {
+      "id": "R_PILLAR_NORTH",
+      "team": "red",
+      "x": 13.85,
+      "y": 10.35,
+      "z": 0.35,
+      "tags": [
+        "central_highland",
+        "highland",
+        "pillar_peek",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_CENTRAL_PEEK_N",
+      "team": "red",
+      "x": 11.95,
+      "y": 9.65,
+      "z": 0.35,
+      "tags": [
+        "central_highland",
+        "highland",
+        "duel"
+      ]
+    },
+    {
+      "id": "R_CENTRAL_PEEK_S",
+      "team": "red",
+      "x": 12.25,
+      "y": 5.15,
+      "z": 0.35,
+      "tags": [
+        "central_highland",
+        "highland",
+        "duel"
+      ]
+    },
+    {
+      "id": "R_FORTRESS_COVER_N",
+      "team": "red",
+      "x": 6.35,
+      "y": 10.1,
+      "z": 0.0,
+      "tags": [
+        "fortress_flank",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_FORTRESS_COVER_S",
+      "team": "red",
+      "x": 6.8,
+      "y": 5.15,
+      "z": 0.0,
+      "tags": [
+        "fortress_flank",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_BASE_FLANK_N",
+      "team": "red",
+      "x": 3.65,
+      "y": 10.35,
+      "z": 0.0,
+      "tags": [
+        "base_flank",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_TUNNEL_AMBUSH",
+      "team": "red",
+      "x": 9.95,
+      "y": 13.75,
+      "z": 0.2,
+      "tags": [
+        "ambush",
+        "highland",
+        "flank",
+        "cover"
+      ]
+    },
+    {
+      "id": "R_REAR_OOC_COVER",
+      "team": "red",
+      "x": 5.2,
+      "y": 5.2,
+      "z": 0.0,
+      "tags": [
+        "ooc_cover",
+        "relay",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_SUPPLY",
+      "team": "blue",
+      "x": 26.2,
+      "y": 13.65,
+      "z": 0.0,
+      "tags": [
+        "supply",
+        "resource_station",
+        "workbench",
+        "spawn",
+        "forbidden_red"
+      ]
+    },
+    {
+      "id": "B_BASE",
+      "team": "blue",
+      "x": 25.589,
+      "y": 7.5,
+      "z": 0.0,
+      "tags": [
+        "base",
+        "base_buff_blue",
+        "base_territory_blue",
+        "spawn"
+      ]
+    },
+    {
+      "id": "B_VANTAGE",
+      "team": "blue",
+      "x": 26.6,
+      "y": 2.8,
+      "z": 0.8,
+      "tags": [
+        "vantage",
+        "vantage_blue",
+        "highland",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_TRAPEZOID",
+      "team": "blue",
+      "x": 22.2,
+      "y": 2.4,
+      "z": 0.2,
+      "tags": [
+        "highland",
+        "trapezoid",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_TRAPEZOID_EXIT",
+      "team": "blue",
+      "x": 15.1,
+      "y": 0.57,
+      "z": 0.2,
+      "tags": [
+        "highland",
+        "trapezoid_bridge",
+        "tunnel_exit"
+      ]
+    },
+    {
+      "id": "B_FORTRESS",
+      "team": "blue",
+      "x": 21.429,
+      "y": 7.5,
+      "z": 0.15,
+      "tags": [
+        "fortress",
+        "fortress_blue",
+        "base_territory_blue"
+      ]
+    },
+    {
+      "id": "B_HW_NORTH",
+      "team": "blue",
+      "x": 18.47,
+      "y": 13.35,
+      "z": 0.2,
+      "tags": [
+        "highway",
+        "highway_south",
+        "tunnel_entry"
+      ]
+    },
+    {
+      "id": "B_HW_SOUTH",
+      "team": "blue",
+      "x": 18.47,
+      "y": 11.82,
+      "z": 0.0,
+      "tags": [
+        "highway",
+        "highway_north",
+        "tunnel_exit",
+        "staging"
+      ]
+    },
+    {
+      "id": "B_CENTRAL_FOOT",
+      "team": "blue",
+      "x": 18.9,
+      "y": 7.5,
+      "z": 0.0,
+      "tags": [
+        "jump_pad",
+        "highland_foot",
+        "staging"
+      ]
+    },
+    {
+      "id": "B_RUNE_ZONE",
+      "team": "blue",
+      "x": 18.4,
+      "y": 4.3,
+      "z": 0.0,
+      "tags": [
+        "rune_activation",
+        "flank"
+      ]
+    },
+    {
+      "id": "B_NEAR_EXIT",
+      "team": "blue",
+      "x": 16.87,
+      "y": 1.54,
+      "z": 0.0,
+      "tags": [
+        "flank",
+        "tunnel_exit"
+      ]
+    },
+    {
+      "id": "B_OUTPOST",
+      "team": "blue",
+      "x": 17.024,
+      "y": 11.4,
+      "z": 0.35,
+      "tags": [
+        "outpost",
+        "outpost_buff_blue",
+        "central_highland",
+        "highland"
+      ]
+    },
+    {
+      "id": "B_TUNNEL_NORTH",
+      "team": "blue",
+      "x": 15.1,
+      "y": 14.43,
+      "z": 0.2,
+      "tags": [
+        "highway",
+        "highway_south",
+        "tunnel_entry",
+        "flank"
+      ]
+    },
+    {
+      "id": "B_CENTRAL_RAMP",
+      "team": "blue",
+      "x": 15.85,
+      "y": 12.91,
+      "z": 0.2,
+      "tags": [
+        "slope",
+        "central_ramp",
+        "highway_south",
+        "staging"
+      ]
+    },
+    {
+      "id": "B_CENTRAL_BUFF",
+      "team": "blue",
+      "x": 16.52,
+      "y": 7.5,
+      "z": 0.35,
+      "tags": [
+        "central_highland",
+        "highland",
+        "central_buff_blue"
+      ]
+    },
+    {
+      "id": "B_ASSEMBLY",
+      "team": "blue",
+      "x": 14.85,
+      "y": 6.65,
+      "z": 0.35,
+      "tags": [
+        "assembly",
+        "tech_core",
+        "heavy_only",
+        "central_highland",
+        "forbidden_red"
+      ]
+    },
+    {
+      "id": "B_SUPPLY_CHOKE_W",
+      "team": "blue",
+      "x": 23.5,
+      "y": 10.7,
+      "z": 0.0,
+      "tags": [
+        "spawn_camp",
+        "choke",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_SUPPLY_CHOKE_S",
+      "team": "blue",
+      "x": 25.6,
+      "y": 10.6,
+      "z": 0.0,
+      "tags": [
+        "spawn_camp",
+        "choke",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_OUTPOST_COVER_E",
+      "team": "blue",
+      "x": 19.35,
+      "y": 10.3,
+      "z": 0.0,
+      "tags": [
+        "outpost_siege",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_OUTPOST_SNIPE_W",
+      "team": "blue",
+      "x": 14.5,
+      "y": 13.46,
+      "z": 0.2,
+      "tags": [
+        "outpost_siege",
+        "duel",
+        "highway_south",
+        "tunnel_entry",
+        "flank"
+      ]
+    },
+    {
+      "id": "B_PILLAR_SOUTH",
+      "team": "blue",
+      "x": 14.15,
+      "y": 4.65,
+      "z": 0.35,
+      "tags": [
+        "central_highland",
+        "highland",
+        "pillar_peek",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_CENTRAL_PEEK_S",
+      "team": "blue",
+      "x": 16.05,
+      "y": 5.35,
+      "z": 0.35,
+      "tags": [
+        "central_highland",
+        "highland",
+        "duel"
+      ]
+    },
+    {
+      "id": "B_CENTRAL_PEEK_N",
+      "team": "blue",
+      "x": 15.75,
+      "y": 9.85,
+      "z": 0.35,
+      "tags": [
+        "central_highland",
+        "highland",
+        "duel"
+      ]
+    },
+    {
+      "id": "B_FORTRESS_COVER_S",
+      "team": "blue",
+      "x": 21.65,
+      "y": 4.9,
+      "z": 0.0,
+      "tags": [
+        "fortress_flank",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_FORTRESS_COVER_N",
+      "team": "blue",
+      "x": 21.2,
+      "y": 9.85,
+      "z": 0.0,
+      "tags": [
+        "fortress_flank",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_BASE_FLANK_S",
+      "team": "blue",
+      "x": 24.35,
+      "y": 4.65,
+      "z": 0.0,
+      "tags": [
+        "base_flank",
+        "duel",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_TUNNEL_AMBUSH",
+      "team": "blue",
+      "x": 18.05,
+      "y": 1.25,
+      "z": 0.2,
+      "tags": [
+        "ambush",
+        "highland",
+        "flank",
+        "cover"
+      ]
+    },
+    {
+      "id": "B_REAR_OOC_COVER",
+      "team": "blue",
+      "x": 22.8,
+      "y": 9.8,
+      "z": 0.0,
+      "tags": [
+        "ooc_cover",
+        "relay",
+        "cover"
+      ]
+    }
+  ],
+  "territories": {
+    "red_outpost_territory": {
+      "owner_init": "red",
+      "buff_nodes": [
+        "R_OUTPOST",
+        "R_CENTRAL_BUFF"
+      ]
+    },
+    "blue_outpost_territory": {
+      "owner_init": "blue",
+      "buff_nodes": [
+        "B_OUTPOST",
+        "B_CENTRAL_BUFF"
+      ]
+    },
+    "red_base_territory": {
+      "owner_init": "red",
+      "buff_nodes": [
+        "R_BASE",
+        "R_FORTRESS"
+      ]
+    },
+    "blue_base_territory": {
+      "owner_init": "blue",
+      "buff_nodes": [
+        "B_BASE",
+        "B_FORTRESS"
+      ]
+    }
+  },
+  "edges": [
+    {
+      "u": "R_SUPPLY",
+      "v": "R_SUPPLY_CHOKE_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_SUPPLY_CHOKE_N",
+      "v": "R_BASE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_SUPPLY_CHOKE_N",
+      "v": "R_SUPPLY_CHOKE_E",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_SUPPLY_CHOKE_E",
+      "v": "R_REAR_OOC_COVER",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_SUPPLY_CHOKE_E",
+      "v": "R_BASE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_REAR_OOC_COVER",
+      "v": "R_FORTRESS_COVER_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_REAR_OOC_COVER",
+      "v": "R_FORTRESS",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_REAR_OOC_COVER",
+      "v": "R_BASE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_BASE",
+      "v": "R_FORTRESS",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_BASE",
+      "v": "R_BASE_FLANK_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_BASE_FLANK_N",
+      "v": "R_TRAPEZOID",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.85
+    },
+    {
+      "u": "R_BASE_FLANK_N",
+      "v": "R_FORTRESS_COVER_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_FORTRESS",
+      "v": "R_FORTRESS_COVER_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_FORTRESS",
+      "v": "R_FORTRESS_COVER_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_FORTRESS",
+      "v": "R_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_FORTRESS_COVER_N",
+      "v": "R_TRAPEZOID",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.85
+    },
+    {
+      "u": "R_FORTRESS_COVER_N",
+      "v": "R_RUNE_ZONE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_FORTRESS_COVER_N",
+      "v": "R_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.98
+    },
+    {
+      "u": "R_FORTRESS_COVER_S",
+      "v": "R_OUTPOST_COVER_W",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_FORTRESS_COVER_S",
+      "v": "R_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.98
+    },
+    {
+      "u": "R_OUTPOST_COVER_W",
+      "v": "R_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_OUTPOST_COVER_W",
+      "v": "R_HW_NORTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_FORTRESS_COVER_S",
+      "v": "R_HW_NORTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.92
+    },
+    {
+      "u": "R_TRAPEZOID",
+      "v": "R_TRAPEZOID_EXIT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_TRAPEZOID",
+      "v": "R_TUNNEL_AMBUSH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_TRAPEZOID",
+      "v": "R_RUNE_ZONE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.85
+    },
+    {
+      "u": "R_TUNNEL_AMBUSH",
+      "v": "R_TRAPEZOID_EXIT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_TUNNEL_AMBUSH",
+      "v": "R_NEAR_EXIT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.92
+    },
+    {
+      "u": "R_TUNNEL_AMBUSH",
+      "v": "R_RUNE_ZONE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.9
+    },
+    {
+      "u": "R_TRAPEZOID_EXIT",
+      "v": "R_NEAR_EXIT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.88
+    },
+    {
+      "u": "R_NEAR_EXIT",
+      "v": "R_RUNE_ZONE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_RUNE_ZONE",
+      "v": "R_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_HW_NORTH",
+      "v": "R_HW_SOUTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.35,
+      "penalty_s": 3.5
+    },
+    {
+      "u": "R_HW_SOUTH",
+      "v": "R_CENTRAL_RAMP",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_HW_SOUTH",
+      "v": "R_TUNNEL_SOUTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_CENTRAL_RAMP",
+      "v": "R_TUNNEL_SOUTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_CENTRAL_RAMP",
+      "v": "R_OUTPOST_SNIPE_E",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_TUNNEL_SOUTH",
+      "v": "R_OUTPOST_SNIPE_E",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.98
+    },
+    {
+      "u": "R_CENTRAL_RAMP",
+      "v": "R_OUTPOST",
+      "type": "normal",
+      "bidir": false,
+      "speed_factor": 0.8,
+      "crossing_buff": "highland"
+    },
+    {
+      "u": "R_OUTPOST",
+      "v": "R_CENTRAL_RAMP",
+      "type": "normal",
+      "bidir": false,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_SUPPLY",
+      "v": "B_SUPPLY_CHOKE_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_SUPPLY_CHOKE_S",
+      "v": "B_BASE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_SUPPLY_CHOKE_S",
+      "v": "B_SUPPLY_CHOKE_W",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_SUPPLY_CHOKE_W",
+      "v": "B_REAR_OOC_COVER",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_SUPPLY_CHOKE_W",
+      "v": "B_BASE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_REAR_OOC_COVER",
+      "v": "B_FORTRESS_COVER_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_REAR_OOC_COVER",
+      "v": "B_FORTRESS",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_REAR_OOC_COVER",
+      "v": "B_BASE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_BASE",
+      "v": "B_FORTRESS",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_BASE",
+      "v": "B_BASE_FLANK_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_BASE_FLANK_S",
+      "v": "B_TRAPEZOID",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.85
+    },
+    {
+      "u": "B_BASE_FLANK_S",
+      "v": "B_FORTRESS_COVER_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_FORTRESS",
+      "v": "B_FORTRESS_COVER_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_FORTRESS",
+      "v": "B_FORTRESS_COVER_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_FORTRESS",
+      "v": "B_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_FORTRESS_COVER_S",
+      "v": "B_TRAPEZOID",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.85
+    },
+    {
+      "u": "B_FORTRESS_COVER_S",
+      "v": "B_RUNE_ZONE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_FORTRESS_COVER_S",
+      "v": "B_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.98
+    },
+    {
+      "u": "B_FORTRESS_COVER_N",
+      "v": "B_OUTPOST_COVER_E",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_FORTRESS_COVER_N",
+      "v": "B_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.98
+    },
+    {
+      "u": "B_OUTPOST_COVER_E",
+      "v": "B_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_OUTPOST_COVER_E",
+      "v": "B_HW_SOUTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_FORTRESS_COVER_N",
+      "v": "B_HW_SOUTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.92
+    },
+    {
+      "u": "B_TRAPEZOID",
+      "v": "B_TRAPEZOID_EXIT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_TRAPEZOID",
+      "v": "B_TUNNEL_AMBUSH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_TRAPEZOID",
+      "v": "B_RUNE_ZONE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.85
+    },
+    {
+      "u": "B_TUNNEL_AMBUSH",
+      "v": "B_TRAPEZOID_EXIT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_TUNNEL_AMBUSH",
+      "v": "B_NEAR_EXIT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.92
+    },
+    {
+      "u": "B_TUNNEL_AMBUSH",
+      "v": "B_RUNE_ZONE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.9
+    },
+    {
+      "u": "B_TRAPEZOID_EXIT",
+      "v": "B_NEAR_EXIT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.88
+    },
+    {
+      "u": "B_NEAR_EXIT",
+      "v": "B_RUNE_ZONE",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_RUNE_ZONE",
+      "v": "B_CENTRAL_FOOT",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_HW_SOUTH",
+      "v": "B_HW_NORTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.35,
+      "penalty_s": 3.5
+    },
+    {
+      "u": "B_HW_NORTH",
+      "v": "B_CENTRAL_RAMP",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_HW_NORTH",
+      "v": "B_TUNNEL_NORTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_CENTRAL_RAMP",
+      "v": "B_TUNNEL_NORTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_CENTRAL_RAMP",
+      "v": "B_OUTPOST_SNIPE_W",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_TUNNEL_NORTH",
+      "v": "B_OUTPOST_SNIPE_W",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.98
+    },
+    {
+      "u": "B_CENTRAL_RAMP",
+      "v": "B_OUTPOST",
+      "type": "normal",
+      "bidir": false,
+      "speed_factor": 0.8,
+      "crossing_buff": "highland"
+    },
+    {
+      "u": "B_OUTPOST",
+      "v": "B_CENTRAL_RAMP",
+      "type": "normal",
+      "bidir": false,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_OUTPOST",
+      "v": "R_CENTRAL_PEEK_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_OUTPOST",
+      "v": "R_CENTRAL_BUFF",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_CENTRAL_BUFF",
+      "v": "R_CENTRAL_PEEK_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_CENTRAL_BUFF",
+      "v": "R_CENTRAL_PEEK_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "R_CENTRAL_PEEK_N",
+      "v": "R_PILLAR_NORTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.96
+    },
+    {
+      "u": "R_CENTRAL_BUFF",
+      "v": "R_ASSEMBLY",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.92
+    },
+    {
+      "u": "B_OUTPOST",
+      "v": "B_CENTRAL_PEEK_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_OUTPOST",
+      "v": "B_CENTRAL_BUFF",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_CENTRAL_BUFF",
+      "v": "B_CENTRAL_PEEK_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_CENTRAL_BUFF",
+      "v": "B_CENTRAL_PEEK_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 1.0
+    },
+    {
+      "u": "B_CENTRAL_PEEK_S",
+      "v": "B_PILLAR_SOUTH",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.96
+    },
+    {
+      "u": "B_CENTRAL_BUFF",
+      "v": "B_ASSEMBLY",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.92
+    },
+    {
+      "u": "R_PILLAR_NORTH",
+      "v": "B_CENTRAL_PEEK_N",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.96
+    },
+    {
+      "u": "R_PILLAR_NORTH",
+      "v": "B_OUTPOST",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.96
+    },
+    {
+      "u": "R_CENTRAL_PEEK_N",
+      "v": "B_OUTPOST",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "B_PILLAR_SOUTH",
+      "v": "R_CENTRAL_PEEK_S",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.96
+    },
+    {
+      "u": "B_PILLAR_SOUTH",
+      "v": "R_OUTPOST",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.96
+    },
+    {
+      "u": "B_CENTRAL_PEEK_S",
+      "v": "R_OUTPOST",
+      "type": "normal",
+      "bidir": true,
+      "speed_factor": 0.95
+    },
+    {
+      "u": "R_HW_SOUTH",
+      "v": "R_HW_NORTH",
+      "type": "tunnel",
+      "required_caps": [
+        "CRAWL_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.12,
+      "grants_crossing_buff": true,
+      "crossing_buff": "tunnel"
+    },
+    {
+      "u": "B_HW_NORTH",
+      "v": "B_HW_SOUTH",
+      "type": "tunnel",
+      "required_caps": [
+        "CRAWL_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.12,
+      "grants_crossing_buff": true,
+      "crossing_buff": "tunnel"
+    },
+    {
+      "u": "R_TUNNEL_SOUTH",
+      "v": "B_TRAPEZOID_EXIT",
+      "type": "tunnel",
+      "required_caps": [
+        "CRAWL_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.05,
+      "grants_crossing_buff": true,
+      "crossing_buff": "tunnel"
+    },
+    {
+      "u": "B_TUNNEL_NORTH",
+      "v": "R_TRAPEZOID_EXIT",
+      "type": "tunnel",
+      "required_caps": [
+        "CRAWL_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.05,
+      "grants_crossing_buff": true,
+      "crossing_buff": "tunnel"
+    },
+    {
+      "u": "R_OUTPOST_SNIPE_E",
+      "v": "B_NEAR_EXIT",
+      "type": "tunnel",
+      "required_caps": [
+        "CRAWL_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.02,
+      "grants_crossing_buff": true,
+      "crossing_buff": "tunnel"
+    },
+    {
+      "u": "B_OUTPOST_SNIPE_W",
+      "v": "R_NEAR_EXIT",
+      "type": "tunnel",
+      "required_caps": [
+        "CRAWL_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.02,
+      "grants_crossing_buff": true,
+      "crossing_buff": "tunnel"
+    },
+    {
+      "u": "R_HW_SOUTH",
+      "v": "R_HW_NORTH",
+      "type": "vault_tunnel",
+      "required_caps": [
+        "VAULT_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.18,
+      "penalty_s": 0.2,
+      "grants_crossing_buff": true,
+      "crossing_buff": "vault_tunnel"
+    },
+    {
+      "u": "B_HW_NORTH",
+      "v": "B_HW_SOUTH",
+      "type": "vault_tunnel",
+      "required_caps": [
+        "VAULT_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.18,
+      "penalty_s": 0.2,
+      "grants_crossing_buff": true,
+      "crossing_buff": "vault_tunnel"
+    },
+    {
+      "u": "R_TUNNEL_SOUTH",
+      "v": "B_TRAPEZOID_EXIT",
+      "type": "vault_tunnel",
+      "required_caps": [
+        "VAULT_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.15,
+      "penalty_s": 0.28,
+      "grants_crossing_buff": true,
+      "crossing_buff": "vault_tunnel"
+    },
+    {
+      "u": "B_TUNNEL_NORTH",
+      "v": "R_TRAPEZOID_EXIT",
+      "type": "vault_tunnel",
+      "required_caps": [
+        "VAULT_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.15,
+      "penalty_s": 0.28,
+      "grants_crossing_buff": true,
+      "crossing_buff": "vault_tunnel"
+    },
+    {
+      "u": "R_OUTPOST_SNIPE_E",
+      "v": "B_NEAR_EXIT",
+      "type": "vault_tunnel",
+      "required_caps": [
+        "VAULT_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.12,
+      "penalty_s": 0.28,
+      "grants_crossing_buff": true,
+      "crossing_buff": "vault_tunnel"
+    },
+    {
+      "u": "B_OUTPOST_SNIPE_W",
+      "v": "R_NEAR_EXIT",
+      "type": "vault_tunnel",
+      "required_caps": [
+        "VAULT_TUNNEL"
+      ],
+      "bidir": true,
+      "speed_factor": 1.12,
+      "penalty_s": 0.28,
+      "grants_crossing_buff": true,
+      "crossing_buff": "vault_tunnel"
+    },
+    {
+      "u": "R_CENTRAL_BUFF",
+      "v": "R_CENTRAL_FOOT",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.15,
+      "penalty_s": 0.25
+    },
+    {
+      "u": "B_CENTRAL_BUFF",
+      "v": "B_CENTRAL_FOOT",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.15,
+      "penalty_s": 0.25
+    },
+    {
+      "u": "R_CENTRAL_FOOT",
+      "v": "R_CENTRAL_BUFF",
+      "type": "jump_highland",
+      "required_caps": [
+        "JUMP_HIGHLAND"
+      ],
+      "bidir": false,
+      "speed_factor": 0.92,
+      "penalty_s": 0.6,
+      "grants_crossing_buff": true,
+      "crossing_buff": "highland"
+    },
+    {
+      "u": "B_CENTRAL_FOOT",
+      "v": "B_CENTRAL_BUFF",
+      "type": "jump_highland",
+      "required_caps": [
+        "JUMP_HIGHLAND"
+      ],
+      "bidir": false,
+      "speed_factor": 0.92,
+      "penalty_s": 0.6,
+      "grants_crossing_buff": true,
+      "crossing_buff": "highland"
+    },
+    {
+      "u": "R_HW_NORTH",
+      "v": "R_HW_SOUTH",
+      "type": "jump_highland",
+      "required_caps": [
+        "JUMP_HIGHLAND"
+      ],
+      "bidir": false,
+      "speed_factor": 1.05,
+      "penalty_s": 0.25,
+      "grants_crossing_buff": true,
+      "crossing_buff": "highway"
+    },
+    {
+      "u": "R_HW_SOUTH",
+      "v": "R_HW_NORTH",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.15,
+      "penalty_s": 0.15
+    },
+    {
+      "u": "B_HW_SOUTH",
+      "v": "B_HW_NORTH",
+      "type": "jump_highland",
+      "required_caps": [
+        "JUMP_HIGHLAND"
+      ],
+      "bidir": false,
+      "speed_factor": 1.05,
+      "penalty_s": 0.25,
+      "grants_crossing_buff": true,
+      "crossing_buff": "highway"
+    },
+    {
+      "u": "B_HW_NORTH",
+      "v": "B_HW_SOUTH",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.15,
+      "penalty_s": 0.15
+    },
+    {
+      "u": "R_VANTAGE",
+      "v": "R_TRAPEZOID",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.1,
+      "penalty_s": 0.3
+    },
+    {
+      "u": "R_VANTAGE",
+      "v": "R_BASE_FLANK_N",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.1,
+      "penalty_s": 0.35
+    },
+    {
+      "u": "R_TRAPEZOID",
+      "v": "R_FORTRESS_COVER_N",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.15,
+      "penalty_s": 0.25
+    },
+    {
+      "u": "B_VANTAGE",
+      "v": "B_TRAPEZOID",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.1,
+      "penalty_s": 0.3
+    },
+    {
+      "u": "B_VANTAGE",
+      "v": "B_BASE_FLANK_S",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.1,
+      "penalty_s": 0.35
+    },
+    {
+      "u": "B_TRAPEZOID",
+      "v": "B_FORTRESS_COVER_S",
+      "type": "drop_step2",
+      "required_caps": [
+        "DROP_STEP2"
+      ],
+      "bidir": false,
+      "speed_factor": 1.15,
+      "penalty_s": 0.25
+    },
+    {
+      "u": "R_TRAPEZOID",
+      "v": "R_VANTAGE",
+      "type": "jump_highland",
+      "required_caps": [
+        "JUMP_HIGHLAND"
+      ],
+      "bidir": false,
+      "speed_factor": 0.78,
+      "penalty_s": 0.9
+    },
+    {
+      "u": "B_TRAPEZOID",
+      "v": "B_VANTAGE",
+      "type": "jump_highland",
+      "required_caps": [
+        "JUMP_HIGHLAND"
+      ],
+      "bidir": false,
+      "speed_factor": 0.78,
+      "penalty_s": 0.9
+    }
+  ],
+  "obstacles": [
+    {
+      "name": "central_rune_blocker",
+      "x1": 13.45,
+      "y1": 6.85,
+      "x2": 14.55,
+      "y2": 8.15,
+      "height_m": 2.2
+    },
+    {
+      "name": "red_supply_wall",
+      "x1": 3.73,
+      "y1": 0.0,
+      "x2": 3.88,
+      "y2": 3.95,
+      "height_m": 0.9
+    },
+    {
+      "name": "blue_supply_wall",
+      "x1": 24.12,
+      "y1": 11.05,
+      "x2": 24.27,
+      "y2": 15.0,
+      "height_m": 0.9
+    },
+    {
+      "name": "red_highway_tunnel_roof",
+      "x1": 9.13,
+      "y1": 2.42,
+      "x2": 9.93,
+      "y2": 2.81,
+      "height_m": 0.56
+    },
+    {
+      "name": "red_far_tunnel_roof",
+      "x1": 13.951,
+      "y1": 0.17,
+      "x2": 14.301,
+      "y2": 0.97,
+      "height_m": 0.47
+    },
+    {
+      "name": "red_near_tunnel_roof",
+      "x1": 14.901,
+      "y1": 1.14,
+      "x2": 15.251,
+      "y2": 1.94,
+      "height_m": 0.47
+    },
+    {
+      "name": "blue_highway_tunnel_roof",
+      "x1": 18.07,
+      "y1": 12.19,
+      "x2": 18.87,
+      "y2": 12.58,
+      "height_m": 0.56
+    },
+    {
+      "name": "blue_far_tunnel_roof",
+      "x1": 13.699,
+      "y1": 14.03,
+      "x2": 14.049,
+      "y2": 14.83,
+      "height_m": 0.47
+    },
+    {
+      "name": "blue_near_tunnel_roof",
+      "x1": 12.749,
+      "y1": 13.06,
+      "x2": 13.099,
+      "y2": 13.86,
+      "height_m": 0.47
+    }
+  ]
+}

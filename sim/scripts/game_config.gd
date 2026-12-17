@@ -1,0 +1,161 @@
+extends Node
+## Global configuration, coordinate transforms, and 2027 RMUC data loader.
+
+const Field = preload("res://scripts/field_layout.gd")
+const ARENA_WIDTH := Field.SIZE.x
+const ARENA_HEIGHT := Field.SIZE.y
+
+var map_data: Dictionary = {}
+var rules_data: Dictionary = {}
+var nodes: Array = []
+var node_by_id: Dictionary = {}
+
+# Vehicle archetype definitions (aligned with RMUC 2027 V1.0.0)
+const ARCHETYPES := {
+	"tunnel_sentry": {
+		"label": "隧道哨兵 (Auto Sentry)",
+		"chassis_config": "tunnel",
+		"robot_class": "sentry",
+		"max_hp": 400.0,
+		"base_speed": 2.65,
+		"spin_speed": 6.5,
+		"chassis_width": 0.44,
+		"chassis_length": 0.46,
+		"chassis_height": 0.225, # < 0.260m tunnel clearance!
+		"can_jump": false,
+		"jump_velocity": 0.0,
+		"can_crawl_tunnel": true,
+		"heat_limit": 260.0,
+		"cooling_rate": 30.0,
+		"fire_interval": 0.05,
+		"bullet_speed": 25.0,
+		"bullet_damage": 20.0,
+		"armor_glyph": "sentry",
+		"initial_ammo": 300,
+	},
+	"tunnel_infantry": {
+		"label": "隧道步兵 (Tunnel Infantry)",
+		"chassis_config": "tunnel",
+		"robot_class": "infantry",
+		"max_hp": 150.0, # Official RMUC 2027 Lv.1 Power Priority (150 -> 400 HP)
+		"base_speed": 2.70, # Official Lv.1 60W Power Priority (2.70 -> 3.35 m/s at 100W)
+		"spin_speed": 7.5,
+		"chassis_width": 0.42,
+		"chassis_length": 0.44,
+		"chassis_height": 0.225, # < 0.260m tunnel clearance!
+		"can_jump": false,
+		"jump_velocity": 0.0,
+		"can_crawl_tunnel": true,
+		"heat_limit": 200.0, # Official Lv.1 Burst Priority (200 -> 400 heat pool)
+		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)
+		"fire_interval": 0.05,
+		"bullet_speed": 25.0,
+		"bullet_damage": 20.0,
+		"armor_glyph": "4",
+		"initial_ammo": 0, # Official RMUC 2027: Infantry starts with 0 ammo and must buy with team gold!
+	},
+	"leg_infantry": {
+		"label": "轮腿步兵 (Wheel-Leg Infantry)",
+		"chassis_config": "leg",
+		"robot_class": "infantry",
+		"max_hp": 150.0, # Official RMUC 2027 Lv.1 Power Priority (150 -> 400 HP)
+		"base_speed": 2.95, # Official Lv.1 60W Power Priority (2.95 -> 3.66 m/s at 100W)
+		"spin_speed": 8.0,
+		"chassis_width": 0.44,
+		"chassis_length": 0.44,
+		"chassis_height": 0.34, # taller chassis; jumps over steps & vaults tunnels
+		"can_jump": true,
+		"jump_velocity": 3.85, # peak height ~0.75m -> clears 0.20m/0.40m steps & vaults 0.56m tunnel beams
+		"can_crawl_tunnel": false,
+		"heat_limit": 200.0, # Official Lv.1 Burst Priority (200 -> 400 heat pool)
+		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)
+		"fire_interval": 0.05,
+		"bullet_speed": 25.0,
+		"bullet_damage": 20.0,
+		"armor_glyph": "3",
+		"initial_ammo": 0, # Official RMUC 2027: Infantry starts with 0 ammo and must buy with team gold!
+	},
+}
+
+# Official RMUC 2027 V1.0.0 Infantry Lv.1-10 (Power + Burst Priority) & Virtual Heavy Tech Core tables
+const INF_XP_THRESHOLDS := [0.0, 550.0, 1100.0, 1650.0, 2200.0, 2750.0, 3300.0, 3850.0, 4400.0, 5000.0]
+const INF_LEVEL_CAP_BY_TC := [5, 5, 7, 10, 10]
+const INF_POWER_HP := [150.0, 175.0, 200.0, 225.0, 250.0, 275.0, 300.0, 325.0, 350.0, 400.0]
+const INF_POWER_W := [60.0, 65.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0, 100.0, 100.0]
+const INF_BURST_COOLING := [5.0, 7.0, 9.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0]
+const INF_BURST_HEAT_LIMIT := [200.0, 225.0, 250.0, 275.0, 300.0, 325.0, 350.0, 375.0, 400.0, 400.0]
+const TC_UNLOCK_S := [0.0, 60.0, 120.0, 180.0]
+const TC_BASE_TIME_S := [14.0, 22.0, 32.0, 42.0]
+const TC_BASE_FAIL := [0.08, 0.16, 0.28, 0.42]
+const TC_INC_STEP := [40.0, 20.0, 20.0, 40.0]
+const TC_DEF_BONUS := [0.0, 0.0, 0.0, 0.25, 0.50]
+
+const STANCES := {
+	"mobile": {"speed_mult": 1.28, "cooling_mult": 0.333, "def_bonus": 0.0, "vuln": 0.25, "enhanced": false},
+	"attack": {"speed_mult": 0.56, "cooling_mult": 3.0, "def_bonus": 0.0, "vuln": 0.25, "enhanced": false},
+	"defense": {"speed_mult": 0.56, "cooling_mult": 0.333, "def_bonus": 0.50, "vuln": 0.0, "enhanced": false},
+	"enh_mobile": {"speed_mult": 1.55, "cooling_mult": 0.333, "def_bonus": 0.0, "vuln": 0.25, "enhanced": true},
+	"enh_attack": {"speed_mult": 0.56, "cooling_mult": 100.0, "def_bonus": 0.0, "vuln": 0.25, "enhanced": true},
+	"enh_defense": {"speed_mult": 0.56, "cooling_mult": 0.333, "def_bonus": 0.99, "vuln": 0.0, "enhanced": true},
+}
+
+func _ready() -> void:
+	_load_json_configs()
+
+func _load_json_configs() -> void:
+	var map_text := FileAccess.get_file_as_string("res://data/map_rmuc2027.json")
+	if map_text != "":
+		var parsed = JSON.parse_string(map_text)
+		if typeof(parsed) == TYPE_DICTIONARY:
+			map_data = parsed
+			nodes = map_data.get("nodes", [])
+			Field.align_nodes(nodes)
+			node_by_id.clear()
+			for i in range(nodes.size()):
+				var n: Dictionary = nodes[i]
+				n["idx"] = i
+				node_by_id[n["id"]] = n
+
+	var rules_text := FileAccess.get_file_as_string("res://data/rules_rmuc2027.json")
+	if rules_text != "":
+		var parsed = JSON.parse_string(rules_text)
+		if typeof(parsed) == TYPE_DICTIONARY:
+			rules_data = parsed
+
+func rm_to_godot(x: float, y: float, z: float = 0.0) -> Vector3:
+	return Vector3(x, z + Field.ground(y), ARENA_HEIGHT - y)
+
+func godot_to_rm(pos: Vector3) -> Vector3:
+	var y := ARENA_HEIGHT - pos.z
+	return Vector3(pos.x, y, pos.y - Field.ground(y))
+
+func get_node_godot_pos(node_id: String) -> Vector3:
+	if node_by_id.has(node_id):
+		var n: Dictionary = node_by_id[node_id]
+		return rm_to_godot(float(n["x"]), float(n["y"]), float(n["z"]))
+	return rm_to_godot(14.0, 7.5, 0.35)
+
+func get_node_godot_pos_by_idx(idx: int) -> Vector3:
+	if idx >= 0 and idx < nodes.size():
+		var n: Dictionary = nodes[idx]
+		return rm_to_godot(float(n["x"]), float(n["y"]), float(n["z"]))
+	return rm_to_godot(14.0, 7.5, 0.35)
+
+func nearest_node_idx(godot_pos: Vector3, team: String = "") -> int:
+	var rm_pos := godot_to_rm(godot_pos)
+	var best_idx := 0
+	var best_d2 := INF
+	var forbidden_tag := "forbidden_" + team if team != "" else ""
+	for i in range(nodes.size()):
+		var n: Dictionary = nodes[i]
+		var tags: Array = n.get("tags", [])
+		if (forbidden_tag != "" and tags.has(forbidden_tag)) or tags.has("assembly") or tags.has("tech_core") or tags.has("heavy_only"):
+			continue
+		var dx := rm_pos.x - float(n["x"])
+		var dy := rm_pos.y - float(n["y"])
+		var dz := (rm_pos.z - float(n["z"])) * 2.5
+		var d2 := dx * dx + dy * dy + dz * dz
+		if d2 < best_d2:
+			best_d2 = d2
+			best_idx = i
+	return best_idx

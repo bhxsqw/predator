@@ -1,0 +1,1804 @@
+extends CharacterBody3D
+## Unified RMUC 2027 Robot Controller supporting:
+## - tunnel_sentry (low-profile < 260mm, 6 stances, RL/Player)
+## - tunnel_infantry (low-profile < 260mm, crossing buffs)
+## - leg_infantry (wheel-leg with deterministic jump over 200mm/400mm steps & tunnel vaults)
+
+const PROJECTILE_SCRIPT = preload("res://scripts/projectile.gd")
+const MESH_BUILDER = preload("res://scripts/robot_mesh_builder.gd")
+
+@export var robot_id: String = "red_infantry_1"
+@export var team: String = "red"
+@export var archetype: String = "tunnel_infantry"
+@export var control_mode: String = "player" # "player", "rl_ai", "remote"
+@export var peer_owner_id: int = 1
+
+# Combat & RMUC 2027 state
+var max_hp: float = 150.0
+var hp: float = 150.0
+var heat: float = 0.0
+var heat_limit: float = 200.0
+var cooling_rate: float = 5.0
+var base_speed_lv1: float = 2.70
+var level: int = 1
+var xp: float = 0.0
+var ammo: int = 200
+var is_alive: bool = true
+var weakened: bool = false # Official RMUC 2027 Sec 5.3.2: free in-place respawn starts Weakened (10% HP, gun locked, cure at Supply/Base/Outpost)
+var weakened_invuln_elapsed: float = 0.0
+var respawn_timer: float = 0.0
+var invuln_timer: float = 0.0 # Only granted after respawn, not at match start!
+var buyback_boost_timer: float = 0.0
+var remote_heal_cd: float = 0.0
+var remote_heal_uses: int = 0
+var supply_ammo_accum: float = 0.0
+var sentry_free_ammo_bank: float = 0.0
+var sentry_free_ammo_grants: int = 0
+var _ai_wall_block_time: float = 0.0
+var _ai_prev_pos: Vector3 = Vector3.ZERO
+var _ai_vault_dir: Vector3 = Vector3.ZERO
+var _ai_vault_timer: float = 0.0
+var _ai_strafe_dir: float = 1.0
+var _ai_strafe_timer: float = 0.0
+var _ai_unstuck_timer: float = 0.0
+var _ai_unstuck_dir: Vector3 = Vector3.ZERO
+var buyback_count: int = 0
+var time_since_combat: float = 99.0
+var recent_dmg_taken_2s: float = 0.0
+
+# Sentry 6 stances + independent 15s enhanced budgets
+var stance: String = "mobile"
+var stance_cd: float = 0.0
+var enh_budgets: Dictionary = {"enh_mobile": 15.0, "enh_attack": 15.0, "enh_defense": 15.0}
+
+# Crossing buffs (RMUC 2027 Sec 5.6.4.5 Combo 50% defense)
+var tunnel_cooling_timer: float = 0.0
+var crossing_def_timer: float = 0.0
+var active_crossing_types: Dictionary = {}
+
+# Movement & Gimbal (with 2nd-order gimbal motor velocity states matching MPC plant!)
+var gimbal_yaw: float = 0.0
+var gimbal_pitch: float = 0.0
+var gimbal_yaw_rate: float = 0.0
+var gimbal_pitch_rate: float = 0.0
+var spin_top_enabled: bool = false
+var leg_spin_down_timer: float = 0.0
+var _leg_was_spinning: bool = false
+var jump_cd: float = 0.0
+var fire_cd: float = 0.0
+var first_person: bool = true
+var auto_aim_active: bool = false
+
+# External Auto-Aim command (from AimBridge)
+var ext_aim_valid: bool = false
+var ext_aim_yaw: float = 0.0
+var ext_aim_pitch: float = 0.0
+var ext_aim_fire: bool = false
+
+# RL AI target state (from RLBridge)
+var rl_target_node_idx: int = -1
+var rl_target_node_name: String = ""
+var rl_has_spatial_target: bool = false
+var rl_spatial_target_pos: Vector3 = Vector3.ZERO
+var _last_spatial_target_pos: Vector3 = Vector3(999.0, 999.0, 999.0)
+var rl_fire_intent: String = "combat"
+var rl_hit_rate: float = 0.42
+var rl_ai_fire_accum: float = 0.0
+var ai_stuck_timer: float = 0.0
+var ai_last_pos: Vector3 = Vector3.ZERO
+var _last_nav_target_idx: int = -2
+var _ai_scan_accum: float = 0.0
+var _ai_visible_enemies: Array = []
+var _ai_closest_enemy_dist: float = 1e9
+var _ai_has_outpost_los: bool = false
+var _ai_outpost_site: String = ""
+var _ai_outpost_pt: Vector3 = Vector3.ZERO
+var _ai_has_base_los: bool = false
+var _ai_base_pt: Vector3 = Vector3.ZERO
+var _ai_active_target_kind: String = "none" # "robot", "outpost", "base", "none"
+var _ai_locked_enemy_id: String = ""
+var _ai_lock_hold_timer: float = 0.0
+var _ai_target_kind_hold_timer: float = 0.0
+var _ai_close_defense_latch: bool = false
+var _ai_last_aim_slot_sig: String = ""
+var _ai_smooth_cmd_yaw: float = 0.0
+var _ai_smooth_cmd_pitch: float = 0.0
+var _ai_smooth_cmd_inited: bool = false
+var _last_hp_label_text: String = ""
+
+# Native C++20 250 Hz Isomorphic Auto-Aim (real IPPE + V-APF + Idea-5 + RK2 + MPC for EVERY AI robot!)
+static var _next_ai_slot_id: int = 1
+var ai_aim_slot_id: int = 0
+var native_accel: Object = null
+var ai_aim_locked: bool = false
+var ai_aim_p_hit: float = 0.0
+var armor_plates: Array = []
+
+# Network interpolation state (for "remote" mode)
+var net_target_pos: Vector3 = Vector3.ZERO
+var net_target_chassis_yaw: float = 0.0
+var net_target_gimbal_yaw: float = 0.0
+var net_target_gimbal_pitch: float = 0.0
+
+# Scene child references
+var chassis_visual: Node3D
+var leg_struts: Array = []
+var gimbal_yaw_node: Node3D
+var gimbal_pitch_node: Node3D
+var muzzle_node: Node3D
+var aim_cam_anchor: Node3D
+var cam_fpv: Camera3D
+var cam_tpv: Camera3D
+var aim_viewport: SubViewport
+var aim_camera: Camera3D
+var nav_agent: NavigationAgent3D
+var hp_label_3d: Label3D
+var spec: Dictionary = {}
+
+func _ready() -> void:
+	name = robot_id
+	ai_aim_slot_id = _next_ai_slot_id
+	_next_ai_slot_id += 1
+	spec = GameConfig.ARCHETYPES.get(archetype, GameConfig.ARCHETYPES["tunnel_infantry"])
+	base_speed_lv1 = float(spec["base_speed"])
+	if archetype == "tunnel_sentry":
+		level = 10
+		xp = 0.0
+		max_hp = float(spec["max_hp"])
+		heat_limit = float(spec["heat_limit"])
+		cooling_rate = float(spec["cooling_rate"])
+	else:
+		level = 1
+		xp = 0.0
+		apply_infantry_level_stats(false)
+	hp = max_hp
+	ammo = int(spec["initial_ammo"])
+	floor_max_angle = deg_to_rad(45.0)
+	floor_snap_length = 0.24
+	wall_min_slide_angle = 0.0
+	collision_layer = 2 # Robot chassis layer
+	# Layer 1 = Arena, Layer 2 = Robots, Layer 16 = Tunnel Cliff Guardrails (tunnel cars only!), Layer 32 = Tech Core Forbidden Zone (all non-heavy!)
+	collision_mask = (1 | 2 | 32) if bool(spec["can_jump"]) else (1 | 2 | 16 | 32)
+
+	_build_visual_and_collision()
+	net_target_pos = global_position
+	ai_last_pos = global_position
+	_ai_prev_pos = global_position
+
+func _build_visual_and_collision() -> void:
+	var w := float(spec["chassis_width"])
+	var l := float(spec["chassis_length"])
+	var h := float(spec["chassis_height"])
+	var is_leg := archetype == "leg_infantry"
+
+	# 1. Chamfered Bottom Convex Chassis Collider (glides smoothly up 12/15/23-deg ramps without snagging,
+	#    while keeping flat top strictly < 0.26m for tunnel archetypes!)
+	var cs := CollisionShape3D.new()
+	var hull := ConvexPolygonShape3D.new()
+	var hw := w * 0.48
+	var hl := l * 0.48
+	var bw := w * 0.30 # beveled bottom footprint -> climbs ramps effortlessly!
+	var bl := l * 0.30
+	var chamfer_y := minf(0.065, h * 0.32)
+	hull.points = PackedVector3Array([
+		Vector3(-bw, 0.0, -bl), Vector3(bw, 0.0, -bl), Vector3(bw, 0.0, bl), Vector3(-bw, 0.0, bl),
+		Vector3(-hw, chamfer_y, -hl), Vector3(hw, chamfer_y, -hl), Vector3(hw, chamfer_y, hl), Vector3(-hw, chamfer_y, hl),
+		Vector3(-hw, h, -hl), Vector3(hw, h, -hl), Vector3(hw, h, hl), Vector3(-hw, h, hl),
+	])
+	cs.shape = hull
+	add_child(cs)
+
+	# 2-4. Build 1:1 Official Armor Modules (135x55mm exact lightbar span) & Multi-Part Vehicle Visuals
+	var built: Dictionary = MESH_BUILDER.build_robot_visuals(self, archetype, team, spec)
+	chassis_visual = built["chassis_visual"]
+	leg_struts = built["leg_struts"]
+	armor_plates = built["armor_plates"]
+	gimbal_yaw_node = built["gimbal_yaw_node"]
+	gimbal_pitch_node = built["gimbal_pitch_node"]
+	muzzle_node = built["muzzle_node"]
+	var accent_col: Color = built["accent_col"]
+
+	# Coaxial optical camera anchor at EXACT gimbal rotation center (0mm lever arm, +45mm exact vertical extrinsic)
+	aim_cam_anchor = Node3D.new()
+	aim_cam_anchor.name = "AimCamAnchor"
+	aim_cam_anchor.position = Vector3(0.0, 0.045, 0.0)
+	gimbal_pitch_node.add_child(aim_cam_anchor)
+
+	# First-Person Operator Camera (immersive cockpit view with barrel sightline)
+	cam_fpv = Camera3D.new()
+	cam_fpv.position = Vector3(0.0, 0.095, -0.02)
+	cam_fpv.fov = 68.0
+	cam_fpv.current = false
+	gimbal_pitch_node.add_child(cam_fpv)
+
+	# Third-Person Chase Camera (mounted under gimbal_pitch_node so vertical mouse look works in TPV too!)
+	cam_tpv = Camera3D.new()
+	cam_tpv.position = Vector3(0.0, 0.72, 1.75)
+	cam_tpv.rotation.x = deg_to_rad(-14.0)
+	cam_tpv.fov = 74.0
+	cam_tpv.current = false
+	gimbal_pitch_node.add_child(cam_tpv)
+
+	# Floating 3D Status Label (layer 2 -> visible to player/OB cameras, invisible to industrial AimCamera!)
+	hp_label_3d = Label3D.new()
+	hp_label_3d.layers = 2
+	hp_label_3d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	hp_label_3d.position = Vector3(0.0, h + 0.28, 0.0)
+	hp_label_3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	hp_label_3d.font_size = 24
+	hp_label_3d.pixel_size = 0.004
+	hp_label_3d.modulate = accent_col
+	add_child(hp_label_3d)
+
+	# NavigationAgent3D (Layer 1 = wheeled/tunnel paths; Layer 2 = wheel-leg step/vantage jump-links!)
+	nav_agent = NavigationAgent3D.new()
+	nav_agent.path_desired_distance = 0.35
+	nav_agent.target_desired_distance = 0.40
+	nav_agent.radius = 0.26
+	nav_agent.navigation_layers = 3 if bool(spec["can_jump"]) else 1
+	add_child(nav_agent)
+
+func ensure_aim_viewport() -> void:
+	if is_instance_valid(aim_viewport):
+		return
+	# Lazily create SubViewport ONLY for the player's controlled robot (saves 5 unused GPU FBOs!)
+	aim_viewport = SubViewport.new()
+	aim_viewport.name = "AimViewport"
+	aim_viewport.size = Vector2i(640, 480)
+	aim_viewport.msaa_3d = Viewport.MSAA_DISABLED
+	aim_viewport.positional_shadow_atlas_size = 0
+	aim_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(aim_viewport)
+
+	aim_camera = Camera3D.new()
+	aim_camera.fov = 45.0 # Matches Daedalus 4:3 optical camera FOV
+	aim_camera.near = 0.45 # Clips own barrel/turret (<0.41m) cleanly with ZERO lever-arm extrinsic offset!
+	aim_camera.cull_mask = 1 # Only see real world geometry (hide floating 3D HP text on layer 2!)
+	aim_viewport.add_child(aim_camera)
+
+func _build_armor_plate(glyph: String, plate_idx: int) -> Area3D:
+	var area := Area3D.new()
+	area.name = "Armor_%d" % plate_idx
+	area.set_meta("team", team)
+	area.set_meta("owner_id", robot_id)
+	area.set_meta("target_type", "robot")
+	area.set_meta("plate_idx", plate_idx)
+	area.collision_layer = 4 # Armor layer
+	area.collision_mask = 0
+
+	var w := 0.135 # Official RM small armor width (135mm)
+	var h := 0.110 # Plate height (lightbar = 55mm)
+	area.set_meta("plate_w", w)
+	area.set_meta("plate_h", h)
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = Vector3(w, h, 0.022)
+	cs.shape = bs
+	area.add_child(cs)
+
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(w, h, 0.014)
+	mi.mesh = bm
+	var mat := StandardMaterial3D.new()
+	var tex_path := "res://assets/textures/armor_%s.png" % glyph
+	if ResourceLoader.exists(tex_path):
+		mat.albedo_texture = load(tex_path)
+	else:
+		mat.albedo_color = Color(0.08, 0.09, 0.11)
+	mat.roughness = 0.75
+	mi.material_override = mat
+	area.add_child(mi)
+
+	var led_col := Color(1.0, 0.10, 0.10) if team == "red" else Color(0.10, 0.55, 1.0)
+	var led_mat := _make_emissive_mat(led_col, 4.8)
+	for side in [-1.0, 1.0]:
+		var bar := MeshInstance3D.new()
+		var bar_m := BoxMesh.new()
+		bar_m.size = Vector3(0.010, 0.055, 0.020)
+		bar.mesh = bar_m
+		bar.position = Vector3(side * (w * 0.5 - 0.008), 0.0, 0.004)
+		bar.material_override = led_mat
+		area.add_child(bar)
+
+	return area
+
+func set_active_camera(enabled: bool) -> void:
+	if not is_instance_valid(cam_fpv) or not is_instance_valid(cam_tpv):
+		return
+	if not enabled:
+		cam_fpv.current = false
+		cam_tpv.current = false
+		return
+	cam_fpv.current = first_person
+	cam_tpv.current = not first_person
+
+func toggle_camera_view() -> void:
+	first_person = not first_person
+	set_active_camera(true)
+
+func enable_aim_camera(enabled: bool) -> void:
+	if is_instance_valid(aim_viewport):
+		aim_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if enabled else SubViewport.UPDATE_DISABLED
+
+func get_aim_camera_image() -> Image:
+	if not is_instance_valid(aim_viewport):
+		return null
+	return aim_viewport.get_texture().get_image()
+
+func _physics_process(delta: float) -> void:
+	_update_timers_and_heat(delta)
+	_update_hp_label()
+
+	if is_instance_valid(aim_camera) and is_instance_valid(aim_cam_anchor) and is_instance_valid(aim_viewport):
+		if aim_viewport.render_target_update_mode != SubViewport.UPDATE_ONCE:
+			aim_camera.global_transform = aim_cam_anchor.global_transform
+
+	if not is_alive:
+		visible = false
+		return
+	visible = true
+
+	match control_mode:
+		"player":
+			_step_player(delta)
+		"rl_ai":
+			_step_rl_ai(delta)
+		"remote":
+			_step_remote(delta)
+
+	gimbal_yaw_node.rotation.y = gimbal_yaw
+	gimbal_pitch_node.rotation.x = clampf(gimbal_pitch, deg_to_rad(-28.0), deg_to_rad(36.0))
+
+	# Wheel-leg visual telescoping animation during jump
+	if archetype == "leg_infantry":
+		var air_extend := 1.45 if not is_on_floor() else 1.0
+		for strut in leg_struts:
+			strut.scale.y = lerpf(strut.scale.y, air_extend, minf(1.0, delta * 14.0))
+
+func _update_timers_and_heat(delta: float) -> void:
+	if invuln_timer > 0.0:
+		invuln_timer = maxf(0.0, invuln_timer - delta)
+		weakened_invuln_elapsed += delta
+	if buyback_boost_timer > 0.0:
+		buyback_boost_timer = maxf(0.0, buyback_boost_timer - delta)
+	if remote_heal_cd > 0.0:
+		remote_heal_cd = maxf(0.0, remote_heal_cd - delta)
+	if stance_cd > 0.0:
+		stance_cd = maxf(0.0, stance_cd - delta)
+	if jump_cd > 0.0:
+		jump_cd = maxf(0.0, jump_cd - delta)
+	if fire_cd > 0.0:
+		fire_cd = maxf(0.0, fire_cd - delta)
+	if leg_spin_down_timer > 0.0:
+		leg_spin_down_timer = maxf(0.0, leg_spin_down_timer - delta)
+	if recent_dmg_taken_2s > 0.0:
+		recent_dmg_taken_2s *= exp(-delta / 2.0)
+		if recent_dmg_taken_2s < 0.001:
+			recent_dmg_taken_2s = 0.0
+	if tunnel_cooling_timer > 0.0:
+		tunnel_cooling_timer = maxf(0.0, tunnel_cooling_timer - delta)
+	if crossing_def_timer > 0.0:
+		crossing_def_timer = maxf(0.0, crossing_def_timer - delta)
+		if crossing_def_timer <= 0.0:
+			active_crossing_types.clear()
+
+	# Official Sec 5.3.2 Respawn handling (4x speed at OWN_SUPPLY or when own base < 4000 HP)
+	if not is_alive:
+		var sup_pos := GameConfig.get_node_godot_pos("R_SUPPLY" if team == "red" else "B_SUPPLY")
+		var at_sup := global_position.distance_to(sup_pos) <= 2.4
+		var accel := 4.0 if (MatchRules.get_base_hp(team) < 4000.0 or at_sup) else 1.0
+		respawn_timer = maxf(0.0, respawn_timer - delta * accel)
+		if MatchRules.is_authority() and respawn_timer <= 0.0:
+			respawn_now(false)
+		return
+
+	# Enhanced stance 15s cumulative budget drain (auto-revert to base stance when depleted)
+	if archetype == "tunnel_sentry" and stance.begins_with("enh_"):
+		enh_budgets[stance] = maxf(0.0, float(enh_budgets[stance]) - delta)
+		if float(enh_budgets[stance]) <= 0.0:
+			stance = stance.substr(4) # enh_attack -> attack
+
+	# 17mm Heat Cooling (Official RMUC 2027 Table 5-28 & Sec 5.6.4.9 Fortress cooling)
+	var zone_cool := 1.0
+	if tunnel_cooling_timer > 0.0:
+		zone_cool = maxf(zone_cool, 1.5)
+	if MatchRules.is_at_own_active_fortress(self):
+		var w_cool := MatchRules.get_fortress_cooling_bonus(team)
+		zone_cool = maxf(zone_cool, 1.0 + (w_cool / maxf(1.0, cooling_rate)) * 0.45)
+	var cool_mult := zone_cool
+	if archetype == "tunnel_sentry":
+		var st: Dictionary = GameConfig.STANCES.get(stance, GameConfig.STANCES["mobile"])
+		var s_cool := float(st["cooling_mult"])
+		# Penalty stances (1/3 cooling) multiply AFTER external zone cooling; Attack takes max()
+		cool_mult = (zone_cool * s_cool) if s_cool < 1.0 else maxf(zone_cool, s_cool)
+	heat = maxf(0.0, heat - cooling_rate * cool_mult * delta)
+
+func _step_player(delta: float) -> void:
+	var move_in := Vector2.ZERO
+	if Input.is_key_pressed(KEY_W): move_in.y -= 1.0
+	if Input.is_key_pressed(KEY_S): move_in.y += 1.0
+	if Input.is_key_pressed(KEY_A): move_in.x -= 1.0
+	if Input.is_key_pressed(KEY_D): move_in.x += 1.0
+
+	var want_move := move_in.length_squared() > 0.001
+	var want_jump := Input.is_key_pressed(KEY_SPACE)
+	# Official wheel-leg physics: 2-wheel-leg robots CANNOT translate or jump while spinning in place,
+	# and leaving spin triggers a 1.20s mechanical spin-down / re-stabilization lockout!
+	if archetype == "leg_infantry":
+		if leg_spin_down_timer > 0.0:
+			spin_top_enabled = false
+			_leg_was_spinning = false
+		elif spin_top_enabled:
+			if want_move or want_jump or not is_on_floor():
+				spin_top_enabled = false
+				if _leg_was_spinning:
+					_leg_was_spinning = false
+					leg_spin_down_timer = 1.20
+			else:
+				_leg_was_spinning = true
+		elif _leg_was_spinning:
+			_leg_was_spinning = false
+			leg_spin_down_timer = 1.20
+
+	var speed := _effective_speed()
+	var move_dir := Vector3.ZERO
+	var leg_spin_locked := (archetype == "leg_infantry" and spin_top_enabled)
+	if not leg_spin_locked and want_move:
+		move_in = move_in.normalized()
+		var fwd := Vector3(-sin(gimbal_yaw), 0.0, -cos(gimbal_yaw))
+		var right := Vector3(cos(gimbal_yaw), 0.0, -sin(gimbal_yaw))
+		move_dir = (right * move_in.x - fwd * move_in.y).normalized()
+
+	velocity.x = lerpf(velocity.x, move_dir.x * speed, minf(1.0, delta * 12.0))
+	velocity.z = lerpf(velocity.z, move_dir.z * speed, minf(1.0, delta * 12.0))
+
+	var leg_jump_locked := leg_spin_locked or (archetype == "leg_infantry" and leg_spin_down_timer > 0.0)
+	if not is_on_floor():
+		velocity.y -= 9.81 * delta
+	elif not leg_jump_locked and bool(spec["can_jump"]) and want_jump and jump_cd <= 0.0:
+		velocity.y = float(spec["jump_velocity"])
+		jump_cd = 0.65
+
+	move_and_slide()
+	_check_tunnel_buff_crossing()
+
+	if spin_top_enabled:
+		chassis_visual.rotate_y(float(spec["spin_speed"]) * delta)
+
+	# Auto-Aim takeover when holding RMB (true 2nd-order critically damped gimbal plant matching MPC: wn=22, zeta=0.92!)
+	auto_aim_active = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	if auto_aim_active and ext_aim_valid:
+		var wn := 22.0
+		var zeta := 0.92
+		var dyaw := angle_difference(gimbal_yaw, ext_aim_yaw)
+		var dpitch := ext_aim_pitch - gimbal_pitch
+		var yaw_acc := (wn * wn) * dyaw - (2.0 * zeta * wn) * gimbal_yaw_rate
+		var pitch_acc := (wn * wn) * dpitch - (2.0 * zeta * wn) * gimbal_pitch_rate
+		gimbal_yaw_rate = clampf(gimbal_yaw_rate + yaw_acc * delta, -12.5, 12.5)
+		gimbal_pitch_rate = clampf(gimbal_pitch_rate + pitch_acc * delta, -9.5, 9.5)
+		gimbal_yaw = wrapf(gimbal_yaw + gimbal_yaw_rate * delta, -PI, PI)
+		gimbal_pitch = clampf(gimbal_pitch + gimbal_pitch_rate * delta, deg_to_rad(-28.0), deg_to_rad(36.0))
+		gimbal_yaw_node.rotation.y = gimbal_yaw
+		gimbal_pitch_node.rotation.x = gimbal_pitch
+		if ext_aim_fire:
+			try_fire(0.002)
+	else:
+		gimbal_yaw_rate = 0.0
+		gimbal_pitch_rate = 0.0
+		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			try_fire()
+
+func _step_rl_ai(delta: float) -> void:
+	if not MatchRules.is_authority():
+		return
+
+	# Active anti-clip rescue: if physics depenetration ever pushes a robot beneath a walkable deck (outside tunnel portals),
+	# immediately pop it cleanly onto the walkable deck above instead of letting it wedge underground!
+	_rescue_if_embedded_under_deck()
+
+	# Navigate toward RL spatial target or legacy node target via NavMesh (snapped to reachable mesh!)
+	var has_target := rl_has_spatial_target or rl_target_node_idx >= 0
+	var nav_target_pos := global_position
+	if has_target:
+		if rl_has_spatial_target:
+			nav_target_pos = rl_spatial_target_pos
+			if rl_spatial_target_pos.distance_to(_last_spatial_target_pos) > 0.20:
+				_last_spatial_target_pos = rl_spatial_target_pos
+				_last_nav_target_idx = -2
+				nav_agent.target_position = _snap_target_to_navmesh(rl_spatial_target_pos)
+		else:
+			nav_target_pos = _resolve_nav_target_pos(rl_target_node_idx)
+			if rl_target_node_idx != _last_nav_target_idx:
+				_last_nav_target_idx = rl_target_node_idx
+				_last_spatial_target_pos = Vector3(999.0, 999.0, 999.0)
+				nav_agent.target_position = _snap_target_to_navmesh(nav_target_pos)
+	var target_xz_dist := Vector2(nav_target_pos.x - global_position.x, nav_target_pos.z - global_position.z).length() if has_target else 0.0
+	var target_dy := absf(nav_target_pos.y - global_position.y) if has_target else 0.0
+	var cur_rm_pos := GameConfig.godot_to_rm(global_position)
+	var on_mid_step := _is_on_intermediate_step(cur_rm_pos)
+	# Tight 0.14m elevation match + NEVER treat an intermediate 1st-tier step as an arrived hold spot!
+	var truly_arrived := has_target and (not on_mid_step) and target_xz_dist <= 0.65 and target_dy <= 0.14
+
+	# Spin-top state & Wheel-Leg 1.20s mechanical spin-down lockout:
+	# - 2-wheel-leg (leg_infantry): spins ONLY while stationary & dueling on floor; leaving spin starts 1.20s lockout!
+	# - 4-wheel (tunnel_sentry / tunnel_infantry): moves, chases, retreats AND shoots while spinning!
+	var in_active_duel := (not _ai_visible_enemies.is_empty() and _ai_closest_enemy_dist <= 7.0) or (time_since_combat < 2.2)
+	var leg_holding_spin := false
+	if archetype == "leg_infantry":
+		if leg_spin_down_timer > 0.0:
+			spin_top_enabled = false
+			_leg_was_spinning = false
+		else:
+			if spin_top_enabled:
+				_leg_was_spinning = true
+			var want_move_far := has_target and (target_xz_dist > 0.70 or target_dy > 0.14)
+			var want_leave_spin := on_mid_step or want_move_far or (not is_on_floor()) or weakened or (_ai_vault_timer > 0.0) or (_ai_unstuck_timer > 0.0) or (not in_active_duel)
+			if want_leave_spin:
+				if _leg_was_spinning:
+					spin_top_enabled = false
+					_leg_was_spinning = false
+					leg_spin_down_timer = 1.20
+				else:
+					spin_top_enabled = false
+			else:
+				var cur_hspd := Vector2(velocity.x, velocity.z).length()
+				if _leg_was_spinning or cur_hspd < 0.25:
+					spin_top_enabled = true
+					_leg_was_spinning = true
+					leg_holding_spin = true
+				else:
+					spin_top_enabled = false
+
+	var desired_dir := Vector3.ZERO
+	var next_pt := global_position
+	if leg_holding_spin:
+		velocity.x = 0.0
+		velocity.z = 0.0
+		chassis_visual.rotate_y(float(spec["spin_speed"]) * 0.85 * delta)
+	elif _ai_vault_timer > 0.0:
+		_ai_vault_timer = maxf(0.0, _ai_vault_timer - delta)
+		desired_dir = _ai_vault_dir
+		var v_spd := (_effective_speed() * 0.72) if (not is_on_floor() and velocity.y > 1.2) else (_effective_speed() * 1.15)
+		velocity.x = lerpf(velocity.x, desired_dir.x * v_spd, minf(1.0, delta * 10.0))
+		velocity.z = lerpf(velocity.z, desired_dir.z * v_spd, minf(1.0, delta * 10.0))
+		if _ai_vault_timer <= 0.0:
+			_last_nav_target_idx = -2 # Re-query NavMesh cleanly from far side of tunnel!
+			_last_spatial_target_pos = Vector3(999.0, 999.0, 999.0)
+	elif _ai_unstuck_timer > 0.0:
+		_ai_unstuck_timer = maxf(0.0, _ai_unstuck_timer - delta)
+		if _ai_unstuck_dir.length_squared() <= 0.01 or not _is_strafe_step_safe(_ai_unstuck_dir):
+			var repick := _pick_safe_unstuck_dir(Vector3(nav_target_pos.x - global_position.x, 0.0, nav_target_pos.z - global_position.z))
+			if repick.length_squared() > 0.01:
+				_ai_unstuck_dir = repick
+		if _ai_unstuck_dir.length_squared() > 0.01:
+			desired_dir = _ai_unstuck_dir
+			var u_spd := _effective_speed() * (0.85 if _is_strafe_step_safe(_ai_unstuck_dir) else 0.55)
+			velocity.x = lerpf(velocity.x, desired_dir.x * u_spd, minf(1.0, delta * 10.0))
+			velocity.z = lerpf(velocity.z, desired_dir.z * u_spd, minf(1.0, delta * 10.0))
+		else:
+			_ai_unstuck_timer = 0.0
+			velocity.x = lerpf(velocity.x, 0.0, minf(1.0, delta * 12.0))
+			velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 12.0))
+		if _ai_unstuck_timer <= 0.0:
+			_last_nav_target_idx = -2
+			_last_spatial_target_pos = Vector3(999.0, 999.0, 999.0)
+			ai_stuck_timer = 0.0
+			ai_last_pos = global_position
+	elif on_mid_step:
+		# NEVER dwell/stand on a narrow 1st-tier intermediate step (2-tier Highland or Vantage stairs)!
+		# Immediately either climb straight up onto the upper deck (for wheel-leg climbing up) or exit down onto flat ground.
+		var want_up := bool(spec["can_jump"]) and has_target and (nav_target_pos.y > global_position.y + 0.08)
+		desired_dir = _compute_intermediate_step_exit_dir(cur_rm_pos, want_up)
+		var step_spd := _effective_speed() * 1.05
+		velocity.x = lerpf(velocity.x, desired_dir.x * step_spd, minf(1.0, delta * 12.0))
+		velocity.z = lerpf(velocity.z, desired_dir.z * step_spd, minf(1.0, delta * 12.0))
+		if want_up and is_on_floor() and jump_cd <= 0.0 and leg_spin_down_timer <= 0.0 and not spin_top_enabled:
+			velocity.y = 4.35
+			velocity.x = desired_dir.x * _effective_speed() * 0.95
+			velocity.z = desired_dir.z * _effective_speed() * 0.95
+			jump_cd = 0.45
+			_ai_wall_block_time = 0.0
+	elif has_target:
+		if not nav_agent.is_navigation_finished():
+			next_pt = nav_agent.get_next_path_position()
+			var diff := next_pt - global_position
+			diff.y = 0.0
+			if diff.length() <= 0.08 and not truly_arrived:
+				diff = Vector3(nav_target_pos.x - global_position.x, 0.0, nav_target_pos.z - global_position.z)
+			if diff.length() > 0.08:
+				desired_dir = _apply_local_robot_avoidance(diff.normalized())
+				var spd := _effective_speed()
+				velocity.x = lerpf(velocity.x, desired_dir.x * spd, minf(1.0, delta * 10.0))
+				velocity.z = lerpf(velocity.z, desired_dir.z * spd, minf(1.0, delta * 10.0))
+			else:
+				velocity.x = lerpf(velocity.x, 0.0, minf(1.0, delta * 12.0))
+				velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 12.0))
+		elif not truly_arrived:
+			# Premature NavMesh finish while still far from target: steer directly with local avoidance & keep stuck-recovery active!
+			var raw_to := Vector3(nav_target_pos.x - global_position.x, 0.0, nav_target_pos.z - global_position.z)
+			if raw_to.length() > 0.08:
+				desired_dir = _apply_local_robot_avoidance(raw_to.normalized())
+				var fb_spd := _effective_speed() * 0.85
+				velocity.x = lerpf(velocity.x, desired_dir.x * fb_spd, minf(1.0, delta * 10.0))
+				velocity.z = lerpf(velocity.z, desired_dir.z * fb_spd, minf(1.0, delta * 10.0))
+			else:
+				# Same XZ but wrong elevation (e.g. target on highland while robot is on ground): force snapped NavMesh re-query!
+				nav_agent.target_position = _snap_target_to_navmesh(nav_target_pos)
+				velocity.x = lerpf(velocity.x, 0.0, minf(1.0, delta * 12.0))
+				velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 12.0))
+		else:
+			# Arrived at macro anchor: first enforce RMUC anti-ramming standoff (>=1.65m from alive enemy robots!)
+			# so Sentry/Infantry NEVER rub chassis-to-chassis in point-blank blindspots or commit ramming fouls!
+			var standoff_dir := _compute_enemy_standoff_dir()
+			if standoff_dir.length_squared() > 0.01:
+				var so_spd := _effective_speed() * 0.78
+				velocity.x = lerpf(velocity.x, standoff_dir.x * so_spd, minf(1.0, delta * 10.0))
+				velocity.z = lerpf(velocity.z, standoff_dir.z * so_spd, minf(1.0, delta * 10.0))
+			else:
+				# Selectively decide between rock-steady Anchor Hold vs edge-safe Open-Duel Micro-Strafe!
+				var anchor_pos := nav_target_pos
+				var anchor_offset := Vector3(anchor_pos.x - global_position.x, 0.0, anchor_pos.z - global_position.z)
+				var use_strafe := _can_use_tactical_strafe(anchor_pos)
+				if use_strafe:
+					_ai_strafe_timer -= delta
+					if _ai_strafe_timer <= 0.0:
+						_ai_strafe_dir = -_ai_strafe_dir
+						_ai_strafe_timer = randf_range(1.10, 1.80)
+					var duel_enemy: Node3D = _get_locked_or_primary_enemy()
+					if is_instance_valid(duel_enemy):
+						var to_e: Vector3 = duel_enemy.global_position - global_position
+						to_e.y = 0.0
+						if to_e.length_squared() > 0.04:
+							var fwd_e := to_e.normalized()
+							var side_e := Vector3(-fwd_e.z, 0.0, fwd_e.x) * _ai_strafe_dir
+							# Tighter tether (<=0.45m) on objective zones so weaving NEVER steps off Highland/Outpost/Buff!
+							var max_tether := 0.45 if _is_objective_hold_anchor() else 0.70
+							var radial_pull := Vector3.ZERO
+							if anchor_offset.length() > max_tether:
+								radial_pull = anchor_offset.normalized() * 0.90
+							var micro_dir := (side_e * 0.72 + radial_pull).normalized()
+							if not _is_strafe_step_safe(micro_dir):
+								_ai_strafe_dir = -_ai_strafe_dir
+								micro_dir = (-side_e * 0.72 + radial_pull).normalized()
+							if _is_strafe_step_safe(micro_dir):
+								var m_spd := _effective_speed() * 0.46
+								velocity.x = lerpf(velocity.x, micro_dir.x * m_spd, minf(1.0, delta * 8.0))
+								velocity.z = lerpf(velocity.z, micro_dir.z * m_spd, minf(1.0, delta * 8.0))
+							else:
+								velocity.x = lerpf(velocity.x, 0.0, minf(1.0, delta * 12.0))
+								velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 12.0))
+				elif anchor_offset.length() > 0.32 and _is_objective_hold_anchor():
+					# Gently re-center onto Fortress / Outpost / Buff / Vantage center if nudged by collisions!
+					var recenter_dir := _apply_local_robot_avoidance(anchor_offset.normalized())
+					var r_spd := _effective_speed() * 0.55
+					velocity.x = lerpf(velocity.x, recenter_dir.x * r_spd, minf(1.0, delta * 10.0))
+					velocity.z = lerpf(velocity.z, recenter_dir.z * r_spd, minf(1.0, delta * 10.0))
+				else:
+					velocity.x = lerpf(velocity.x, 0.0, minf(1.0, delta * 12.0))
+					velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 12.0))
+	else:
+		velocity.x = lerpf(velocity.x, 0.0, minf(1.0, delta * 12.0))
+		velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 12.0))
+
+	if not is_on_floor():
+		velocity.y -= 9.81 * delta
+		_ai_wall_block_time = 0.0
+		# Arc-shaped air control for wheel-leg vaults: steeper climb while rising so feet clear 0.56m tunnel roofs, then cruise over!
+		if bool(spec["can_jump"]) and desired_dir.length_squared() > 0.25:
+			var air_spd := (_effective_speed() * 0.72) if velocity.y > 1.2 else (_effective_speed() * 1.15)
+			velocity.x = lerpf(velocity.x, desired_dir.x * air_spd, minf(1.0, delta * 9.0))
+			velocity.z = lerpf(velocity.z, desired_dir.z * air_spd, minf(1.0, delta * 9.0))
+	else:
+		_try_ai_step_jump(delta, desired_dir, next_pt)
+	var pos_before_move := global_position
+	move_and_slide()
+	_ai_prev_pos = pos_before_move
+	_check_tunnel_buff_crossing()
+	time_since_combat += delta
+
+	# Sustained 0.60s lateral unstuck recovery: runs whenever target is NOT truly arrived (even if NavMesh prematurely finished!)
+	var in_leg_lockout := (archetype == "leg_infantry" and (spin_top_enabled or leg_spin_down_timer > 0.0))
+	if has_target and not truly_arrived and _ai_vault_timer <= 0.0 and _ai_unstuck_timer <= 0.0 and not in_leg_lockout:
+		ai_stuck_timer += delta
+		if ai_stuck_timer >= 0.75:
+			var moved_xz := Vector2(global_position.x - ai_last_pos.x, global_position.z - ai_last_pos.z).length()
+			if moved_xz < 0.16:
+				var did_vault := false
+				if bool(spec["can_jump"]) and is_on_floor() and jump_cd <= 0.0 and leg_spin_down_timer <= 0.0 and not spin_top_enabled and desired_dir.length_squared() > 0.25:
+					var sp_u := get_world_3d().direct_space_state
+					var high_clear := true
+					if sp_u != null:
+						var q_hi := PhysicsRayQueryParameters3D.create(
+							global_position + Vector3(0.0, 0.80, 0.0),
+							global_position + Vector3(0.0, 0.80, 0.0) + desired_dir * 0.75,
+							1
+						)
+						q_hi.collide_with_areas = false
+						high_clear = sp_u.intersect_ray(q_hi).is_empty()
+					if high_clear:
+						velocity.y = float(spec["jump_velocity"]) * 1.10
+						velocity.x = desired_dir.x * _effective_speed() * 1.10
+						velocity.z = desired_dir.z * _effective_speed() * 1.10
+						jump_cd = 0.90
+						did_vault = true
+				if not did_vault:
+					var escape_dir := _pick_safe_unstuck_dir(desired_dir)
+					if escape_dir.length_squared() > 0.01:
+						_ai_unstuck_dir = escape_dir
+						_ai_unstuck_timer = 0.60
+					else:
+						# Corner/robot jam fallback: reverse gently away from blockage and force NavMesh re-snap!
+						var rev_dir := -desired_dir.normalized() if desired_dir.length_squared() > 0.01 else Vector3(randf_range(-1.0, 1.0), 0.0, randf_range(-1.0, 1.0)).normalized()
+						_ai_unstuck_dir = rev_dir
+						_ai_unstuck_timer = 0.35
+						_last_nav_target_idx = -2
+						_last_spatial_target_pos = Vector3(999.0, 999.0, 999.0)
+			ai_stuck_timer = 0.0
+			ai_last_pos = global_position
+	elif in_leg_lockout or truly_arrived:
+		ai_stuck_timer = 0.0
+		ai_last_pos = global_position
+
+	# 4-wheel vehicles (tunnel_sentry / tunnel_infantry) keep spinning WHILE moving, chasing, retreating, and shooting!
+	if archetype != "leg_infantry":
+		var want_spin := in_active_duel or (archetype == "tunnel_sentry" and stance in ["defense", "enh_defense", "attack", "enh_attack"])
+		spin_top_enabled = want_spin
+		if want_spin:
+			chassis_visual.rotate_y(float(spec["spin_speed"]) * 0.78 * delta)
+
+	# 250 Hz Isomorphic Real Auto-Aim for EVERY AI robot (locked while Weakened or fire_intent == interact!)
+	if not weakened and rl_fire_intent != "interact":
+		_step_ai_isomorphic_autoaim(delta)
+
+func _is_objective_hold_anchor() -> bool:
+	if not rl_has_spatial_target and rl_target_node_idx >= 0 and rl_target_node_idx < GameConfig.nodes.size():
+		var nid: String = str(GameConfig.nodes[rl_target_node_idx].get("id", ""))
+		if nid in ["R_FORTRESS", "B_FORTRESS", "R_OUTPOST", "B_OUTPOST", "R_CENTRAL_BUFF", "B_CENTRAL_BUFF", "R_VANTAGE", "B_VANTAGE"]:
+			return true
+	# Physical XZ + elevation proximity to objective hold anchors (works for both spatial and node targets!)
+	var rm_z: float = GameConfig.godot_to_rm(global_position).z
+	for f_id in ["R_FORTRESS", "B_FORTRESS"]:
+		var fpos := GameConfig.get_node_godot_pos(f_id)
+		if Vector2(global_position.x - fpos.x, global_position.z - fpos.z).length() <= 1.55:
+			return true
+	if rm_z >= 0.28:
+		for h_id in ["R_OUTPOST", "B_OUTPOST", "R_CENTRAL_BUFF", "B_CENTRAL_BUFF"]:
+			var hpos := GameConfig.get_node_godot_pos(h_id)
+			if Vector2(global_position.x - hpos.x, global_position.z - hpos.z).length() <= 1.75:
+				return true
+	if rm_z >= 0.60:
+		for v_id in ["R_VANTAGE", "B_VANTAGE"]:
+			var vpos := GameConfig.get_node_godot_pos(v_id)
+			if Vector2(global_position.x - vpos.x, global_position.z - vpos.z).length() <= 1.75:
+				return true
+	return false
+
+func _can_use_tactical_strafe(_anchor_pos: Vector3) -> bool:
+	## Edge-safe tethered micro-weaving for 4-wheel robots during active combat/siege so they stay lively
+	## instead of freezing like statues; stays strictly rock-steady on narrow Fortress platforms & on stationary-spin wheel-leg!
+	if weakened or rl_fire_intent == "interact" or not is_on_floor():
+		return false
+	if _ai_visible_enemies.is_empty() or (_ai_closest_enemy_dist > 7.2 and time_since_combat > 2.5):
+		return false
+	# Keep rock-steady on narrow Fortress hex platform so continuous 10s breach never slips off!
+	for f_id in ["R_FORTRESS", "B_FORTRESS"]:
+		var fpos := GameConfig.get_node_godot_pos(f_id)
+		if Vector2(global_position.x - fpos.x, global_position.z - fpos.z).length() <= 1.45:
+			return false
+	# Wheel-leg holds stationary spin-top when dueling instead of micro-strafing!
+	if archetype == "leg_infantry":
+		return false
+	return true
+
+func _compute_enemy_standoff_dir() -> Vector3:
+	## Official RMUC anti-ramming & 3D auto-aim clearance: if an alive enemy robot on the same elevation
+	## is within < 1.65m, smoothly back/orbit out to clean shooting distance (~1.85m) without stepping off cliffs!
+	if not is_on_floor() or weakened:
+		return Vector3.ZERO
+	var push := Vector3.ZERO
+	for other in MatchRules.get_all_robots():
+		if not is_instance_valid(other) or other == self or not other.is_alive or other.team == team:
+			continue
+		if absf(other.global_position.y - global_position.y) > 0.55:
+			continue
+		var from_e := Vector3(global_position.x - other.global_position.x, 0.0, global_position.z - other.global_position.z)
+		var dist := from_e.length()
+		if dist >= 1.65 or dist < 0.001:
+			continue
+		var away_n := from_e / dist
+		var tan_n := Vector3(-away_n.z, 0.0, away_n.x)
+		var w := clampf((1.65 - dist) / 0.85, 0.25, 1.40)
+		push += (away_n * 0.90 + tan_n * 0.35) * w
+	if push.length_squared() < 1e-4:
+		return Vector3.ZERO
+	var p_n := push.normalized()
+	if _is_strafe_step_safe(p_n):
+		return p_n
+	var left_n := Vector3(p_n.z, 0.0, -p_n.x)
+	var right_n := Vector3(-p_n.z, 0.0, p_n.x)
+	for cand in [(p_n + right_n).normalized(), (p_n + left_n).normalized(), right_n, left_n]:
+		if _is_strafe_step_safe(cand):
+			return cand
+	return Vector3.ZERO
+
+func _apply_local_robot_avoidance(base_dir: Vector3) -> Vector3:
+	## Deterministic right-hand tangential separation + RMUC anti-ramming enemy buffer (1.70m enemy, 1.10m ally),
+	## strictly verified with _is_strafe_step_safe so tunnel cars never slip off cliffs or into Tech Core!
+	if base_dir.length_squared() < 0.01 or not is_on_floor():
+		return base_dir
+	var avoid_vec := Vector3.ZERO
+	for other in MatchRules.get_all_robots():
+		if not is_instance_valid(other) or other == self or not other.is_alive:
+			continue
+		if absf(other.global_position.y - global_position.y) > 0.55:
+			continue
+		var to_other := Vector3(other.global_position.x - global_position.x, 0.0, other.global_position.z - global_position.z)
+		var dist := to_other.length()
+		var is_enemy: bool = (other.team != team)
+		var min_sep: float = 1.70 if is_enemy else 1.10
+		if dist >= min_sep or dist < 0.001:
+			continue
+		var to_other_n := to_other / dist
+		# For enemies within 1.40m, ALWAYS push away even if not moving directly toward them (anti-ramming!)
+		if (not is_enemy or dist > 1.40) and to_other_n.dot(base_dir) <= 0.15:
+			continue
+		var strength := clampf((min_sep - dist) / (min_sep * 0.55), 0.0, 1.0) * (1.45 if is_enemy else 1.15)
+		var right_tan := Vector3(-to_other_n.z, 0.0, to_other_n.x)
+		avoid_vec += right_tan * strength
+		var repel_r := 1.45 if is_enemy else 0.65
+		if dist < repel_r:
+			avoid_vec -= to_other_n * (clampf((repel_r - dist) / maxf(0.20, repel_r * 0.55), 0.0, 1.0) * (1.35 if is_enemy else 0.45))
+	if avoid_vec.length_squared() < 1e-4:
+		return base_dir
+	var cand := (base_dir + avoid_vec).normalized()
+	if _is_strafe_step_safe(cand):
+		return cand
+	var cand_half := (base_dir + avoid_vec * 0.5).normalized()
+	if _is_strafe_step_safe(cand_half):
+		return cand_half
+	var cand_pure := avoid_vec.normalized()
+	if _is_strafe_step_safe(cand_pure):
+		return cand_pure
+	var cand_alt := (base_dir - avoid_vec).normalized()
+	if _is_strafe_step_safe(cand_alt):
+		return cand_alt
+	return base_dir
+
+func _pick_safe_unstuck_dir(desired_dir: Vector3) -> Vector3:
+	## Pick a deterministic safe lateral/right-tangent escape direction verified with _is_strafe_step_safe.
+	var ref_fwd := Vector3.ZERO
+	var nearest_d := 1.25
+	for other in MatchRules.get_all_robots():
+		if not is_instance_valid(other) or other == self or not other.is_alive:
+			continue
+		if absf(other.global_position.y - global_position.y) > 0.55:
+			continue
+		var to_o := Vector3(other.global_position.x - global_position.x, 0.0, other.global_position.z - global_position.z)
+		var d := to_o.length()
+		if d > 0.01 and d < nearest_d:
+			nearest_d = d
+			ref_fwd = to_o / d
+	if ref_fwd.length_squared() < 0.01:
+		ref_fwd = desired_dir.normalized() if desired_dir.length_squared() > 0.01 else Vector3(-sin(gimbal_yaw), 0.0, -cos(gimbal_yaw))
+	var right_tan := Vector3(-ref_fwd.z, 0.0, ref_fwd.x).normalized()
+	var cands := [
+		right_tan,
+		(ref_fwd * 0.5 + right_tan * 0.866).normalized(),
+		(-ref_fwd * 0.5 + right_tan * 0.866).normalized(),
+		-right_tan,
+		(-ref_fwd * 0.5 - right_tan * 0.866).normalized(),
+		-ref_fwd,
+	]
+	for c in cands:
+		if _is_strafe_step_safe(c):
+			return c
+	return Vector3.ZERO
+
+func _is_on_intermediate_step(rm_pos: Vector3) -> bool:
+	## Exact 1:1 check for intermediate 1st-tier steps where NO robot should ever stand/hold:
+	## 1) Red & Blue Central Highland 2-tier 1st step (z=0.20m narrow shelf between ground z=0 and highland z=0.35)
+	## 2) Red & Blue High Vantage intermediate stair treads (z=0.40m / 0.60m between base z=0.20 and top z=0.80)
+	for flip in [false, true]:
+		var px: float = (28.0 - rm_pos.x) if flip else rm_pos.x
+		var py: float = (15.0 - rm_pos.y) if flip else rm_pos.y
+		if rm_pos.z >= 0.11 and rm_pos.z <= 0.28:
+			if px >= 9.05 and px <= 10.22 and py >= 5.10 and py <= 9.65:
+				return true
+		if rm_pos.z >= 0.28 and rm_pos.z <= 0.72:
+			if px >= 0.10 and px <= 3.25 and py >= 10.10 and py <= 13.70:
+				return true
+	return false
+
+func _compute_intermediate_step_exit_dir(rm_pos: Vector3, want_up: bool) -> Vector3:
+	## Deterministic horizontal exit vector in Godot XZ space to clear an intermediate step immediately!
+	# 1. Central Highland 2-tier 1st step (Red West x~9.6, Blue East x~18.4)
+	if rm_pos.x < 11.0 and rm_pos.y >= 5.0 and rm_pos.y <= 9.8:
+		return Vector3(1.0, 0.0, 0.0) if want_up else Vector3(-1.0, 0.0, 0.0)
+	if rm_pos.x > 17.0 and rm_pos.y >= 5.2 and rm_pos.y <= 10.0:
+		return Vector3(-1.0, 0.0, 0.0) if want_up else Vector3(1.0, 0.0, 0.0)
+	# 2. High Vantage intermediate stair treads (toward vantage center (1.4, 12.2) / (26.6, 2.8) if up, away if down)
+	var vc := GameConfig.rm_to_godot(1.4, 12.2, 0.8) if rm_pos.x < 14.0 else GameConfig.rm_to_godot(26.6, 2.8, 0.8)
+	var v := Vector3(vc.x - global_position.x, 0.0, vc.z - global_position.z)
+	if v.length_squared() < 0.01:
+		v = Vector3(1.0, 0.0, 0.0)
+	return v.normalized() if want_up else -v.normalized()
+
+func _snap_target_to_navmesh(raw_pos: Vector3) -> Vector3:
+	## Snap an RL spatial target onto the closest REACHABLE point on this robot's NavMesh layers.
+	var nav_map: RID = nav_agent.get_navigation_map()
+	if not nav_map.is_valid():
+		return raw_pos
+	var snapped := NavigationServer3D.map_get_closest_point(nav_map, raw_pos)
+	if snapped.distance_to(raw_pos) > 3.0:
+		return raw_pos
+	var cur_snap := NavigationServer3D.map_get_closest_point(nav_map, global_position)
+	var path := NavigationServer3D.map_get_path(nav_map, cur_snap, snapped, true, nav_agent.navigation_layers)
+	if not path.is_empty():
+		return path[path.size() - 1]
+	return snapped
+
+func _is_near_any_portal_2d(rm_xy: Vector2) -> bool:
+	for off in [Vector2.ZERO, Vector2(0.20, 0.0), Vector2(-0.20, 0.0), Vector2(0.0, 0.20), Vector2(0.0, -0.20)]:
+		if GameConfig.Field.in_portal(rm_xy + off):
+			return true
+	return false
+
+func _rescue_if_embedded_under_deck() -> void:
+	## Outside tunnel portals, if physics depenetration ever pushes a robot beneath a walkable deck (e.g. Central Highland),
+	## pop it cleanly back onto the walkable deck surface so it can NEVER wedge underground!
+	if not is_alive or _ai_vault_timer > 0.0:
+		return
+	var rm := GameConfig.godot_to_rm(global_position)
+	if _is_near_any_portal_2d(Vector2(rm.x, rm.y)):
+		return
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return
+	var q_top := PhysicsRayQueryParameters3D.create(
+		global_position + Vector3(0.0, 0.55, 0.0),
+		global_position + Vector3(0.0, -0.05, 0.0),
+		1
+	)
+	q_top.collide_with_areas = false
+	var hit := space.intersect_ray(q_top)
+	if hit.is_empty():
+		return
+	var dy := float(hit.position.y) - global_position.y
+	if dy > 0.12 and dy <= 0.45 and float(hit.normal.y) >= 0.85:
+		var hit_rm_z := float(hit.position.y) - GameConfig.Field.ground(rm.y)
+		if hit_rm_z <= 0.85:
+			global_position.y = float(hit.position.y) + 0.03
+			velocity.y = maxf(0.0, velocity.y)
+			_last_nav_target_idx = -2
+			_last_spatial_target_pos = Vector3(999.0, 999.0, 999.0)
+
+func _is_strafe_step_safe(dir_xz: Vector3) -> bool:
+	## Verify 0.55m ahead has no cliff drop and no wall/guardrail/Tech Core barrier,
+	## while allowing smooth 12–23 deg ramps (where 0.55m horizontal spans up to 0.24m vertical)!
+	var space := get_world_3d().direct_space_state
+	if space == null or dir_xz.length_squared() < 0.01:
+		return false
+	var ahead := global_position + dir_xz.normalized() * 0.55
+	var q_wall := PhysicsRayQueryParameters3D.create(
+		global_position + Vector3(0.0, 0.16, 0.0),
+		ahead + Vector3(0.0, 0.16, 0.0),
+		collision_mask & (~2)
+	)
+	q_wall.collide_with_areas = false
+	if not space.intersect_ray(q_wall).is_empty():
+		return false
+	var q_floor := PhysicsRayQueryParameters3D.create(
+		ahead + Vector3(0.0, 0.30, 0.0),
+		ahead + Vector3(0.0, -0.40, 0.0),
+		1
+	)
+	q_floor.collide_with_areas = false
+	var hit := space.intersect_ray(q_floor)
+	if hit.is_empty():
+		return false
+	var dy := float(hit.position.y) - global_position.y
+	if float(hit.normal.y) < 0.985:
+		return absf(dy) <= 0.26 # Smooth ramp slope
+	return dy >= -0.13 and dy <= 0.16
+
+func _get_locked_or_primary_enemy() -> Node3D:
+	if _ai_locked_enemy_id != "":
+		for r in _ai_visible_enemies:
+			if is_instance_valid(r) and r.robot_id == _ai_locked_enemy_id and r.is_alive:
+				return r
+	if not _ai_visible_enemies.is_empty() and is_instance_valid(_ai_visible_enemies[0]):
+		return _ai_visible_enemies[0]
+	return null
+
+func get_aim_target_priority() -> int:
+	# 0 = auto, 1 = robot (combat), 2 = outpost (siege)
+	if control_mode == "rl_ai":
+		if rl_fire_intent == "siege":
+			return 2
+		if rl_fire_intent == "combat":
+			return 1
+	return 0
+
+func _drive_gimbal_smooth(target_yaw: float, target_pitch: float, delta: float, wn: float = 18.0, zeta: float = 1.0, max_yaw_rate: float = 9.0, max_pitch_rate: float = 7.0) -> void:
+	## Unified critically-damped 2nd-order gimbal drive (zeta=1.0 -> zero overshoot, zero lock-drop jerk!).
+	var dyaw := angle_difference(gimbal_yaw, target_yaw)
+	var dpitch := clampf(target_pitch, deg_to_rad(-28.0), deg_to_rad(36.0)) - gimbal_pitch
+	var yaw_acc := (wn * wn) * dyaw - (2.0 * zeta * wn) * gimbal_yaw_rate
+	var pitch_acc := (wn * wn) * dpitch - (2.0 * zeta * wn) * gimbal_pitch_rate
+	gimbal_yaw_rate = clampf(gimbal_yaw_rate + yaw_acc * delta, -max_yaw_rate, max_yaw_rate)
+	gimbal_pitch_rate = clampf(gimbal_pitch_rate + pitch_acc * delta, -max_pitch_rate, max_pitch_rate)
+	gimbal_yaw = wrapf(gimbal_yaw + gimbal_yaw_rate * delta, -PI, PI)
+	gimbal_pitch = clampf(gimbal_pitch + gimbal_pitch_rate * delta, deg_to_rad(-28.0), deg_to_rad(36.0))
+	gimbal_yaw_node.rotation.y = gimbal_yaw
+	gimbal_pitch_node.rotation.x = gimbal_pitch
+
+func _get_ai_fire_control(target_kind: String, target_robot: Node3D) -> Dictionary:
+	## Pure 20 Hz mechanical burst governed ONLY by official heat pool & slow Burst-Priority cooling!
+	## NO artificial spinning rate throttling: spin vs static difference comes purely from real armor-plate geometry & optical tracking spread!
+	if target_kind == "robot" and is_instance_valid(target_robot):
+		var target_spinning := bool(target_robot.spin_top_enabled)
+		var target_spin_down := float(target_robot.leg_spin_down_timer) > 0.0
+		var target_spd := Vector2(target_robot.velocity.x, target_robot.velocity.z).length()
+		if not target_spinning and (target_spin_down or target_spd < 0.55):
+			return {"gate_interval": 0.0, "spread": 0.004, "case_id": 1}
+		elif not target_spinning:
+			return {"gate_interval": 0.0, "spread": 0.012, "case_id": 2}
+		else:
+			var hr_scale := clampf(rl_hit_rate / 0.42, 0.70, 1.35)
+			return {
+				"gate_interval": 0.0,
+				"spread": 0.028 / sqrt(hr_scale),
+				"case_id": 3,
+			}
+	elif target_kind == "outpost":
+		return {"gate_interval": 0.0, "spread": 0.006, "case_id": 4}
+	elif target_kind == "base":
+		return {"gate_interval": 0.0, "spread": 0.010, "case_id": 5}
+	return {"gate_interval": 0.0, "spread": 0.010, "case_id": 0}
+
+func _has_front_plate_in_window(target_robot: Node3D, min_facing_dot: float = 0.76) -> bool:
+	if not is_instance_valid(target_robot) or not target_robot.is_alive:
+		return false
+	var cam_pos := aim_cam_anchor.global_position if is_instance_valid(aim_cam_anchor) else muzzle_node.global_position
+	for p in target_robot.armor_plates:
+		if not is_instance_valid(p):
+			continue
+		var pp: Vector3 = p.global_position
+		var pn: Vector3 = p.global_transform.basis.z.normalized()
+		if pn.dot((cam_pos - pp).normalized()) >= min_facing_dot:
+			return true
+	return false
+
+func _step_ai_isomorphic_autoaim(delta: float) -> void:
+	rl_ai_fire_accum = minf(1.0, rl_ai_fire_accum + delta)
+	if _ai_lock_hold_timer > 0.0:
+		_ai_lock_hold_timer = maxf(0.0, _ai_lock_hold_timer - delta)
+	if _ai_target_kind_hold_timer > 0.0:
+		_ai_target_kind_hold_timer = maxf(0.0, _ai_target_kind_hold_timer - delta)
+
+	# 1. Refresh physical LOS visibility for BOTH enemy robots and enemy Outpost/Base at 25 Hz (every 40ms)
+	_ai_scan_accum += delta
+	if _ai_scan_accum >= 0.04:
+		_ai_scan_accum = 0.0
+		_ai_visible_enemies.clear()
+		_ai_closest_enemy_dist = 1e9
+		for r in MatchRules.get_all_robots():
+			if not is_instance_valid(r) or r.team == team or not r.is_alive or r.invuln_timer > 0.0:
+				continue
+			var d: float = global_position.distance_to(r.global_position)
+			# Official realistic 17mm combat envelope: 0..7.0m (0.25m exit hysteresis for currently locked enemy!)
+			var max_r: float = 7.25 if (r.robot_id == _ai_locked_enemy_id) else 7.0
+			if d <= max_r and _has_los(r.global_position + Vector3(0.0, 0.16, 0.0)):
+				_ai_visible_enemies.append(r)
+				if d < _ai_closest_enemy_dist:
+					_ai_closest_enemy_dist = d
+		# Focus-fire sorting: prioritize low-HP & closer enemies within 7.0m!
+		if _ai_visible_enemies.size() > 1:
+			_ai_visible_enemies.sort_custom(func(a: Node3D, b: Node3D) -> bool:
+				var sa: float = global_position.distance_to(a.global_position) + (a.hp / maxf(1.0, a.max_hp)) * 3.5
+				var sb: float = global_position.distance_to(b.global_position) + (b.hp / maxf(1.0, b.max_hp)) * 3.5
+				return sa < sb
+			)
+
+		# Single-target lock hysteresis: NEVER hop between two nearby enemies at 25 Hz!
+		var cur_locked: Node3D = null
+		for r in _ai_visible_enemies:
+			if r.robot_id == _ai_locked_enemy_id:
+				cur_locked = r
+				break
+		if cur_locked == null:
+			if not _ai_visible_enemies.is_empty():
+				_ai_locked_enemy_id = _ai_visible_enemies[0].robot_id
+				_ai_lock_hold_timer = 0.65
+			else:
+				_ai_locked_enemy_id = ""
+		elif not _ai_visible_enemies.is_empty() and _ai_visible_enemies[0] != cur_locked and _ai_lock_hold_timer <= 0.0:
+			var best_e: Node3D = _ai_visible_enemies[0]
+			var s_cur: float = global_position.distance_to(cur_locked.global_position) + (cur_locked.hp / maxf(1.0, cur_locked.max_hp)) * 3.5
+			var s_new: float = global_position.distance_to(best_e.global_position) + (best_e.hp / maxf(1.0, best_e.max_hp)) * 3.5
+			if s_new + 1.5 < s_cur:
+				_ai_locked_enemy_id = best_e.robot_id
+				_ai_lock_hold_timer = 0.65
+
+		var enemy_team := "blue" if team == "red" else "red"
+		_ai_has_outpost_los = false
+		_ai_outpost_site = ""
+		var best_op_dist := 7.0
+		# Check BOTH Outpost sites within realistic 7.0m combat range
+		for site_t in ["red", "blue"]:
+			var sts: Dictionary = MatchRules.team_state.get(site_t, {})
+			if float(sts.get("outpost_hp", 0.0)) > 0.0 and str(sts.get("outpost_owner", site_t)) != team:
+				var op := GameConfig.get_node_godot_pos("R_OUTPOST" if site_t == "red" else "B_OUTPOST") + Vector3(0.0, 0.96, 0.0)
+				if MatchRules.outposts.has(site_t) and is_instance_valid(MatchRules.outposts[site_t].get("root")):
+					op = MatchRules.outposts[site_t]["root"].global_position + Vector3(0.0, 0.96, 0.0)
+				var d_op_horiz := Vector2(global_position.x - op.x, global_position.z - op.z).length()
+				var d_op := global_position.distance_to(op)
+				# Official Outpost rotating armor sits +0.96m high: hugging pillar (<1.8m) exceeds gimbal pitch limit!
+				if d_op_horiz >= 1.8 and d_op <= best_op_dist:
+					var op_front := op + (muzzle_node.global_position - op).normalized() * 0.34
+					if _has_los(op_front):
+						best_op_dist = d_op
+						_ai_outpost_pt = op
+						_ai_outpost_site = site_t
+						_ai_has_outpost_los = true
+
+		_ai_has_base_los = false
+		if rl_fire_intent == "siege" and MatchRules.is_base_vulnerable(enemy_team):
+			var base_id := "B_BASE" if enemy_team == "blue" else "R_BASE"
+			var bp := GameConfig.get_node_godot_pos(base_id) + Vector3(0.0, 0.45, 0.0)
+			if MatchRules.bases.has(enemy_team) and is_instance_valid(MatchRules.bases[enemy_team].get("root")):
+				bp = MatchRules.bases[enemy_team]["root"].global_position + Vector3(0.0, 0.45, 0.0)
+			if global_position.distance_to(bp) <= 7.0:
+				var bp_front := bp + (muzzle_node.global_position - bp).normalized() * 0.80
+				if _has_los(bp_front):
+					_ai_base_pt = bp
+					_ai_has_base_los = true
+
+	# 2. RL fire_intent target arbitration with Schmitt-trigger hysteresis (prevents 5.5m robot<->outpost flip-flop!)
+	var outpost_low_finish := _ai_has_outpost_los and _ai_outpost_site != "" and float(MatchRules.team_state.get(_ai_outpost_site, {}).get("outpost_hp", 1000.0)) <= 150.0
+	if _ai_visible_enemies.is_empty() or outpost_low_finish:
+		_ai_close_defense_latch = false
+	elif _ai_closest_enemy_dist <= 5.5:
+		_ai_close_defense_latch = true
+	elif _ai_closest_enemy_dist > 6.3:
+		_ai_close_defense_latch = false
+
+	var want_kind := "none"
+	if rl_fire_intent == "siege":
+		if _ai_close_defense_latch:
+			want_kind = "robot"
+		elif _ai_has_outpost_los:
+			want_kind = "outpost"
+		elif _ai_has_base_los:
+			want_kind = "base"
+		elif not _ai_visible_enemies.is_empty():
+			want_kind = "robot"
+	else:
+		if not _ai_visible_enemies.is_empty():
+			want_kind = "robot"
+		elif _ai_has_outpost_los:
+			want_kind = "outpost"
+
+	var cur_kind_valid := (
+		(_ai_active_target_kind == "robot" and not _ai_visible_enemies.is_empty())
+		or (_ai_active_target_kind == "outpost" and _ai_has_outpost_los)
+		or (_ai_active_target_kind == "base" and _ai_has_base_los)
+	)
+	if want_kind != _ai_active_target_kind:
+		if not cur_kind_valid or _ai_target_kind_hold_timer <= 0.0 or want_kind == "none":
+			_ai_active_target_kind = want_kind
+			_ai_target_kind_hold_timer = 0.60 if want_kind != "none" else 0.0
+
+	var locked_enemy: Node3D = _get_locked_or_primary_enemy()
+	var aim_sig := "none"
+	if _ai_active_target_kind == "robot" and is_instance_valid(locked_enemy):
+		aim_sig = "robot:" + locked_enemy.robot_id
+	elif _ai_active_target_kind == "outpost" and _ai_has_outpost_los:
+		aim_sig = "outpost:" + _ai_outpost_site
+	elif _ai_active_target_kind == "base" and _ai_has_base_los:
+		aim_sig = "base"
+
+	if aim_sig != _ai_last_aim_slot_sig:
+		_ai_last_aim_slot_sig = aim_sig
+		_ai_smooth_cmd_inited = false
+		if native_accel != null:
+			native_accel.reset_ai_slot(ai_aim_slot_id)
+
+	# Compute true 3D geometric reference point + gravity drop for sanity-cone clamping & smooth fallback slew!
+	var ref_pt := Vector3.ZERO
+	var has_ref := false
+	var base_siege_fire := false
+	if _ai_active_target_kind == "robot" and is_instance_valid(locked_enemy) and locked_enemy.is_alive:
+		ref_pt = locked_enemy.global_position + Vector3(0.0, 0.16, 0.0)
+		has_ref = true
+	elif _ai_active_target_kind == "outpost" and _ai_has_outpost_los:
+		ref_pt = _ai_outpost_pt
+		has_ref = true
+	elif _ai_active_target_kind == "base" and _ai_has_base_los:
+		ref_pt = _ai_base_pt
+		has_ref = true
+		base_siege_fire = true
+
+	var ref_yaw := gimbal_yaw
+	var ref_pitch := gimbal_pitch
+	if has_ref:
+		var dv := ref_pt - muzzle_node.global_position
+		var horiz := Vector2(dv.x, dv.z).length()
+		ref_yaw = atan2(-dv.x, -dv.z)
+		var drop_comp := 0.5 * 9.81 * pow(horiz / float(spec["bullet_speed"]), 2.0)
+		ref_pitch = clampf(atan2(dv.y + drop_comp, maxf(horiz, 0.01)), deg_to_rad(-28.0), deg_to_rad(36.0))
+
+	# 3. Pack live 250 Hz world positions & outward normals of ONLY the SINGLE locked target for C++ IPPE + V-APF/OutpostEKF + MPC!
+	if native_accel != null and (_ai_active_target_kind == "robot" or _ai_active_target_kind == "outpost") and has_ref:
+		var plates_flat := PackedFloat64Array()
+		var cam_pos := aim_cam_anchor.global_position if is_instance_valid(aim_cam_anchor) else muzzle_node.global_position
+		var is_outpost_target := (_ai_active_target_kind == "outpost")
+		if not is_outpost_target:
+			# CRITICAL: ONLY feed the single locked enemy's armor plates (NEVER mix two nearby robots into 1 V-APF tracker!)
+			if is_instance_valid(locked_enemy) and locked_enemy.is_alive:
+				for p in locked_enemy.armor_plates:
+					if not is_instance_valid(p):
+						continue
+					var pp: Vector3 = p.global_position
+					var pn: Vector3 = p.global_transform.basis.z.normalized()
+					if pn.dot((cam_pos - pp).normalized()) > 0.18:
+						plates_flat.append(pp.x)
+						plates_flat.append(pp.y)
+						plates_flat.append(pp.z)
+						plates_flat.append(pn.x)
+						plates_flat.append(pn.y)
+						plates_flat.append(pn.z)
+		else:
+			var target_site := _ai_outpost_site if _ai_outpost_site != "" else ("blue" if team == "red" else "red")
+			if float(MatchRules.team_state[target_site]["outpost_hp"]) > 0.0 and str(MatchRules.team_state[target_site].get("outpost_owner", target_site)) != team and MatchRules.outposts.has(target_site):
+				var o_plates: Array = MatchRules.outposts[target_site].get("plates", [])
+				for p in o_plates:
+					if not is_instance_valid(p):
+						continue
+					var pp: Vector3 = p.global_position
+					var pn: Vector3 = p.global_transform.basis.z.normalized()
+					if pn.dot((cam_pos - pp).normalized()) > 0.18:
+						plates_flat.append(pp.x)
+						plates_flat.append(pp.y)
+						plates_flat.append(pp.z)
+						plates_flat.append(pn.x)
+						plates_flat.append(pn.y)
+						plates_flat.append(pn.z)
+
+		var state11 := PackedFloat64Array([
+			MatchRules.elapsed_s,
+			gimbal_yaw,
+			gimbal_pitch,
+			cam_pos.x,
+			cam_pos.y,
+			cam_pos.z,
+			velocity.x,
+			velocity.y,
+			velocity.z,
+			float(spec["bullet_speed"]),
+			1.0 if is_outpost_target else 0.0,
+		])
+		var res: PackedFloat64Array = native_accel.step_ai_aim(ai_aim_slot_id, state11, plates_flat)
+		if res.size() >= 5 and res[0] > 0.5:
+			ai_aim_locked = true
+			ai_aim_p_hit = float(res[4])
+			var raw_yaw := float(res[1])
+			var raw_pitch := float(res[2])
+			var want_fire := (res[3] > 0.5)
+
+			# Physical sanity cone around true 3D target center: rejects any transient EKF/IPPE spin-handoff spike!
+			var yaw_err_from_ref := angle_difference(ref_yaw, raw_yaw)
+			var clamped_yaw := wrapf(ref_yaw + clampf(yaw_err_from_ref, deg_to_rad(-15.0), deg_to_rad(15.0)), -PI, PI)
+			var clamped_pitch := clampf(ref_pitch + clampf(raw_pitch - ref_pitch, deg_to_rad(-11.0), deg_to_rad(11.0)), deg_to_rad(-28.0), deg_to_rad(36.0))
+
+			# Mild 1st-order command low-pass filter suppresses high-freq spinning-plate sawtooth jitter without hurting tracking!
+			if not _ai_smooth_cmd_inited:
+				_ai_smooth_cmd_yaw = clamped_yaw
+				_ai_smooth_cmd_pitch = clamped_pitch
+				_ai_smooth_cmd_inited = true
+			else:
+				var lpf := minf(1.0, delta * 24.0)
+				_ai_smooth_cmd_yaw = lerp_angle(_ai_smooth_cmd_yaw, clamped_yaw, lpf)
+				_ai_smooth_cmd_pitch = lerpf(_ai_smooth_cmd_pitch, clamped_pitch, lpf)
+
+			_drive_gimbal_smooth(_ai_smooth_cmd_yaw, _ai_smooth_cmd_pitch, delta, 18.0, 1.0, 9.0, 7.0)
+			var fc := _get_ai_fire_control(_ai_active_target_kind, locked_enemy)
+			var gate_iv := float(fc["gate_interval"])
+			var fire_spread := float(fc["spread"])
+			var case_id := int(fc["case_id"])
+			var heat_cost := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
+			var can_afford_heat := (heat + heat_cost <= heat_limit)
+			var fire_window_ok := want_fire
+			if case_id == 1 and not fire_window_ok:
+				var yaw_to_cmd := absf(angle_difference(gimbal_yaw, _ai_smooth_cmd_yaw))
+				var pitch_to_cmd := absf(gimbal_pitch - _ai_smooth_cmd_pitch)
+				if yaw_to_cmd < 0.028 and pitch_to_cmd < 0.028:
+					fire_window_ok = true
+			if case_id == 3 and not fire_window_ok and is_instance_valid(locked_enemy):
+				# If V-APF lead solver is still converging on fast spin, allow gated window shots when plate faces us
+				var yaw_to_cmd3 := absf(angle_difference(gimbal_yaw, _ai_smooth_cmd_yaw))
+				var pitch_to_cmd3 := absf(gimbal_pitch - _ai_smooth_cmd_pitch)
+				if yaw_to_cmd3 < 0.045 and pitch_to_cmd3 < 0.045 and _has_front_plate_in_window(locked_enemy, 0.72):
+					fire_window_ok = true
+			if fire_window_ok and absf(yaw_err_from_ref) < deg_to_rad(14.0) and can_afford_heat and rl_ai_fire_accum >= gate_iv:
+				if try_fire(fire_spread):
+					rl_ai_fire_accum = 0.0
+			return
+
+	ai_aim_locked = false
+	ai_aim_p_hit = 0.0
+
+	# 4. Unified smooth slew using the EXACT same critically-damped 2nd-order gimbal motor (NEVER hard-zero velocity!)
+	if has_ref:
+		if not _ai_smooth_cmd_inited:
+			_ai_smooth_cmd_yaw = ref_yaw
+			_ai_smooth_cmd_pitch = ref_pitch
+			_ai_smooth_cmd_inited = true
+		else:
+			var lpf_s := minf(1.0, delta * 16.0)
+			_ai_smooth_cmd_yaw = lerp_angle(_ai_smooth_cmd_yaw, ref_yaw, lpf_s)
+			_ai_smooth_cmd_pitch = lerpf(_ai_smooth_cmd_pitch, ref_pitch, lpf_s)
+		_drive_gimbal_smooth(_ai_smooth_cmd_yaw, _ai_smooth_cmd_pitch, delta, 16.0, 1.0, 8.5, 6.5)
+		var fc_fb := _get_ai_fire_control(_ai_active_target_kind, locked_enemy)
+		var gate_fb := float(fc_fb["gate_interval"])
+		var spread_fb := float(fc_fb["spread"])
+		var case_fb := int(fc_fb["case_id"])
+		var heat_cost_fb := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
+		var can_afford_fb := (heat + heat_cost_fb <= heat_limit)
+		if base_siege_fire:
+			if absf(angle_difference(gimbal_yaw, ref_yaw)) < 0.10 and can_afford_fb and rl_ai_fire_accum >= gate_fb:
+				if try_fire(spread_fb):
+					rl_ai_fire_accum = 0.0
+		elif native_accel == null and can_afford_fb and rl_ai_fire_accum >= gate_fb:
+			var yaw_err_fb := absf(angle_difference(gimbal_yaw, ref_yaw))
+			var pitch_err_fb := absf(gimbal_pitch - ref_pitch)
+			if yaw_err_fb < 0.05 and pitch_err_fb < 0.05:
+				var plate_ok_fb := true
+				if case_fb == 3 and is_instance_valid(locked_enemy):
+					plate_ok_fb = _has_front_plate_in_window(locked_enemy, 0.76)
+				if plate_ok_fb and try_fire(spread_fb):
+					rl_ai_fire_accum = 0.0
+	else:
+		# Smoothly damp residual gimbal rate when no target is visible
+		gimbal_yaw_rate = lerpf(gimbal_yaw_rate, 0.0, minf(1.0, delta * 12.0))
+		gimbal_pitch_rate = lerpf(gimbal_pitch_rate, 0.0, minf(1.0, delta * 12.0))
+
+func _has_los(target_pos: Vector3) -> bool:
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return false
+	var q := PhysicsRayQueryParameters3D.create(muzzle_node.global_position, target_pos, 1)
+	q.collide_with_areas = false
+	q.collide_with_bodies = true
+	return space.intersect_ray(q).is_empty()
+
+func _step_remote(delta: float) -> void:
+	global_position = global_position.lerp(net_target_pos, minf(1.0, delta * 18.0))
+	chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, net_target_chassis_yaw, minf(1.0, delta * 18.0))
+	gimbal_yaw = lerp_angle(gimbal_yaw, net_target_gimbal_yaw, minf(1.0, delta * 22.0))
+	gimbal_pitch = lerpf(gimbal_pitch, net_target_gimbal_pitch, minf(1.0, delta * 22.0))
+
+func apply_mouse_look(rel: Vector2, sensitivity: float = 0.0028) -> void:
+	if auto_aim_active and ext_aim_valid:
+		return
+	gimbal_yaw -= rel.x * sensitivity
+	gimbal_pitch = clampf(gimbal_pitch - rel.y * sensitivity, deg_to_rad(-28.0), deg_to_rad(32.0))
+
+func try_switch_stance(new_stance: String) -> void:
+	if archetype != "tunnel_sentry" or weakened or stance_cd > 0.0:
+		return
+	if not GameConfig.STANCES.has(new_stance) or new_stance == stance:
+		return
+	if new_stance.begins_with("enh_") and float(enh_budgets.get(new_stance, 0.0)) <= 0.1:
+		return
+	stance = new_stance
+	stance_cd = 5.0
+
+func try_fire(spread_rad: float = 0.008) -> bool:
+	if not is_alive or weakened or fire_cd > 0.0:
+		return false
+	# Official Sec 5.6.4.9: occupying own active Fortress consumes free reserve ammo BEFORE own hopper!
+	var use_fortress_res := MatchRules.is_at_own_active_fortress(self) and MatchRules.get_fortress_reserve_remaining(team) >= 1.0
+	if ammo <= 0 and not use_fortress_res:
+		return false
+	# Enhanced attack = 0 heat infinite burst!
+	var heat_cost := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
+	if heat + heat_cost > heat_limit:
+		return false
+
+	fire_cd = float(spec["fire_interval"])
+	if use_fortress_res:
+		MatchRules.consume_fortress_reserve_ammo(team, 1.0)
+	else:
+		ammo -= 1
+	heat += heat_cost
+	time_since_combat = 0.0
+	if archetype != "tunnel_sentry":
+		grant_xp(1.0) # Official RMUC 2027: +1 XP per 17mm shot fired!
+
+	var basis := gimbal_pitch_node.global_transform.basis
+	var dir := (-basis.z).normalized()
+	if spread_rad > 0.0:
+		dir = (dir + Vector3(randf_range(-spread_rad, spread_rad), randf_range(-spread_rad, spread_rad), randf_range(-spread_rad, spread_rad))).normalized()
+
+	var spawn_pos := muzzle_node.global_position
+	# Inherit chassis linear velocity just like Daedalus projectile.rs:80
+	var vel := velocity + dir * float(spec["bullet_speed"])
+	if multiplayer.has_multiplayer_peer() and not MatchRules.is_authority():
+		NetworkManager.rpc_id(1, "server_request_fire", robot_id, spawn_pos, vel)
+	else:
+		spawn_projectile(spawn_pos, vel, true)
+		if multiplayer.has_multiplayer_peer():
+			NetworkManager.rpc("client_spawn_visual_projectile", robot_id, team, spawn_pos, vel)
+	return true
+
+func spawn_projectile(spawn_pos: Vector3, vel: Vector3, is_auth: bool) -> void:
+	var p := Node3D.new()
+	p.set_script(PROJECTILE_SCRIPT)
+	p.velocity = vel
+	p.team = team
+	p.shooter_id = robot_id
+	p.damage = float(spec["bullet_damage"])
+	p.authoritative = is_auth
+	get_tree().current_scene.add_child(p)
+	p.global_position = spawn_pos
+
+func get_effective_damage_mult() -> float:
+	## Official RMUC 2027 V1.0.0 Sec 5.6.4 additive defense stacking capped strictly at 50% (except Sentry enh_defense=99%).
+	if invuln_timer > 0.0:
+		return 0.0
+	var def_bonus := 0.0
+	var vuln := 0.0
+	var enh_def := false
+	if archetype == "tunnel_sentry":
+		var st: Dictionary = GameConfig.STANCES.get(stance, GameConfig.STANCES["mobile"])
+		if stance == "enh_defense":
+			enh_def = true
+		else:
+			def_bonus += float(st["def_bonus"])
+		vuln = maxf(vuln, float(st["vuln"]))
+	if crossing_def_timer > 0.0:
+		var c_def := 0.50 if active_crossing_types.size() >= 2 else 0.25
+		def_bonus += c_def
+	if MatchRules.is_at_central_highland_buff(self):
+		def_bonus += 0.25
+	if MatchRules.is_at_own_active_fortress(self):
+		def_bonus += 0.50
+	if MatchRules.is_at_own_base_buff(self):
+		def_bonus += 0.50
+	if MatchRules.is_at_own_vantage(self):
+		def_bonus += 0.50
+	# Official RMUC 2027 Tech Core Lv.3 / Lv.4 team defense bonus (25% / 50%)
+	def_bonus += MatchRules.get_tech_core_def_bonus(team)
+	def_bonus = 0.99 if enh_def else minf(0.50, def_bonus)
+	if MatchRules.is_breaching_enemy_fortress(self):
+		vuln = maxf(vuln, 1.00)
+	return maxf(0.01, 1.0 - def_bonus + vuln)
+
+func apply_infantry_level_stats(grant_hp_delta: bool = true) -> void:
+	if archetype == "tunnel_sentry":
+		return
+	var idx: int = clampi(level - 1, 0, 9)
+	var new_max_hp: float = float(GameConfig.INF_POWER_HP[idx])
+	if grant_hp_delta and new_max_hp > max_hp and is_alive:
+		hp = minf(new_max_hp, hp + (new_max_hp - max_hp))
+	max_hp = new_max_hp
+	cooling_rate = float(GameConfig.INF_BURST_COOLING[idx])
+	heat_limit = float(GameConfig.INF_BURST_HEAT_LIMIT[idx])
+
+func sync_infantry_level(grant_hp_delta: bool = true) -> void:
+	if archetype == "tunnel_sentry":
+		return
+	var cap: int = MatchRules.get_infantry_level_cap(team)
+	var old_lv: int = level
+	while level < cap and level < 10 and xp >= float(GameConfig.INF_XP_THRESHOLDS[level]):
+		level += 1
+	if level != old_lv:
+		apply_infantry_level_stats(grant_hp_delta)
+		MatchRules.emit_signal("econ_notice", robot_id, "%s 升级至 Lv.%d (%d HP / 冷却 %d/s)" % [robot_id, level, int(max_hp), int(cooling_rate)], true)
+
+func grant_xp(raw_xp: float) -> void:
+	if archetype == "tunnel_sentry" or raw_xp <= 0.0:
+		return
+	xp = minf(6000.0, xp + raw_xp)
+	sync_infantry_level(true)
+
+func _try_ai_step_jump(delta: float, desired_dir: Vector3, next_pt: Vector3) -> void:
+	## Wheel-leg AI jumps to vault over 0.25m-0.26m low tunnel beams and climb 0.20m/0.40m steps (NEVER bunny-hops on open flat ground!).
+	var has_target := rl_has_spatial_target or rl_target_node_idx >= 0
+	if not bool(spec["can_jump"]) or not has_target or jump_cd > 0.0 or desired_dir.length_squared() < 0.25:
+		_ai_wall_block_time = 0.0
+		return
+	if archetype == "leg_infantry" and (spin_top_enabled or leg_spin_down_timer > 0.0):
+		_ai_wall_block_time = 0.0
+		return
+
+	# Measure REAL displacement speed (not commanded velocity, which was already set to desired_dir*spd!)
+	var real_horiz_spd := Vector2(global_position.x - _ai_prev_pos.x, global_position.z - _ai_prev_pos.z).length() / maxf(delta, 0.001)
+
+	# 1. Proactive Tunnel-Beam Vault: take off ~0.78m ahead with steep climb so feet rise above 0.56m roof BEFORE reaching beam!
+	var approaching_tunnel := false
+	for look_d: float in [0.55, 0.80]:
+		var ahead_rm := GameConfig.godot_to_rm(global_position + desired_dir * look_d)
+		if GameConfig.Field.in_portal(Vector2(ahead_rm.x, ahead_rm.y)):
+			approaching_tunnel = true
+			break
+	if approaching_tunnel:
+		var sp_t := get_world_3d().direct_space_state
+		if sp_t != null:
+			var q_top := PhysicsRayQueryParameters3D.create(
+				global_position + Vector3(0.0, 0.80, 0.0),
+				global_position + Vector3(0.0, 0.80, 0.0) + desired_dir * 0.95,
+				1
+			)
+			q_top.collide_with_areas = false
+			if sp_t.intersect_ray(q_top).is_empty():
+				velocity.y = 4.65 # ~1.10m peak -> easily clears 0.56m tunnel roof even from ramp foot!
+				velocity.x = desired_dir.x * _effective_speed() * 0.72
+				velocity.z = desired_dir.z * _effective_speed() * 0.72
+				_ai_vault_dir = desired_dir
+				_ai_vault_timer = 0.95 # Carry cleanly over tunnel roof instead of stopping above floor waypoint!
+				jump_cd = 1.05
+				_ai_wall_block_time = 0.0
+				return
+
+	# 2. Upward NavigationLink3D / Step-Climb Jump: immediate leap when next waypoint is elevated >=0.14m!
+	var climbing_step := next_pt.y > global_position.y + 0.14
+	var blocked_against_step := (is_on_wall() or real_horiz_spd < 0.45) and real_horiz_spd < 0.75
+	if not blocked_against_step and not climbing_step:
+		_ai_wall_block_time = 0.0
+		return
+	if climbing_step:
+		# Fast step-climb reaction for 2-tier Central Highland & 200mm Highway steps!
+		var sp_c := get_world_3d().direct_space_state
+		if sp_c != null:
+			var q_step := PhysicsRayQueryParameters3D.create(
+				global_position + Vector3(0.0, 0.12, 0.0),
+				global_position + Vector3(0.0, 0.12, 0.0) + desired_dir * 0.85,
+				1
+			)
+			q_step.collide_with_areas = false
+			var q_clr := PhysicsRayQueryParameters3D.create(
+				global_position + Vector3(0.0, 0.80, 0.0),
+				global_position + Vector3(0.0, 0.80, 0.0) + desired_dir * 0.85,
+				1
+			)
+			q_clr.collide_with_areas = false
+			if (not sp_c.intersect_ray(q_step).is_empty()) and sp_c.intersect_ray(q_clr).is_empty():
+				velocity.y = 4.35
+				velocity.x = desired_dir.x * _effective_speed() * 0.85
+				velocity.z = desired_dir.z * _effective_speed() * 0.85
+				jump_cd = 0.72
+				_ai_wall_block_time = 0.0
+				return
+	_ai_wall_block_time += delta
+	if _ai_wall_block_time < 0.14:
+		return
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return
+	# Tri-band arena-only (layer 1) obstacle check + overhead clearance check:
+	var hit_climbable := false
+	for ray_y: float in [0.12, 0.28, 0.35]:
+		var q_band := PhysicsRayQueryParameters3D.create(
+			global_position + Vector3(0.0, ray_y, 0.0),
+			global_position + Vector3(0.0, ray_y, 0.0) + desired_dir * 0.65,
+			1
+		)
+		q_band.collide_with_areas = false
+		if not space.intersect_ray(q_band).is_empty():
+			hit_climbable = true
+			break
+	if not hit_climbable:
+		return
+	var q_high := PhysicsRayQueryParameters3D.create(
+		global_position + Vector3(0.0, 0.80, 0.0),
+		global_position + Vector3(0.0, 0.80, 0.0) + desired_dir * 0.72,
+		1
+	)
+	q_high.collide_with_areas = false
+	if not space.intersect_ray(q_high).is_empty():
+		return # Full-height wall or pillar — never jump into it!
+	velocity.y = 4.55
+	velocity.x = desired_dir.x * _effective_speed() * 0.75
+	velocity.z = desired_dir.z * _effective_speed() * 0.75
+	jump_cd = 0.85
+	_ai_wall_block_time = 0.0
+
+func _set_dead_collision(dead: bool) -> void:
+	collision_layer = 0 if dead else 2
+	for p in armor_plates:
+		if is_instance_valid(p):
+			p.collision_layer = 0 if dead else 4
+
+func take_damage(amount: float) -> void:
+	apply_damage(amount)
+
+func apply_damage(raw_dmg: float) -> void:
+	if not is_alive:
+		return
+	time_since_combat = 0.0
+	var actual := raw_dmg * get_effective_damage_mult()
+	var prev_hp := hp
+	hp = maxf(0.0, hp - actual)
+	var hp_lost := maxf(0.0, prev_hp - hp)
+	if hp_lost > 0.0:
+		recent_dmg_taken_2s += hp_lost
+	if hp <= 0.0:
+		is_alive = false
+		weakened = false
+		var lam := MatchRules.get_logistics_lambda(team)
+		var raw_respawn := 10.0 + MatchRules.elapsed_s / 10.0 + 20.0 * float(buyback_count)
+		respawn_timer = clampf(roundf(raw_respawn / maxf(0.5, lam)), 10.0, 90.0)
+		velocity = Vector3.ZERO
+		auto_aim_active = false
+		ext_aim_valid = false
+		spin_top_enabled = false
+		leg_spin_down_timer = 0.0
+		_leg_was_spinning = false
+		_ai_unstuck_timer = 0.0
+		_ai_unstuck_dir = Vector3.ZERO
+		ai_aim_locked = false
+		_ai_locked_enemy_id = ""
+		_ai_last_aim_slot_sig = ""
+		_ai_smooth_cmd_inited = false
+		_ai_close_defense_latch = false
+		_set_dead_collision(true)
+		if native_accel != null:
+			native_accel.reset_ai_slot(ai_aim_slot_id)
+
+func respawn_now(is_buyback: bool = false) -> void:
+	_respawn_in_place(is_buyback)
+
+func _respawn_in_place(is_buyback: bool = false) -> void:
+	## Official RMUC 2027 Sec 5.3.2:
+	## - Free respawn: IN-PLACE at 10% HP in Weakened state (30s invuln, gun locked, 0.72x speed; cure at Supply/Base/friendly Outpost!)
+	## - Gold buyback: IN-PLACE at 100% HP, NO Weakened, 3s invuln, 4s 1.35x speed boost!
+	is_alive = true
+	heat = 0.0
+	velocity = Vector3.ZERO
+	respawn_timer = 0.0
+	# Official RMUC 2027: Respawn does NOT grant free ammo (Infantry must buy with team gold at legal zones!)
+	weakened_invuln_elapsed = 0.0
+	if is_buyback:
+		hp = max_hp
+		weakened = false
+		invuln_timer = 3.0
+		buyback_boost_timer = 4.0
+		buyback_count += 1
+	else:
+		hp = maxf(1.0, roundf(max_hp * 0.10))
+		weakened = true
+		invuln_timer = 30.0
+		MatchRules.emit_signal("econ_notice", robot_id, "原地免费复活 (虚弱状态)，请回己方补给/基地/友方前哨站解除!", false)
+	_set_dead_collision(false)
+	global_position.y += 0.04
+	net_target_pos = global_position
+	_last_nav_target_idx = -2
+	_last_spatial_target_pos = Vector3(999.0, 999.0, 999.0)
+	ai_stuck_timer = 0.0
+	_ai_wall_block_time = 0.0
+	_ai_unstuck_timer = 0.0
+	_ai_unstuck_dir = Vector3.ZERO
+	spin_top_enabled = false
+	leg_spin_down_timer = 0.0
+	_leg_was_spinning = false
+	recent_dmg_taken_2s = 0.0
+	visible = true
+
+func _resolve_nav_target_pos(node_idx: int) -> Vector3:
+	## Route Outpost targets cleanly onto the official Central Highland on-deck maintenance pad (z=0.35m, 0.86m from mast),
+	## and offset Base targets away from the solid central column so NavMesh never slips off cliffs or rams columns!
+	var pos := GameConfig.get_node_godot_pos_by_idx(node_idx)
+	if node_idx >= 0 and node_idx < GameConfig.nodes.size():
+		var nid: String = str(GameConfig.nodes[node_idx].get("id", ""))
+		if nid == "R_OUTPOST":
+			return GameConfig.rm_to_godot(11.82, 3.78, 0.35)
+		elif nid == "B_OUTPOST":
+			return GameConfig.rm_to_godot(16.18, 11.22, 0.35)
+		elif nid == "R_BASE" or nid == "B_BASE":
+			var away := Vector3(global_position.x - pos.x, 0.0, global_position.z - pos.z)
+			if away.length_squared() < 0.04:
+				away = Vector3(1.0 if nid.begins_with("R_") else -1.0, 0.0, 0.0)
+			pos += away.normalized() * 1.35
+	return pos
+
+func _leg_spin_down_speed_mult() -> float:
+	if archetype != "leg_infantry" or leg_spin_down_timer <= 0.0:
+		return 1.0
+	if leg_spin_down_timer > 0.35:
+		return 0.08
+	var ramp_t := clampf((0.35 - leg_spin_down_timer) / 0.35, 0.0, 1.0)
+	return lerpf(0.08, 0.60, ramp_t)
+
+func _effective_speed() -> float:
+	var spd := base_speed_lv1
+	if archetype != "tunnel_sentry":
+		var pw: float = float(GameConfig.INF_POWER_W[clampi(level - 1, 0, 9)])
+		var p_frac: float = clampf((pw - 60.0) / 40.0, 0.0, 1.0)
+		spd = base_speed_lv1 * (1.0 + 0.24 * p_frac)
+	if weakened:
+		spd *= 0.72
+	elif archetype == "tunnel_sentry":
+		var st: Dictionary = GameConfig.STANCES.get(stance, GameConfig.STANCES["mobile"])
+		spd *= float(st["speed_mult"])
+	if buyback_boost_timer > 0.0:
+		spd *= 1.35
+	spd *= _leg_spin_down_speed_mult()
+	return spd
+
+func _check_tunnel_buff_crossing() -> void:
+	# Detect tunnel passage -> grant 1.5x cooling (120s) for tunnel cars or 25% vault def (30s) for wheel-leg
+	var rm := GameConfig.godot_to_rm(global_position)
+	var near_tunnel := GameConfig.Field.in_portal(Vector2(rm.x, rm.y))
+	if near_tunnel:
+		if bool(spec["can_crawl_tunnel"]):
+			# Official RMUC 2027 FAQ: crawling tunnel grants 120s cooling ONLY, ZERO defense buff!
+			tunnel_cooling_timer = 120.0
+		elif not is_on_floor():
+			active_crossing_types["vault_tunnel"] = true
+			crossing_def_timer = 30.0
+	# Highland crossing buff (on central highland z >= 0.32)
+	if rm.z >= 0.32 and rm.x > 10.3 and rm.x < 17.7 and rm.y > 3.6 and rm.y < 11.4:
+		if not active_crossing_types.has("highland"):
+			active_crossing_types["highland"] = true
+			crossing_def_timer = maxf(crossing_def_timer, 30.0)
+
+func _update_hp_label() -> void:
+	if not is_instance_valid(hp_label_3d):
+		return
+	var wk_tag := " [虚弱]" if weakened else ""
+	var lv_tag := (" [Lv.%d]" % level) if archetype != "tunnel_sentry" else ""
+	var st_tag := (" [" + stance + "]") if archetype == "tunnel_sentry" else ""
+	var tgt_tag := (" -> " + rl_target_node_name) if (control_mode == "rl_ai" and rl_target_node_name != "") else ""
+	var next_txt := "%s%s%s%s%s\nHP %d/%d" % [robot_id, lv_tag, wk_tag, st_tag, tgt_tag, int(hp), int(max_hp)]
+	if next_txt != _last_hp_label_text:
+		_last_hp_label_text = next_txt
+		hp_label_3d.text = next_txt
+
+func serialize_state() -> Dictionary:
+	return {
+		"id": robot_id,
+		"team": team,
+		"archetype": archetype,
+		"pos": [global_position.x, global_position.y, global_position.z],
+		"cy": chassis_visual.rotation.y if is_instance_valid(chassis_visual) else 0.0,
+		"gy": gimbal_yaw,
+		"gp": gimbal_pitch,
+		"hp": hp,
+		"max_hp": max_hp,
+		"heat": heat,
+		"ammo": ammo,
+		"alive": is_alive,
+		"weakened": weakened,
+		"stance": stance,
+	}
+
+func apply_network_state(d: Dictionary) -> void:
+	var p: Array = d.get("pos", [0.0, 0.0, 0.0])
+	net_target_pos = Vector3(float(p[0]), float(p[1]), float(p[2]))
+	net_target_chassis_yaw = float(d.get("cy", 0.0))
+	net_target_gimbal_yaw = float(d.get("gy", 0.0))
+	net_target_gimbal_pitch = float(d.get("gp", 0.0))
+	hp = float(d.get("hp", hp))
+	heat = float(d.get("heat", heat))
+	ammo = int(d.get("ammo", ammo))
+	is_alive = bool(d.get("alive", true))
+	weakened = bool(d.get("weakened", false))
+	stance = str(d.get("stance", stance))
+
+func _make_mat(col: Color, roughness: float = 0.7) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = roughness
+	return m
+
+func _make_emissive_mat(col: Color, energy: float = 2.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.emission_enabled = true
+	m.emission = col
+	m.emission_energy_multiplier = energy
+	m.roughness = 0.2
+	return m

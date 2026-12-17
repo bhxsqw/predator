@@ -1,0 +1,737 @@
+{
+  "match": {
+    "duration_s": 420.0,
+    "decisive_unlock_s": 300.0,
+    "sim_dt_s": 0.2,
+    "decision_dt_s": 1.0
+  },
+  "structures": {
+    "base_max_hp": 10000.0,
+    "base_armor_open_hp": 4000.0,
+    "base_armor_open_vuln_mult": 1.25,
+    "base_outpost_invuln": true,
+    "base_full_control_def_buff": 1.0,
+    "base_logistics_divisor": 20000.0,
+    "fortress_breach_unlock_s": 180.0,
+    "fortress_breach_time_s": 10.0,
+    "fortress_breach_retain_s": 3.0,
+    "fortress_breach_enemy_vuln": 1.0,
+    "fortress_breach_duration_s": 420.0,
+    "fortress_breach_radius_m": 2.0,
+    "fortress_reserve_ammo_base": 100.0,
+    "fortress_reserve_ammo_max": 500.0,
+    "fortress_reserve_ammo_div": 15.0,
+    "fortress_cooling_div": 80.0,
+    "fortress_cooling_max_w": 75.0,
+    "outpost_max_hp": 1000.0,
+    "outpost_rebuild_enabled": true,
+    "outpost_rebuild_hp": 500.0
+  },
+  "territory": {
+    "capture_time_s": 5.0,
+    "reclaim_time_s": 5.0,
+    "decay_rate_mult": 1.0,
+    "activation_radius_m": 1.8,
+    "control_rate_both_outposts": 1.0,
+    "control_rate_both_bases": 3.0
+  },
+  "darts": {
+    "enabled": true,
+    "total_darts_per_match": 4,
+    "window_range_s": [
+      65.0,
+      340.0
+    ],
+    "salvo_interval_s": 2.0,
+    "damage_base": 500.0,
+    "damage_outpost": 350.0,
+    "outpost_buff_disable_s": 30.0,
+    "base_armor_force_open_s": 30.0,
+    "quality_profiles": {
+      "offline": {
+        "hit_prob": 0.0,
+        "weight": 0.15
+      },
+      "weak": {
+        "hit_prob": 0.25,
+        "weight": 0.3
+      },
+      "medium": {
+        "hit_prob": 0.5,
+        "weight": 0.35
+      },
+      "strong": {
+        "hit_prob": 0.78,
+        "weight": 0.2
+      }
+    }
+  },
+  "energy_mechanism": {
+    "enabled": true,
+    "small_rune": {
+      "windows_s": [
+        [
+          5.0,
+          88.0
+        ],
+        [
+          92.0,
+          178.0
+        ]
+      ],
+      "activation_time_s": 5.0,
+      "duration_s": 45.0,
+      "atk_mult": 1.0,
+      "def_bonus": 0.25,
+      "cooling_mult": 1.0,
+      "control_bonus": 0.0
+    },
+    "large_rune": {
+      "windows_s": [
+        [
+          182.0,
+          250.0
+        ],
+        [
+          257.0,
+          325.0
+        ],
+        [
+          332.0,
+          405.0
+        ]
+      ],
+      "activation_time_s": 6.5,
+      "duration_s": 45.0,
+      "atk_mult": 2.0,
+      "def_bonus": 0.25,
+      "cooling_mult": 2.0,
+      "control_bonus": 0.0
+    },
+    "team_skill_range": [
+      0.35,
+      0.92
+    ]
+  },
+  "terrain_buffs": {
+    "crossing_buff_duration_s": 6.0,
+    "crossing_def_bonus": 0.25,
+    "crossing_speed_bonus": 0.06,
+    "tunnel_def_bonus": 0.0,
+    "tunnel_def_duration_s": 10.0,
+    "tunnel_cooling_mult": 1.5,
+    "tunnel_cooling_duration_s": 120.0,
+    "vault_tunnel_def_bonus": 0.25,
+    "vault_tunnel_duration_s": 30.0,
+    "highland_cross_def_bonus": 0.25,
+    "highland_cross_duration_s": 30.0,
+    "highway_cross_def_bonus": 0.25,
+    "highway_cross_duration_s": 5.0,
+    "highway_cross_cooldown_s": 15.0,
+    "combo_crossing_def_bonus": 0.5,
+    "central_highland_def_bonus": 0.25,
+    "base_buff_def_bonus": 0.5,
+    "vantage_def_bonus": 0.5,
+    "fortress_def_bonus": 0.5,
+    "highland_def_bonus": 0.25
+  },
+  "tech_core": {
+    "enabled": true,
+    "max_level": 4,
+    "unlock_times_s": [
+      0.0,
+      60.0,
+      120.0,
+      180.0
+    ],
+    "exchange_times_by_level_s": [
+      14.0,
+      22.0,
+      32.0,
+      42.0
+    ],
+    "team_cap_level_probs": [
+      0.1,
+      0.14,
+      0.34,
+      0.32,
+      0.1
+    ],
+    "team_speed_scale_range": [
+      0.75,
+      1.45
+    ],
+    "level_fail_probs": [
+      0.08,
+      0.16,
+      0.28,
+      0.42
+    ],
+    "mech_damage_prob_on_fail": 0.22,
+    "cooldown_s": 18.0,
+    "retry_cooldown_s": 10.0,
+    "assembly_invuln_cap_s": 45.0,
+    "interrupt_damage_threshold": 100.0,
+    "income_interval_s": 10.0,
+    "level_income_per_10s": [
+      40.0,
+      20.0,
+      20.0,
+      40.0
+    ],
+    "level_first_bonus_gold": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "level_team_def_bonus": [
+      0.0,
+      0.0,
+      0.25,
+      0.5
+    ],
+    "lv4_fail_penalty_per_10s": 0.0,
+    "lv4_fail_penalty_duration_s": 0.0
+  },
+  "supply_and_respawn": {
+    "supply_radius_m": 2.2,
+    "out_of_combat_delay_s": 6.0,
+    "supply_base_heal_frac_per_s": 0.1,
+    "supply_ooc_4min_time_s": 240.0,
+    "supply_ooc_4min_heal_frac_per_s": 0.25,
+    "outpost_heal_ratio_of_supply": 0.5,
+    "out_of_combat_heal_per_s": 0.0,
+    "ammo_per_s": 80.0,
+    "respawn_in_place": true,
+    "respawn_hp_frac": 0.1,
+    "weakened_speed_mult": 0.72,
+    "respawn_base_s": 10.0,
+    "respawn_elapsed_div": 10.0,
+    "respawn_buyback_penalty_s": 20.0,
+    "respawn_max_s": 90.0,
+    "respawn_accel_mult": 4.0,
+    "respawn_invuln_s": 30.0,
+    "respawn_min_invuln_after_cure_s": 10.0
+  },
+  "economy": {
+    "enabled": true,
+    "initial_gold": 800.0,
+    "initial_gold_range": [
+      780.0,
+      820.0
+    ],
+    "periodic_interval_s": 60.0,
+    "periodic_grants": [
+      100.0,
+      100.0,
+      100.0,
+      100.0,
+      100.0,
+      300.0
+    ],
+    "ammo_17mm_gold_cost": 1.0,
+    "ammo_42mm_gold_cost": 10.0,
+    "buyback_min_step_cost": 80.0,
+    "buyback_level_cost": 20.0,
+    "buyback_invuln_s": 3.0,
+    "buyback_speed_boost_s": 4.0,
+    "buyback_speed_boost_mult": 1.35,
+    "remote_heal_base_cost": 50.0,
+    "remote_heal_min_step_cost": 20.0,
+    "remote_heal_hp_frac": 0.6,
+    "remote_heal_delay_s": 6.0,
+    "remote_heal_cooldown_s": 30.0,
+    "remote_heal_max_uses": 5
+  },
+  "combat": {
+    "close_elev_dist_m": 3.8,
+    "close_elev_dps_mult": 0.76,
+    "moving_evasion_mult": 0.88,
+    "tunnel_cover_mult": 0.72,
+    "focus_fire_synergy": 1.06
+  },
+  "chassis_configs": {
+    "standard": {
+      "label": "常规轮式",
+      "capabilities": [],
+      "speed_mult": 1.0,
+      "hp_mult": 1.0
+    },
+    "tunnel": {
+      "label": "狗洞构型",
+      "capabilities": [
+        "CRAWL_TUNNEL"
+      ],
+      "speed_mult": 0.98,
+      "hp_mult": 0.96
+    },
+    "leg": {
+      "label": "轮腿构型",
+      "capabilities": [
+        "DROP_STEP2",
+        "JUMP_HIGHLAND",
+        "VAULT_TUNNEL"
+      ],
+      "speed_mult": 1.08,
+      "hp_mult": 0.95
+    },
+    "hybrid": {
+      "label": "狗洞+轮腿全能",
+      "capabilities": [
+        "CRAWL_TUNNEL",
+        "DROP_STEP2",
+        "JUMP_HIGHLAND",
+        "VAULT_TUNNEL"
+      ],
+      "speed_mult": 1.03,
+      "hp_mult": 0.9
+    }
+  },
+  "robot_classes": {
+    "heavy": {
+      "label": "重装",
+      "max_hp": 400.0,
+      "speed_mps": 1.75,
+      "ammo_max": 40.0,
+      "initial_ammo": 0.0,
+      "ammo_per_s": 0.7,
+      "dps_robot": 55.0,
+      "dps_structure": 165.0,
+      "attack_range_m": 9.8,
+      "vision_range_m": 11.5,
+      "assembly_time_s": 10.0,
+      "early_def_bonus": 0.5,
+      "allowed_configs": [
+        "standard"
+      ],
+      "default_config": "standard"
+    },
+    "infantry": {
+      "label": "步兵",
+      "max_hp": 200.0,
+      "speed_mps": 2.45,
+      "ammo_max": 150.0,
+      "initial_ammo": 0.0,
+      "ammo_per_s": 2.6,
+      "dps_robot": 40.0,
+      "dps_structure": 24.0,
+      "attack_range_m": 7.5,
+      "vision_range_m": 9.5,
+      "assembly_time_s": 0.0,
+      "allowed_configs": [
+        "standard",
+        "tunnel",
+        "leg",
+        "hybrid"
+      ],
+      "default_config": "tunnel"
+    },
+    "sentry": {
+      "label": "自动哨兵",
+      "max_hp": 400.0,
+      "speed_mps": 2.45,
+      "ammo_max": 500.0,
+      "ammo_budget_range": [
+        450.0,
+        650.0
+      ],
+      "initial_free_ammo": 300.0,
+      "supply_free_ammo_per_min": 100.0,
+      "finite_match_ammo": true,
+      "ammo_per_s": 3.2,
+      "dps_robot": 54.0,
+      "dps_structure": 34.0,
+      "attack_range_m": 7.5,
+      "vision_range_m": 9.5,
+      "assembly_time_s": 0.0,
+      "allowed_configs": [
+        "tunnel"
+      ],
+      "default_config": "tunnel"
+    }
+  },
+  "experience_system": {
+    "enabled": true,
+    "level_xp_thresholds": [
+      0.0,
+      550.0,
+      1100.0,
+      1650.0,
+      2200.0,
+      2750.0,
+      3300.0,
+      3850.0,
+      4400.0,
+      5000.0
+    ],
+    "level_caps_by_tech_core": [
+      5,
+      5,
+      7,
+      10,
+      10
+    ],
+    "xp_per_shot": 1.0,
+    "xp_per_robot_dmg": 4.0,
+    "xp_per_outpost_dmg": 2.0,
+    "xp_per_base_dmg": 0.5,
+    "kill_xp_base": 50.0,
+    "kill_xp_diff_bonus": 0.2,
+    "small_rune_bonus_xp_cap": 1200.0,
+    "large_rune_instant_xp": 750.0,
+    "infantry_chassis_types": {
+      "hp_priority": {
+        "hp": [
+          200.0,
+          225.0,
+          250.0,
+          275.0,
+          300.0,
+          325.0,
+          350.0,
+          375.0,
+          400.0,
+          400.0
+        ],
+        "power_w": [
+          45.0,
+          50.0,
+          55.0,
+          60.0,
+          65.0,
+          70.0,
+          75.0,
+          80.0,
+          90.0,
+          100.0
+        ]
+      },
+      "power_priority": {
+        "hp": [
+          150.0,
+          175.0,
+          200.0,
+          225.0,
+          250.0,
+          275.0,
+          300.0,
+          325.0,
+          350.0,
+          400.0
+        ],
+        "power_w": [
+          60.0,
+          65.0,
+          70.0,
+          75.0,
+          80.0,
+          85.0,
+          90.0,
+          95.0,
+          100.0,
+          100.0
+        ]
+      }
+    },
+    "infantry_shooter_types": {
+      "cooling_priority": {
+        "cooling_per_s": [
+          12.0,
+          14.0,
+          16.0,
+          18.0,
+          20.0,
+          22.0,
+          24.0,
+          26.0,
+          28.0,
+          30.0
+        ],
+        "dps_scale": 1.0
+      },
+      "burst_priority": {
+        "cooling_per_s": [
+          5.0,
+          7.0,
+          9.0,
+          11.0,
+          12.0,
+          13.0,
+          14.0,
+          16.0,
+          18.0,
+          20.0
+        ],
+        "dps_scale": 1.38
+      }
+    }
+  },
+  "sentry_stance_rules": {
+    "switch_cooldown_s": 5.0,
+    "decay_threshold_s": 180.0,
+    "enhanced_budget_s": 15.0,
+    "switch_gold_cost": 0.0
+  },
+  "sentry_stances": {
+    "mobile": {
+      "speed_mult": 1.28,
+      "speed_mult_decayed": 1.12,
+      "uphill_mult": 1.0,
+      "dps_mult": 0.42,
+      "dps_mult_decayed": 0.42,
+      "defense_bonus": 0.0,
+      "defense_bonus_decayed": 0.0,
+      "vuln_bonus": 0.25,
+      "cooling_is_penalty": true,
+      "enhanced": false,
+      "base_stance": "mobile"
+    },
+    "attack": {
+      "speed_mult": 0.56,
+      "speed_mult_decayed": 0.56,
+      "uphill_mult": 0.72,
+      "dps_mult": 1.65,
+      "dps_mult_decayed": 1.32,
+      "defense_bonus": 0.0,
+      "defense_bonus_decayed": 0.0,
+      "vuln_bonus": 0.25,
+      "cooling_is_penalty": false,
+      "enhanced": false,
+      "base_stance": "attack"
+    },
+    "defense": {
+      "speed_mult": 0.56,
+      "speed_mult_decayed": 0.56,
+      "uphill_mult": 0.72,
+      "dps_mult": 0.42,
+      "dps_mult_decayed": 0.42,
+      "defense_bonus": 0.5,
+      "defense_bonus_decayed": 0.25,
+      "vuln_bonus": 0.0,
+      "cooling_is_penalty": true,
+      "enhanced": false,
+      "base_stance": "defense"
+    },
+    "enh_mobile": {
+      "speed_mult": 1.55,
+      "speed_mult_decayed": 1.55,
+      "uphill_mult": 1.1,
+      "dps_mult": 0.42,
+      "dps_mult_decayed": 0.42,
+      "defense_bonus": 0.0,
+      "defense_bonus_decayed": 0.0,
+      "vuln_bonus": 0.25,
+      "cooling_is_penalty": true,
+      "enhanced": true,
+      "base_stance": "mobile"
+    },
+    "enh_attack": {
+      "speed_mult": 0.56,
+      "speed_mult_decayed": 0.56,
+      "uphill_mult": 0.72,
+      "dps_mult": 2.35,
+      "dps_mult_decayed": 2.35,
+      "defense_bonus": 0.0,
+      "defense_bonus_decayed": 0.0,
+      "vuln_bonus": 0.25,
+      "cooling_is_penalty": false,
+      "enhanced": true,
+      "base_stance": "attack"
+    },
+    "enh_defense": {
+      "speed_mult": 0.56,
+      "speed_mult_decayed": 0.56,
+      "uphill_mult": 0.72,
+      "dps_mult": 0.42,
+      "dps_mult_decayed": 0.42,
+      "defense_bonus": 0.99,
+      "defense_bonus_decayed": 0.99,
+      "vuln_bonus": 0.0,
+      "cooling_is_penalty": true,
+      "enhanced": true,
+      "base_stance": "defense"
+    }
+  },
+  "radar_profiles": {
+    "offline": {
+      "label": "无雷达/雷达故障",
+      "weight": 0.15,
+      "coverage_prob": 0.0,
+      "delay_s": 3.0,
+      "pos_noise_std_m": 1.8,
+      "double_vuln_triggers": 0,
+      "double_vuln_duration_s": 0.0,
+      "double_vuln_bonus": 0.0
+    },
+    "weak": {
+      "label": "弱雷达",
+      "weight": 0.25,
+      "coverage_prob": 0.45,
+      "delay_s": 2.2,
+      "pos_noise_std_m": 1.4,
+      "double_vuln_triggers": 1,
+      "double_vuln_duration_s": 15.0,
+      "double_vuln_bonus": 0.15
+    },
+    "medium": {
+      "label": "中等雷达",
+      "weight": 0.35,
+      "coverage_prob": 0.75,
+      "delay_s": 1.0,
+      "pos_noise_std_m": 0.75,
+      "double_vuln_triggers": 2,
+      "double_vuln_duration_s": 20.0,
+      "double_vuln_bonus": 0.15
+    },
+    "strong": {
+      "label": "强雷达",
+      "weight": 0.25,
+      "coverage_prob": 0.95,
+      "delay_s": 0.4,
+      "pos_noise_std_m": 0.3,
+      "double_vuln_triggers": 2,
+      "double_vuln_duration_s": 30.0,
+      "double_vuln_bonus": 0.15
+    }
+  },
+  "auto_aim": {
+    "baseline_hit_rate": 0.4,
+    "team_hit_rate_tiers": {
+      "typical": {
+        "range": [
+          0.24,
+          0.38
+        ],
+        "weight": 0.55
+      },
+      "solid": {
+        "range": [
+          0.38,
+          0.52
+        ],
+        "weight": 0.25
+      },
+      "elite": {
+        "range": [
+          0.52,
+          0.72
+        ],
+        "weight": 0.2
+      }
+    },
+    "per_robot_jitter": [
+      0.9,
+      1.1
+    ],
+    "adaptive_armor_enabled": true,
+    "adaptive_armor_interval_s": 60.0,
+    "adaptive_armor_min_mult": 0.82,
+    "adaptive_armor_max_mult": 1.18
+  },
+  "radar_em_waves": {
+    "info_wave_profiles": {
+      "none": {
+        "decode_prob": 0.0,
+        "weight": 0.5
+      },
+      "intermittent": {
+        "decode_prob": 0.45,
+        "weight": 0.25
+      },
+      "stable": {
+        "decode_prob": 0.92,
+        "weight": 0.25
+      }
+    },
+    "info_wave_fresh_timeout_s": 4.5,
+    "jam_wave_max_level": 3,
+    "jam_escalate_prob_per_s": {
+      "offline": 0.0,
+      "weak": 0.0012,
+      "medium": 0.0028,
+      "strong": 0.005
+    }
+  },
+  "radar_faults": {
+    "enabled": true,
+    "outlier_prob_by_profile": {
+      "offline": 0.0,
+      "weak": 0.16,
+      "medium": 0.08,
+      "strong": 0.03
+    },
+    "outlier_jump_range_m": [
+      4.5,
+      10.0
+    ],
+    "ghost_base_prob_by_profile": {
+      "offline": 0.0,
+      "weak": 0.035,
+      "medium": 0.015,
+      "strong": 0.004
+    },
+    "midgame_dropout_prob": 0.16,
+    "midgame_dropout_time_range_s": [
+      60.0,
+      300.0
+    ],
+    "midgame_dropout_dur_range_s": [
+      60.0,
+      240.0
+    ]
+  },
+  "robot_faults": {
+    "enabled": true,
+    "match_fault_prob": 0.24,
+    "trigger_time_range_s": [
+      35.0,
+      280.0
+    ],
+    "type_weights": {
+      "main_offline": 0.55,
+      "shooter_locked": 0.25,
+      "loc_offline": 0.2
+    },
+    "main_offline_dur_range_s": [
+      90.0,
+      420.0
+    ],
+    "shooter_locked_dur_range_s": [
+      60.0,
+      240.0
+    ],
+    "loc_offline_dur_range_s": [
+      90.0,
+      300.0
+    ]
+  },
+  "fog_of_war": {
+    "enabled": true,
+    "ally_share_enabled": false,
+    "stale_memory_timeout_s": 12.0
+  },
+  "domain_randomization": {
+    "speed_scale": [
+      0.85,
+      1.15
+    ],
+    "dps_scale": [
+      0.75,
+      1.25
+    ],
+    "travel_jitter": [
+      0.9,
+      1.18
+    ],
+    "assembly_time_scale": [
+      0.6,
+      1.4
+    ],
+    "ally_coop_rate_range": [
+      0.15,
+      0.95
+    ],
+    "midgame_snapshot_prob": 0.45
+  }
+}

@@ -1,0 +1,576 @@
+extends Node3D
+## RMUC 2027 field assembly. Geometry and plan view share one procedural model.
+const Terrain = preload("res://scripts/arena_terrain.gd")
+const Centerpiece = preload("res://scripts/arena_centerpiece.gd")
+const RobotMesh = preload("res://scripts/robot_mesh_builder.gd")
+
+const OUTPOST_ROTATION_SPEED := 0.8 * PI # Official RMUC / Daedalus 0.8*PI rad/s (2.513 rad/s)
+const OUTPOST_ARMOR_RADIUS := 0.2765     # Official RMUC / Daedalus OUTPOST.glb rotor radius (276.5 mm)
+
+var outposts: Dictionary = {}
+var bases: Dictionary = {}
+var rune_rotor: Node3D = null
+var node_debug_root: Node3D
+var show_node_debug := false
+
+func _ready() -> void:
+	build_arena()
+
+func _process(delta: float) -> void:
+	for site_team in outposts.keys():
+		var info: Dictionary = outposts[site_team]
+		var rotor: Node3D = info.get("rotor")
+		var ts: Dictionary = MatchRules.team_state.get(site_team, {})
+		var alive := float(ts.get("outpost_hp", 1000.0)) > 0.0
+		var cur_owner: String = str(ts.get("outpost_owner", site_team))
+		if is_instance_valid(rotor) and alive:
+			# Red CW (-), Blue CCW (+) matching Daedalus outpost/construct.rs
+			var dir := -1.0 if cur_owner == "red" else 1.0
+			rotor.rotate_y(dir * OUTPOST_ROTATION_SPEED * delta)
+		var prev_owner: String = str(info.get("_vis_owner", ""))
+		var prev_alive: bool = bool(info.get("_vis_alive", true))
+		if cur_owner != prev_owner or alive != prev_alive:
+			info["_vis_owner"] = cur_owner
+			info["_vis_alive"] = alive
+			var col := Color(1.0, 0.16, 0.16) if cur_owner == "red" else Color(0.14, 0.54, 1.0)
+			var beacon: MeshInstance3D = info.get("beacon")
+			if is_instance_valid(beacon):
+				beacon.visible = true
+				beacon.material_override = _make_emissive_mat(col, 0.9) if alive else _make_mat(Color(0.11, 0.13, 0.16), 0.78, 0.28)
+			for p in info.get("plates", []):
+				RobotMesh.set_armor_plate_team(p, cur_owner, alive)
+
+	# Sync Base lower armor shield petals & plates with official base_armor_open state!
+	for b_team in bases.keys():
+		var binfo: Dictionary = bases[b_team]
+		var bts: Dictionary = MatchRules.team_state.get(b_team, {})
+		var armor_open := bool(bts.get("base_armor_open", false))
+		var prev_open := bool(binfo.get("_vis_armor_open", not armor_open))
+		if armor_open != prev_open:
+			binfo["_vis_armor_open"] = armor_open
+			for p in binfo.get("plates", []):
+				if is_instance_valid(p):
+					p.visible = armor_open
+					RobotMesh.set_armor_plate_team(p, b_team, armor_open)
+			for pivot in binfo.get("petals", []):
+				if is_instance_valid(pivot):
+					# Closed upright (-15 deg) shields lower armor; Open (+75 deg) flips petals outward to expose lower plates!
+					pivot.rotation.x = deg_to_rad(75.0) if armor_open else deg_to_rad(-15.0)
+			var b_ring: MeshInstance3D = binfo.get("ring")
+			if is_instance_valid(b_ring):
+				var bcol := Color(1.0, 0.16, 0.16) if b_team == "red" else Color(0.14, 0.54, 1.0)
+				b_ring.material_override = _make_emissive_mat(bcol, 1.2 if armor_open else 0.35)
+	if is_instance_valid(rune_rotor):
+		rune_rotor.rotate_z(1.05 * delta)
+
+func toggle_node_debug() -> void:
+	show_node_debug = not show_node_debug
+	if is_instance_valid(node_debug_root):
+		node_debug_root.visible = show_node_debug
+
+func build_arena() -> void:
+	for child in get_children():
+		remove_child(child)
+		child.queue_free()
+	var nav_region := NavigationRegion3D.new()
+	nav_region.name = "ArenaNavRegion"
+	add_child(nav_region)
+	var geo := Node3D.new()
+	geo.name = "Geometry"
+	nav_region.add_child(geo)
+	var terrain := Terrain.new()
+	terrain.build(geo)
+	set_meta("map_shapes", terrain.shapes)
+	if DisplayServer.get_name() != "headless":
+		preload("res://scripts/venue.gd").new().build(geo)
+		rune_rotor = Centerpiece.new().build(geo)
+	for team in ["red", "blue"]:
+		var prefix := "R_" if team == "red" else "B_"
+		_build_outpost(geo, team, GameConfig.get_node_godot_pos(prefix+"OUTPOST") + Vector3.UP*0.05)
+		_build_base(geo, team, GameConfig.get_node_godot_pos(prefix+"BASE") + Vector3.UP*0.09)
+	_build_central_highland_solid_core(geo)
+	_build_tunnel_cliff_guardrails(geo)
+	_build_tech_core_nav_exclusion(geo)
+	_build_node_debug_overlay()
+
+	# Retain the 250 mm soffits and 200 mm steps through rasterization.
+	# agent_max_climb = 0.045 (< 50mm highland curb) + geometry_collision_mask = 1|16|32 ensures
+	# Layer-1 wheeled/tunnel NavMesh never steps off highland curbs or into Tech Core forbidden zone!
+	var nav_mesh := NavigationMesh.new()
+	nav_mesh.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
+	nav_mesh.geometry_collision_mask = 1 | 16 | 32
+	nav_mesh.cell_size = 0.05
+	nav_mesh.cell_height = 0.025
+	nav_mesh.agent_radius = 0.25
+	nav_mesh.agent_height = 0.225
+	nav_mesh.agent_max_climb = 0.025
+	nav_mesh.agent_max_slope = 28.0
+	nav_mesh.region_min_size = 1.0
+	var map := get_world_3d().navigation_map
+	NavigationServer3D.map_set_cell_size(map, nav_mesh.cell_size)
+	NavigationServer3D.map_set_cell_height(map, nav_mesh.cell_height)
+	nav_region.navigation_mesh = nav_mesh
+	nav_region.bake_navigation_mesh(false)
+	_build_wheel_leg_jump_links(nav_region)
+
+func _build_outpost(parent: Node3D, team: String, pos: Vector3) -> void:
+	## 1:1 Official RoboMaster Outpost Tower (matched to Daedalus OUTPOST.glb):
+	##   - Armored dark-steel octagonal base + tapered central mast (height 1.38m)
+	##   - 3-spoke rotor hub at y = 0.96m, radius = 0.2765m, speed = 0.8*PI rad/s (Red CW / Blue CCW)
+	##   - 3 official 1:1 Outpost small armor modules (armor_outpost.png + unshaded saturated LED bars, 15 deg downward tilt)
+	var root := Node3D.new()
+	root.name = "Outpost_" + team
+	root.position = pos
+	parent.add_child(root)
+
+	var col := Color(1.0, 0.16, 0.16) if team == "red" else Color(0.14, 0.54, 1.0)
+	var dark_steel := _make_mat(Color("1c222a"), 0.58, 0.45)
+	var mast_steel := _make_mat(Color("28313c"), 0.48, 0.52)
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var cyl := CylinderShape3D.new()
+	cyl.radius = 0.22 # Slimmer than rotor armor radius (0.2765m) so armor plates protrude cleanly outside mast!
+	cyl.height = 1.38
+	cs.shape = cyl
+	cs.position.y = 0.69
+	body.add_child(cs)
+
+	# 1. Lower armored octagonal skirt + chamfered collar + dark central pylon (matches official OUTPOST.glb silhouette)
+	var skirt := MeshInstance3D.new()
+	var sm := CylinderMesh.new()
+	sm.radial_segments = 8
+	sm.rings = 1
+	sm.top_radius = 0.26
+	sm.bottom_radius = 0.36
+	sm.height = 0.56
+	skirt.mesh = sm
+	skirt.position.y = 0.28
+	skirt.material_override = dark_steel
+	body.add_child(skirt)
+
+	var collar := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.radial_segments = 8
+	cm.rings = 1
+	cm.top_radius = 0.20
+	cm.bottom_radius = 0.26
+	cm.height = 0.14
+	collar.mesh = cm
+	collar.position.y = 0.63
+	collar.material_override = mast_steel
+	body.add_child(collar)
+
+	var mast := MeshInstance3D.new()
+	var mm := CylinderMesh.new()
+	mm.radial_segments = 12
+	mm.rings = 1
+	mm.top_radius = 0.14
+	mm.bottom_radius = 0.17
+	mm.height = 0.72
+	mast.mesh = mm
+	mast.position.y = 1.02
+	mast.material_override = mast_steel
+	body.add_child(mast)
+	root.add_child(body)
+
+	# 2. 3-Arm Rotating Outpost Armor Assembly (r = 0.2765m, 15-deg downward tilt, dark rotor hub)
+	var rotor := Node3D.new()
+	rotor.name = "ArmorRotor"
+	rotor.position.y = 0.96
+	root.add_child(rotor)
+	var hub := MeshInstance3D.new()
+	var hm := CylinderMesh.new()
+	hm.radial_segments = 12
+	hm.rings = 1
+	hm.top_radius = 0.175
+	hm.bottom_radius = 0.175
+	hm.height = 0.14
+	hub.mesh = hm
+	hub.material_override = dark_steel
+	hub.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	rotor.add_child(hub)
+
+	var plates: Array = []
+	for i in range(3):
+		var angle := i * TAU / 3.0
+		var spoke := MeshInstance3D.new()
+		var spm := BoxMesh.new()
+		spm.size = Vector3(0.055, 0.068, OUTPOST_ARMOR_RADIUS * 0.90)
+		spoke.mesh = spm
+		spoke.position = Vector3(cos(angle) * OUTPOST_ARMOR_RADIUS * 0.46, 0.0, sin(angle) * OUTPOST_ARMOR_RADIUS * 0.46)
+		spoke.rotation.y = PI * 0.5 - angle
+		spoke.material_override = dark_steel
+		spoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rotor.add_child(spoke)
+
+		var armor := RobotMesh.build_official_armor_plate(team, "outpost", team + "_outpost", "outpost", i, false)
+		armor.position = Vector3(cos(angle) * OUTPOST_ARMOR_RADIUS, 0.0, sin(angle) * OUTPOST_ARMOR_RADIUS)
+		# +Z faces radially outward; +15 deg X tilt aims plate 15 deg DOWNWARD toward ground robots!
+		armor.rotation = Vector3(deg_to_rad(15.0), PI * 0.5 - angle, 0.0)
+		rotor.add_child(armor)
+		plates.append(armor)
+
+	# 3. Top team beacon ring & armored dome cap
+	var top_ring := MeshInstance3D.new()
+	var tm := CylinderMesh.new()
+	tm.radial_segments = 16
+	tm.rings = 1
+	tm.top_radius = 0.22
+	tm.bottom_radius = 0.24
+	tm.height = 0.065
+	top_ring.mesh = tm
+	top_ring.position.y = 1.38
+	top_ring.material_override = _make_emissive_mat(col, 0.9)
+	root.add_child(top_ring)
+	_cap(root, 0.25, 1.43, 0.045, 8)
+	_cap(root, 0.16, 1.48, 0.040, 8)
+	_cap(root, 0.38, 0.05, 0.07, 8)
+	outposts[team] = {"root": root, "rotor": rotor, "plates": plates, "beacon": top_ring}
+	MatchRules.outposts[team] = outposts[team]
+
+func _build_base(parent: Node3D, team: String, pos: Vector3) -> void:
+	var root := Node3D.new()
+	root.name = "Base_" + team
+	root.position = pos
+	parent.add_child(root)
+
+	var col := Color(1.0, 0.16, 0.16) if team == "red" else Color(0.14, 0.54, 1.0)
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var cyl := CylinderShape3D.new()
+	cyl.radius = 0.66
+	cyl.height = 0.95
+	cs.shape = cyl
+	cs.position.y = 0.475
+	body.add_child(cs)
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.55
+	cm.bottom_radius = 0.72
+	cm.height = 0.95
+	cm.radial_segments = 6
+	cm.rings = 1
+	mi.mesh = cm
+	mi.position.y = 0.475
+	mi.material_override = _make_tex_mat("res://assets/textures/fortress_metal.png", Color(0.75, 0.78, 0.84), 0.5, 0.4, Vector3(1, 1, 1))
+	body.add_child(mi)
+	root.add_child(body)
+
+	# Lower 3 large Base armor plates + armored folding Shield Petals!
+	# Official RMUC 2027: lower armor plates are HIDDEN & CLOSED behind shield petals until base_armor_open == true!
+	var base_plates: Array = []
+	var shield_petals: Array = []
+	var petal_mat := _make_mat(Color(0.18, 0.21, 0.25), 0.52, 0.55)
+	for i in range(3):
+		var angle := i * TAU / 3.0
+		var armor := RobotMesh.build_official_armor_plate(team, "base", team + "_base", "base", i, true)
+		armor.position = Vector3(cos(angle) * 0.74, 0.42, sin(angle) * 0.74)
+		armor.rotation = Vector3(deg_to_rad(-15.0), PI * 0.5 - angle, 0.0)
+		armor.visible = false
+		RobotMesh.set_armor_plate_team(armor, team, false) # collision_layer = 0 while closed!
+		root.add_child(armor)
+		base_plates.append(armor)
+
+		# Outer folding armor shield petal pivoted at bottom skirt (y=0.22m)
+		var petal_holder := Node3D.new()
+		petal_holder.position = Vector3(cos(angle) * 0.76, 0.22, sin(angle) * 0.76)
+		petal_holder.rotation.y = PI * 0.5 - angle
+		root.add_child(petal_holder)
+		var petal_pivot := Node3D.new()
+		petal_pivot.rotation.x = deg_to_rad(-15.0) # Closed upright covering the lower armor slot
+		petal_holder.add_child(petal_pivot)
+		var petal_mi := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(0.46, 0.44, 0.038)
+		petal_mi.mesh = pm
+		petal_mi.position = Vector3(0.0, 0.22, 0.025)
+		petal_mi.material_override = petal_mat
+		petal_pivot.add_child(petal_mi)
+		shield_petals.append(petal_pivot)
+
+	var ring := MeshInstance3D.new()
+	var rm := CylinderMesh.new()
+	rm.top_radius = 0.62
+	rm.bottom_radius = 0.62
+	rm.height = 0.08
+	rm.radial_segments = 6
+	rm.rings = 1
+	ring.mesh = rm
+	ring.position.y = 0.98
+	ring.material_override = _make_emissive_mat(col, 0.35)
+	root.add_child(ring)
+	_cap(root,0.56,1.04,0.06,6)
+	_cap(root,0.37,1.12,0.14,6)
+	_cap(root,0.24,1.21,0.06,6)
+	_cap(root,0.74,0.12,0.07,6)
+	bases[team] = {"root": root, "plates": base_plates, "petals": shield_petals, "ring": ring, "_vis_armor_open": false}
+	MatchRules.bases[team] = bases[team]
+
+func _cap(root: Node3D, radius: float, h: float, depth: float, facets: int) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var mi := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.radial_segments = facets
+	mesh.top_radius = radius*0.91
+	mesh.bottom_radius = radius
+	mesh.height = depth
+	mesh.material = _make_mat(Color("343e4a"),0.49,0.41)
+	mi.mesh = mesh
+	mi.position.y = h
+	root.add_child(mi)
+
+func _create_armor_plate(team: String, glyph: String, owner_id: String, target_type: String, plate_idx: int, is_large: bool = false) -> Area3D:
+	var area := Area3D.new()
+	area.name = "ArmorPlate_%d" % plate_idx
+	area.set_meta("team", team)
+	area.set_meta("owner_id", owner_id)
+	area.set_meta("target_type", target_type)
+	area.set_meta("plate_idx", plate_idx)
+	area.collision_layer = 4
+	area.collision_mask = 0
+
+	var w := 0.225 if is_large else 0.135
+	var h := 0.125
+	area.set_meta("plate_w", w)
+	area.set_meta("plate_h", h)
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = Vector3(w, h, 0.025)
+	cs.shape = bs
+	area.add_child(cs)
+
+	var plate_mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(w, h, 0.016)
+	plate_mi.mesh = bm
+	var mat := StandardMaterial3D.new()
+	var tex_path := "res://assets/textures/armor_%s.png" % glyph
+	if ResourceLoader.exists(tex_path):
+		mat.albedo_texture = load(tex_path)
+	else:
+		mat.albedo_color = Color(0.08, 0.09, 0.11)
+	mat.roughness = 0.75
+	plate_mi.material_override = mat
+	area.add_child(plate_mi)
+
+	var led_col := Color(1.0, 0.12, 0.12) if team == "red" else Color(0.12, 0.55, 1.0)
+	var led_mat := _make_emissive_mat(led_col, 4.8)
+	for side in [-1.0, 1.0]:
+		var bar := MeshInstance3D.new()
+		var bar_m := BoxMesh.new()
+		bar_m.size = Vector3(0.011, 0.056, 0.022)
+		bar.mesh = bar_m
+		bar.position = Vector3(side * (w * 0.5 - 0.008), 0.0, 0.004)
+		bar.material_override = led_mat
+		area.add_child(bar)
+	return area
+
+func _build_node_debug_overlay() -> void:
+	node_debug_root = Node3D.new()
+	node_debug_root.name = "NodeDebugOverlay"
+	node_debug_root.visible = show_node_debug
+	add_child(node_debug_root)
+	var mat_r := _make_emissive_mat(Color(1.0, 0.35, 0.25), 1.6)
+	var mat_b := _make_emissive_mat(Color(0.25, 0.65, 1.0), 1.6)
+	var sm := SphereMesh.new()
+	sm.radius = 0.10
+	sm.height = 0.20
+	for n in GameConfig.nodes:
+		var mi := MeshInstance3D.new()
+		mi.mesh = sm
+		mi.position = GameConfig.rm_to_godot(float(n["x"]), float(n["y"]), float(n["z"]) + 0.12)
+		mi.material_override = mat_r if n.get("team", "red") == "red" else mat_b
+		node_debug_root.add_child(mi)
+
+func _build_wheel_leg_jump_links(parent: Node3D) -> void:
+	## Layer-2 NavigationLink3D jump-links exclusively for Wheel-Leg Infantry (navigation_layers = 2).
+	## Connects 2-tier Central Highland steps (including intermediate 1st-tier shelf so it is NEVER an orphan NavMesh island!),
+	## 200mm Highway step, and 3-tier High Vantage steps (exact 180-deg mirror!).
+	var pairs := [
+		# Red 2-tier Central Highland steps (direct + intermediate 1st-tier step in/out bridges)
+		[Vector3(9.05, 7.50, 0.00), Vector3(11.15, 7.50, 0.35)],
+		[Vector3(8.90, 7.50, 0.00), Vector3(9.60, 7.50, 0.20)],
+		[Vector3(9.60, 7.50, 0.20), Vector3(10.65, 7.50, 0.35)],
+		# Red 200mm Highway step & 3-tier Vantage steps
+		[Vector3(8.45, 2.55, 0.00), Vector3(8.45, 1.65, 0.20)],
+		[Vector3(4.10, 12.20, 0.20), Vector3(1.55, 12.20, 0.80)],
+		# Exact 180-deg Blue mirrors
+		[Vector3(18.95, 7.50, 0.00), Vector3(16.85, 7.50, 0.35)],
+		[Vector3(19.10, 7.50, 0.00), Vector3(18.40, 7.50, 0.20)],
+		[Vector3(18.40, 7.50, 0.20), Vector3(17.35, 7.50, 0.35)],
+		[Vector3(19.55, 12.45, 0.00), Vector3(19.55, 13.35, 0.20)],
+		[Vector3(23.90, 2.80, 0.20), Vector3(26.45, 2.80, 0.80)],
+	]
+	for i in range(pairs.size()):
+		var link := NavigationLink3D.new()
+		link.name = "WheelLegJumpLink_%d" % i
+		link.bidirectional = true
+		link.navigation_layers = 2 # Layer 2: ONLY leg_infantry (layers=3) traverses; tunnel cars (layers=1) ignore!
+		link.travel_cost = 1.15
+		link.enter_cost = 0.25
+		var a: Vector3 = pairs[i][0]
+		var b: Vector3 = pairs[i][1]
+		link.start_position = GameConfig.rm_to_godot(a.x, a.y, a.z)
+		link.end_position = GameConfig.rm_to_godot(b.x, b.y, b.z)
+		parent.add_child(link)
+
+func _build_central_highland_solid_core(parent: Node3D) -> void:
+	## Solid interior ConvexPolygonShape3D volumes (Layer 1) filling BOTH the Central Highland deck cavity
+	## (z=-0.05..0.345m) AND the Central Ramp underside cavity (y=DECK_EDGE..DECK_START) so NO CharacterBody3D
+	## can ever clip or get sandwiched beneath the ConcavePolygonShape3D shell!
+	var a := 14.0 - GameConfig.Field.HALF_DECK + 0.03
+	var b := 14.0 + GameConfig.Field.HALF_DECK - 0.03
+	var y_s := GameConfig.Field.DECK_START + 0.02
+	var y_e := GameConfig.Field.DECK_EDGE + 0.02
+	var south_poly := [
+		Vector2(a, 7.50), Vector2(a, 5.20), Vector2(10.59, 4.02),
+		Vector2(10.59, 3.29), Vector2(10.66, y_s), Vector2(15.80, y_s),
+		Vector2(b, 5.50), Vector2(b, 7.50),
+	]
+	var ramp_poly := [
+		[Vector2(10.16, y_e), 0.19],
+		[Vector2(15.32, y_e), 0.19],
+		[Vector2(15.80, y_s), 0.345],
+		[Vector2(10.66, y_s), 0.345],
+	]
+	var body := StaticBody3D.new()
+	body.name = "CentralHighlandSolidCore"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	for is_blue in [false, true]:
+		var pts := PackedVector3Array()
+		for p: Vector2 in south_poly:
+			var q := GameConfig.Field.side(p, is_blue)
+			pts.append(GameConfig.rm_to_godot(q.x, q.y, -0.05))
+			pts.append(GameConfig.rm_to_godot(q.x, q.y, 0.345))
+		var shape := ConvexPolygonShape3D.new()
+		shape.points = pts
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		body.add_child(cs)
+
+		var rpts := PackedVector3Array()
+		for item in ramp_poly:
+			var rq := GameConfig.Field.side(item[0] as Vector2, is_blue)
+			var rz: float = float(item[1])
+			rpts.append(GameConfig.rm_to_godot(rq.x, rq.y, -0.05))
+			rpts.append(GameConfig.rm_to_godot(rq.x, rq.y, rz))
+		var rshape := ConvexPolygonShape3D.new()
+		rshape.points = rpts
+		var rcs := CollisionShape3D.new()
+		rcs.shape = rshape
+		body.add_child(rcs)
+	parent.add_child(body)
+
+func _build_tunnel_cliff_guardrails(parent: Node3D) -> void:
+	## Invisible Layer-5 (bit 16) cliff guardrails for tunnel-chassis robots (can_jump == false).
+	## Physically prevents tunnel cars from sliding/falling off Central Highland curbs or 200mm Highway steps
+	## so they MUST enter/exit Central Highland strictly via the tunnel/highway ramps!
+	## Wheel-leg infantry (collision_mask omits bit 16) and bullets/LOS (Layer 1) pass straight through!
+	var a := 14.0 - GameConfig.Field.HALF_DECK
+	var b := 14.0 + GameConfig.Field.HALF_DECK
+	var y_deck := GameConfig.Field.DECK_START
+	var y_edge := GameConfig.Field.DECK_EDGE
+	var hx := GameConfig.Field.HIGHWAY_X
+	var road_end := GameConfig.Field.ROAD_X + 3.902
+
+	# Authored on Red side; automatically mirrored 180 deg to Blue side!
+	# Each segment is [p0, p1, z_lo, z_hi, thickness]
+	var segs := [
+		# Central Highland West 2-tier step cliff (x = 10.13)
+		[Vector2(a - 0.03, 9.54), Vector2(a - 0.03, 5.18), 0.15, 0.90, 0.10],
+		# Central Highland SW diagonal cliff around Red Outpost
+		[Vector2(a - 0.03, 5.18), Vector2(10.53, 4.00), 0.15, 0.90, 0.10],
+		[Vector2(10.53, 4.00), Vector2(10.53, 3.26), 0.15, 0.90, 0.10],
+		[Vector2(10.53, 3.26), Vector2(10.60, y_deck), 0.15, 0.90, 0.10],
+		# Central Highland South Ramp left wing (guards drop from ramp edge onto z=0 ground)
+		[Vector2(10.58, y_deck), Vector2(10.08, y_edge), 0.15, 0.90, 0.08],
+		# Central Highland South Ramp right wing & SE diagonal cliff
+		[Vector2(15.39, y_edge), Vector2(15.88, y_deck), 0.15, 0.90, 0.08],
+		[Vector2(15.86, y_deck), Vector2(b + 0.03, 5.48), 0.15, 0.90, 0.10],
+		# Highway 200mm step drop-off west of Highway tunnel (leaves tunnel mouth [hx-0.4, hx+0.4] 100% open!)
+		[Vector2(road_end, y_edge + 0.04), Vector2(hx - 0.44, y_edge + 0.04), 0.12, 0.85, 0.08],
+		# Narrow gap between Highway tunnel east pillar (hx+0.4) and Central Ramp corner (a=10.13)
+		[Vector2(hx + 0.44, y_edge + 0.04), Vector2(a - 0.02, y_edge + 0.04), 0.12, 0.85, 0.08],
+		# Highway west open diagonal 200mm edge (between road apron & ground)
+		[Vector2(GameConfig.Field.ROAD_X + 3.125, 3.801), Vector2(road_end, y_edge), 0.12, 0.85, 0.08],
+	]
+
+	var body := StaticBody3D.new()
+	body.name = "TunnelCliffGuardrails"
+	body.collision_layer = 16
+	body.collision_mask = 0
+	for is_blue in [false, true]:
+		for seg in segs:
+			var p0: Vector2 = GameConfig.Field.side(seg[0], is_blue)
+			var p1: Vector2 = GameConfig.Field.side(seg[1], is_blue)
+			var z_lo: float = seg[2]
+			var z_hi: float = seg[3]
+			var thick: float = seg[4]
+			var d := (p1 - p0).normalized().orthogonal() * (thick * 0.5)
+			var quad := [p0 + d, p1 + d, p1 - d, p0 - d]
+			var pts := PackedVector3Array()
+			for q: Vector2 in quad:
+				pts.append(GameConfig.rm_to_godot(q.x, q.y, z_lo))
+				pts.append(GameConfig.rm_to_godot(q.x, q.y, z_hi))
+			var shape := ConvexPolygonShape3D.new()
+			shape.points = pts
+			var cs := CollisionShape3D.new()
+			cs.shape = shape
+			body.add_child(cs)
+	parent.add_child(body)
+
+func _build_tech_core_nav_exclusion(parent: Node3D) -> void:
+	## Hard-block the restricted Heavy-only Tech Core Assembly Island (0.55m central platform) in BOTH NavMesh AND physics!
+	## Uses collision_layer=32 (all non-heavy robots include bit 32 in collision_mask; bullets & LOS on Layer 1 pass freely).
+	## Expanded +0.12m outward from (14.0, 7.5) and raised to z=1.85m so neither strafing nor wheel-leg jumping can enter!
+	var center := Vector2(14.0, 7.5)
+	var poly := [
+		Vector2(12.00, 7.16), Vector2(11.97, 8.75), Vector2(12.95, 9.72), Vector2(14.82, 9.14),
+		Vector2(16.00, 7.84), Vector2(16.03, 6.25), Vector2(15.05, 5.28), Vector2(13.18, 5.86),
+	]
+	var pts := PackedVector3Array()
+	for p: Vector2 in poly:
+		var dir := (p - center).normalized()
+		var p_pad := p + dir * 0.12
+		pts.append(GameConfig.rm_to_godot(p_pad.x, p_pad.y, 0.25))
+		pts.append(GameConfig.rm_to_godot(p_pad.x, p_pad.y, 1.85))
+	var shape := ConvexPolygonShape3D.new()
+	shape.points = pts
+	var body := StaticBody3D.new()
+	body.name = "TechCoreRestrictedNavBlocker"
+	body.collision_layer = 32
+	body.collision_mask = 0
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	body.add_child(cs)
+	parent.add_child(body)
+
+func _make_tex_mat(path: String, tint: Color, roughness: float, metallic: float, uv_scale: Vector3) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	if ResourceLoader.exists(path):
+		m.albedo_texture = load(path)
+	m.albedo_color = tint
+	m.roughness = roughness
+	m.metallic = metallic
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = uv_scale
+	return m
+
+func _make_mat(col: Color, roughness: float = 0.75, metallic: float = 0.1) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = roughness
+	m.metallic = metallic
+	return m
+
+func _make_emissive_mat(col: Color, energy: float = 2.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.emission_enabled = true
+	m.emission = col
+	m.emission_energy_multiplier = energy
+	m.roughness = 0.2
+	return m

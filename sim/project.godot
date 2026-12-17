@@ -1,0 +1,38 @@
+; Engine configuration file.
+; Predator 3D Multi-Agent Tactical Arena (Godot 4.3)
+
+config_version=5
+
+[application]
+
+config/name="Predator 3D Tactical Arena"
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+
+[autoload]
+
+GameConfig="*res://scripts/game_config.gd"
+AppSettings="*res://scripts/settings_manager.gd"
+MatchRules="*res://scripts/match_rules.gd"
+NetworkManager="*res://scripts/network_manager.gd"
+
+[display]
+
+window/size/viewport_width=1440
+window/size/viewport_height=900
+window/size/resizable=true
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/vsync/vsync_mode=0
+
+[physics]
+
+3d/default_gravity=9.81
+common/physics_ticks_per_second=250
+common/max_physics_steps_per_frame=12
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+anti_aliasing/quality/msaa_3d=2

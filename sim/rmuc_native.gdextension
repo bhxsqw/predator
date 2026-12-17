@@ -1,0 +1,7 @@
+[configuration]
+entry_symbol = "rmuc_native_init"
+compatibility_minimum = "4.3"
+
+[libraries]
+linux.debug.x86_64 = "res://native/bin/librmuc_native.so"
+linux.release.x86_64 = "res://native/bin/librmuc_native.so"
