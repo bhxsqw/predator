@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="docs/predator-badge.png" alt="Predator Emblem" width="200" />
+  <img src="docs/predator-s21.png" alt="Predator S21 #1" width="155" />
+  &nbsp;&nbsp;
+  <img src="docs/predator-s27.png" alt="Predator S27 #1" width="165" />
+  &nbsp;&nbsp;
+  <img src="docs/predator-s23.png" alt="Predator S23 #1" width="155" />
 </p>
 
 <h1 align="center">猎杀 (Predator)</h1>
