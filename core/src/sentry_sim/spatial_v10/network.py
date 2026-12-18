@@ -32,6 +32,10 @@ def arch_from_ckpt(ckpt_arch: Dict[str, object]) -> Dict[str, object]:
         arch["use_gru"] = False
     if "num_experts" not in arch:
         arch["num_experts"] = 1
+    if "use_stance_ctx" not in arch:
+        arch["use_stance_ctx"] = False
+    if "per_expert_bias" not in arch:
+        arch["per_expert_bias"] = False
     return arch
 
 
@@ -59,7 +63,7 @@ class SpatialSquadActorCritic(nn.Module):
     def __init__(
         self,
         obs_ch: int = 24,
-        obs_vec: int = 96,
+        obs_vec: int = 108,
         critic_vec: int = 120,
         base_ch: int = 40,
         key_dim: int = 48,
@@ -68,6 +72,8 @@ class SpatialSquadActorCritic(nn.Module):
         use_fine_cell: bool = True,
         use_gru: bool = True,
         num_experts: int = 1,
+        use_stance_ctx: bool = True,
+        per_expert_bias: bool = False,
     ) -> None:
         super().__init__()
         self.obs_ch = int(obs_ch)
@@ -81,7 +87,13 @@ class SpatialSquadActorCritic(nn.Module):
         self.use_fine_cell = bool(use_fine_cell)
         self.use_gru = bool(use_gru)
         self.num_experts = max(1, int(num_experts))
+        self.use_stance_ctx = bool(use_stance_ctx)
+        self.per_expert_bias = bool(per_expert_bias) and (self.num_experts > 1)
         self._last_router_weights: Optional[torch.Tensor] = None
+        self._last_expert_sec_logits: Optional[torch.Tensor] = None
+        self._last_st_logp: Optional[torch.Tensor] = None
+        self._last_st_ent: Optional[torch.Tensor] = None
+        self._last_st_val: Optional[torch.Tensor] = None
 
         self.arch: Dict[str, object] = {
             "obs_ch": self.obs_ch,
@@ -94,6 +106,8 @@ class SpatialSquadActorCritic(nn.Module):
             "use_fine_cell": self.use_fine_cell,
             "use_gru": self.use_gru,
             "num_experts": self.num_experts,
+            "use_stance_ctx": self.use_stance_ctx,
+            "per_expert_bias": self.per_expert_bias,
             "num_sectors": N_SECTORS,
         }
 
@@ -108,6 +122,16 @@ class SpatialSquadActorCritic(nn.Module):
         cell_to_sector = torch.from_numpy(sec_tables["cell_to_sector"]).long()  # [420]
         self.register_buffer("cell_to_sector", cell_to_sector, persistent=False)
 
+        # Normalized cell/sector centers for zero-latency Move->Stance joint conditioning
+        c_idx = torch.arange(N_CELLS, dtype=torch.float32)
+        cell_cx = ((c_idx // H) + 0.5) / float(W)
+        cell_cy = ((c_idx % H) + 0.5) / float(H)
+        self.register_buffer("cell_cx", cell_cx, persistent=False)
+        self.register_buffer("cell_cy", cell_cy, persistent=False)
+        sec_cnt = torch.clamp(sec_gather.sum(dim=-1), min=1.0)
+        self.register_buffer("sec_cx", torch.matmul(sec_gather, cell_cx) / sec_cnt, persistent=False)
+        self.register_buffer("sec_cy", torch.matmul(sec_gather, cell_cy) / sec_cnt, persistent=False)
+
         # Full-resolution 28x15 multi-scale spatial encoder
         self.stem = nn.Sequential(
             nn.Conv2d(self.obs_ch + 2, self.base_ch, kernel_size=3, padding=1),
@@ -120,7 +144,8 @@ class SpatialSquadActorCritic(nn.Module):
 
         # Stage A: Unnormalized Key projection over fine cells -> masked-mean aggregated onto 98 spatial sectors
         self.key_proj = nn.Conv2d(self.base_ch + self.obs_ch, self.key_dim, kernel_size=1)
-        self.spatial_bias_head = nn.Conv2d(self.base_ch + self.obs_ch, 1, kernel_size=1)
+        bias_out_ch = self.num_experts if self.per_expert_bias else 1
+        self.spatial_bias_head = nn.Conv2d(self.base_ch + self.obs_ch, bias_out_ch, kernel_size=1)
 
         ego_out_dim = self.hid if self.use_gru else 96
         self.ego_enc = nn.Sequential(
@@ -197,7 +222,18 @@ class SpatialSquadActorCritic(nn.Module):
             nn.LayerNorm(128),
             nn.SiLU(),
         )
-        self.stance_head = nn.Linear(128, self.num_experts * 6)
+        if self.use_stance_ctx:
+            self.stance_mlp = nn.Sequential(
+                nn.Linear(128 + 16, 64),
+                nn.LayerNorm(64),
+                nn.SiLU(),
+            )
+            self.stance_head = nn.Linear(64, self.num_experts * 6)
+            self.stance_v_head = nn.Linear(64, 1)
+        else:
+            self.stance_mlp = None
+            self.stance_head = nn.Linear(128, self.num_experts * 6)
+            self.stance_v_head = nn.Linear(128, 1)
         self.intent_head = nn.Linear(128, self.num_experts * 3)
         self.econ_head = nn.Linear(128, self.num_experts * 3)
 
@@ -324,18 +360,27 @@ class SpatialSquadActorCritic(nn.Module):
 
         sec_fine_keys = self.key_proj(h_cat).float().reshape(B, -1, N_CELLS) * cm_f.unsqueeze(1)  # [B, D, 420]
         sec_keys = torch.matmul(sec_fine_keys, G.t()) * inv_cnt.unsqueeze(1)                      # [B, D, 98]
-        sec_fine_bias = self.spatial_bias_head(h_cat).float().reshape(B, N_CELLS) * cm_f          # [B, 420]
-        sec_bias = torch.matmul(sec_fine_bias, G.t()) * inv_cnt                                   # [B, 98]
-
         q_raw = self.query_proj(head_ctx).float()
-        if router_w is not None:
-            query = (q_raw.view(B, self.num_experts, self.key_dim) * router_w.unsqueeze(-1)).sum(dim=1)
-        else:
-            query = q_raw
         scale = torch.clamp(self.logit_scale.float(), 0.08, 2.0)
-        raw_sec = torch.bmm(query.unsqueeze(1), sec_keys).squeeze(1) * scale + sec_bias
+        neg_inf = torch.tensor(-1e9, dtype=torch.float32, device=sec_keys.device)
 
-        neg_inf = torch.tensor(-1e9, dtype=torch.float32, device=raw_sec.device)
+        if router_w is not None:
+            q_all = q_raw.view(B, self.num_experts, self.key_dim)                                 # [B, K, D]
+            if self.per_expert_bias:
+                sec_fine_bias = self.spatial_bias_head(h_cat).float().reshape(B, self.num_experts, N_CELLS) * cm_f.unsqueeze(1)
+                sec_bias_all = torch.matmul(sec_fine_bias, G.t()) * inv_cnt.unsqueeze(1)          # [B, K, 98]
+            else:
+                sec_fine_bias = self.spatial_bias_head(h_cat).float().reshape(B, N_CELLS) * cm_f
+                sec_bias_all = (torch.matmul(sec_fine_bias, G.t()) * inv_cnt).unsqueeze(1)        # [B, 1, 98]
+            raw_sec_all = torch.matmul(q_all, sec_keys) * scale + sec_bias_all                    # [B, K, 98]
+            self._last_expert_sec_logits = torch.where(sec_mask.unsqueeze(1), raw_sec_all, neg_inf)
+            raw_sec = (raw_sec_all * router_w.unsqueeze(-1)).sum(dim=1)                           # [B, 98]
+        else:
+            self._last_expert_sec_logits = None
+            sec_fine_bias = self.spatial_bias_head(h_cat).float().reshape(B, N_CELLS) * cm_f      # [B, 420]
+            sec_bias = torch.matmul(sec_fine_bias, G.t()) * inv_cnt                               # [B, 98]
+            raw_sec = torch.bmm(q_raw.unsqueeze(1), sec_keys).squeeze(1) * scale + sec_bias
+
         sec_logits = torch.where(sec_mask, raw_sec, neg_inf)
 
         # Stage B: Within-sector 1m fine-cell logits over all 420 cells (masked by cell_mask > 0.5)
@@ -359,7 +404,40 @@ class SpatialSquadActorCritic(nn.Module):
             )
 
         hm = self.head_mlp(head_ctx)
-        st_raw = self.stance_head(hm).float()
+        if self.use_stance_ctx and self.stance_mlp is not None:
+            sec_p = F.softmax(sec_logits, dim=-1)
+            tgt_x = (sec_p * self.sec_cx).sum(dim=-1)
+            tgt_y = (sec_p * self.sec_cy).sum(dim=-1)
+            self_p = spatial[:, 3].reshape(B, N_CELLS).float()
+            self_sum = torch.clamp(self_p.sum(dim=-1), min=1e-5)
+            cur_x = (self_p * self.cell_cx).sum(dim=-1) / self_sum
+            cur_y = (self_p * self.cell_cy).sum(dim=-1) / self_sum
+            dx_m = (tgt_x - cur_x) * float(W)
+            dy_m = (tgt_y - cur_y) * float(H)
+            dist_f = torch.clamp(torch.sqrt(dx_m * dx_m + dy_m * dy_m + 1e-4) / 12.0, 0.0, 1.0)
+            retreat_f = torch.clamp(-dx_m / 12.0, -1.0, 1.0)
+            dy_f = torch.clamp(dy_m / 12.0, -1.0, 1.0)
+            going_home = torch.clamp((0.28 - tgt_x) / 0.28, 0.0, 1.0)
+            vf = vec.float()
+            z0 = torch.zeros_like(dist_f)
+            v88 = vf[:, 88] if self.obs_vec > 89 else z0
+            v89 = vf[:, 89] if self.obs_vec > 89 else z0
+            v107 = vf[:, 107] if self.obs_vec > 107 else z0
+            stance_ctx = torch.stack(
+                [
+                    dist_f, retreat_f, dy_f, going_home,
+                    vf[:, 0], vf[:, 1], vf[:, 2], vf[:, 7],
+                    vf[:, 17], vf[:, 18], vf[:, 19],
+                    vf[:, 48], vf[:, 49], v88, v89, v107,
+                ],
+                dim=1,
+            )
+            st_feat = self.stance_mlp(torch.cat([hm.float(), stance_ctx], dim=1))
+            self._last_st_val = self.stance_v_head(st_feat.detach()).squeeze(-1).float()
+            st_raw = self.stance_head(st_feat).float()
+        else:
+            self._last_st_val = self.stance_v_head(hm.detach().float()).squeeze(-1).float()
+            st_raw = self.stance_head(hm).float()
         in_raw = self.intent_head(hm).float()
         ec_raw = self.econ_head(hm).float()
         if router_w is not None:
@@ -410,6 +488,7 @@ class SpatialSquadActorCritic(nn.Module):
             a_in = il.argmax(dim=-1)
             a_ec = el.argmax(dim=-1)
             logp = torch.zeros_like(a_sec, dtype=torch.float32)
+            self._last_st_logp = torch.zeros_like(a_sec, dtype=torch.float32)
         else:
             t_inv = 1.0 / max(0.05, float(temperature))
             dc = Categorical(logits=sl_sec * t_inv)
@@ -420,14 +499,15 @@ class SpatialSquadActorCritic(nn.Module):
             a_st = ds.sample()
             a_in = di.sample()
             a_ec = de.sample()
+            self._last_st_logp = ds.log_prob(a_st)
             if self.use_fine_cell:
                 masked_fine = self.mask_fine_logits_for_sector(fl_all, a_sec, cell_mask)
                 df = Categorical(logits=masked_fine * t_inv)
                 a_fine = df.sample()
-                logp = dc.log_prob(a_sec) + df.log_prob(a_fine) + ds.log_prob(a_st) + di.log_prob(a_in) + de.log_prob(a_ec)
+                logp = dc.log_prob(a_sec) + df.log_prob(a_fine) + di.log_prob(a_in) + de.log_prob(a_ec)
             else:
                 a_fine = torch.full_like(a_sec, -1)
-                logp = dc.log_prob(a_sec) + ds.log_prob(a_st) + di.log_prob(a_in) + de.log_prob(a_ec)
+                logp = dc.log_prob(a_sec) + di.log_prob(a_in) + de.log_prob(a_ec)
 
         acts = torch.stack([a_sec, a_fine, a_st, a_in, a_ec], dim=-1).to(torch.int32)
         val = (
@@ -461,8 +541,8 @@ class SpatialSquadActorCritic(nn.Module):
         # Normalize rare-choice head entropy by active choice frequency so econ (~3-5% of steps) explores cleanly then anneals sharply!
         econ_freq = torch.clamp(has_multi_econ.mean(), min=0.025)
         econ_ent_scale = torch.clamp(0.10 / econ_freq, min=0.20, max=3.5)
-        stance_freq = torch.clamp(has_multi_stance.mean(), min=0.10)
-        stance_ent_scale = torch.clamp(0.20 / stance_freq, min=0.25, max=1.8)
+        stance_freq = torch.clamp(has_multi_stance.mean(), min=0.05)
+        stance_ent_scale = torch.clamp(0.55 / stance_freq, min=0.55, max=3.2)
 
         if self.use_fine_cell:
             a_sec, a_fine, a_st, a_in, a_ec = (
@@ -474,12 +554,11 @@ class SpatialSquadActorCritic(nn.Module):
             )
             masked_fine = self.mask_fine_logits_for_sector(fl_all, a_sec, cell_mask)
             df = Categorical(logits=masked_fine)
-            logp = dc.log_prob(a_sec) + df.log_prob(a_fine) + ds.log_prob(a_st) + di.log_prob(a_in) + de.log_prob(a_ec)
+            logp = dc.log_prob(a_sec) + df.log_prob(a_fine) + di.log_prob(a_in) + de.log_prob(a_ec)
             ent = (
                 dc.entropy()
                 + 0.35 * df.entropy()
                 + 0.30 * di.entropy()
-                + stance_ent_scale * ds.entropy() * has_multi_stance
                 + econ_ent_scale * de.entropy() * has_multi_econ
             )
         else:
@@ -487,13 +566,14 @@ class SpatialSquadActorCritic(nn.Module):
                 a_sec, a_st, a_in, a_ec = actions[:, 0], actions[:, 2], actions[:, 3], actions[:, 4]
             else:
                 a_sec, a_st, a_in, a_ec = actions[:, 0], actions[:, 1], actions[:, 2], actions[:, 3]
-            logp = dc.log_prob(a_sec) + ds.log_prob(a_st) + di.log_prob(a_in) + de.log_prob(a_ec)
+            logp = dc.log_prob(a_sec) + di.log_prob(a_in) + de.log_prob(a_ec)
             ent = (
                 dc.entropy()
                 + 0.30 * di.entropy()
-                + stance_ent_scale * ds.entropy() * has_multi_stance
                 + econ_ent_scale * de.entropy() * has_multi_econ
             )
+        self._last_st_logp = ds.log_prob(a_st)
+        self._last_st_ent = ds.entropy()
 
         val = self.forward_value(critic_vec, critic_ctx)
         return logp, ent, val

@@ -12,7 +12,7 @@ W = 28
 H = 15
 N_CELLS = W * H  # 420
 OBS_CH = 24
-OBS_VEC = 96
+OBS_VEC = 108
 CRITIC_VEC = 120
 EP_STATS_DIM = 18
 
@@ -68,6 +68,9 @@ def _get_lib(so_path: Path = DEFAULT_SO, bin_path: Path = DEFAULT_BIN) -> ctypes
 
         lib.rmuc_v10_set_eval_mechs.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
         lib.rmuc_v10_set_eval_mechs.restype = None
+
+        lib.rmuc_v10_set_curriculum.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int]
+        lib.rmuc_v10_set_curriculum.restype = None
 
         lib.rmuc_v10_get_scripted_acts.argtypes = [ctypes.c_void_p, ctypes.c_int, c_i32_p, c_i32_p]
         lib.rmuc_v10_get_scripted_acts.restype = None
@@ -203,6 +206,9 @@ class SpatialVecEnvV10:
 
     def set_eval_mechs(self, radar_vuln_mode: int = -1, dart_mode: int = -1) -> None:
         self.lib.rmuc_v10_set_eval_mechs(self.ptr, int(radar_vuln_mode), int(dart_mode))
+
+    def set_curriculum(self, endgame_prob: float = 0.0, scenario_override: int = -1) -> None:
+        self.lib.rmuc_v10_set_curriculum(self.ptr, float(endgame_prob), int(scenario_override))
 
     def get_scripted_acts(self, for_team: int, styles: np.ndarray) -> np.ndarray:
         st = np.ascontiguousarray(styles, dtype=np.int32)

@@ -1,0 +1,66 @@
+{
+  "version": "v14.0",
+  "created": "2026-12-18",
+  "styles": [
+    {
+      "name": "predator_grandmaster_v14",
+      "onnx": "predator_grandmaster_v14.onnx",
+      "source_ckpt": "checkpoints/v14_2_predator_grandmaster/best.pt",
+      "obs_vec_dim": 108,
+      "num_experts": 6,
+      "use_stance_ctx": true,
+      "per_expert_bias": true,
+      "role": "6-Expert GRU-Routed PredatorMoE-6 Grandmaster (Round-2 PSRO, 9x9 undefeated 59.0% avg, Audit TOTAL 76.8 WARN_OK, Greedy 87.5% win / K/D 1.24 / DmgTr 1.15, 6x6 Expert JSD 0.479)"
+    },
+    {
+      "name": "style_bastion_v14",
+      "onnx": "style_bastion_v14.onnx",
+      "source_ckpt": "checkpoints/v14_style4_bastion/best.pt",
+      "obs_vec_dim": 108,
+      "num_experts": 1,
+      "use_stance_ctx": true,
+      "per_expert_bias": false,
+      "role": "v14 Style 4 Bastion \u2014 high-control defensive anchor (9x9 61.7% avg, ctrl_d +510.8, Audit TOTAL 76.1 WARN_OK)"
+    },
+    {
+      "name": "style_omega_v14",
+      "onnx": "style_omega_v14.onnx",
+      "source_ckpt": "checkpoints/v14_style6_omega/best.pt",
+      "obs_vec_dim": 108,
+      "num_experts": 1,
+      "use_stance_ctx": true,
+      "per_expert_bias": false,
+      "role": "v14 Style 6 Omega \u2014 wide-spread flanking specialist (9x9 51.6% avg, spread 7.25m)"
+    },
+    {
+      "name": "style_nemesis_v14",
+      "onnx": "style_nemesis_v14.onnx",
+      "source_ckpt": "checkpoints/v14_2_nemesis/best.pt",
+      "obs_vec_dim": 108,
+      "num_experts": 1,
+      "use_stance_ctx": true,
+      "per_expert_bias": false,
+      "role": "v14.2 Round-2 PSRO Nemesis \u2014 anti-MoE crossfire exploiter (56.2% vs Grandmaster, xf 61.5%)"
+    },
+    {
+      "name": "style_brawler_v14",
+      "onnx": "style_brawler_v14.onnx",
+      "source_ckpt": "checkpoints/v14_style1_brawler/best.pt",
+      "obs_vec_dim": 108,
+      "num_experts": 1,
+      "use_stance_ctx": true,
+      "per_expert_bias": false,
+      "role": "v14 Style 1 Brawler \u2014 aggressive close-quarters pressure (Div 100.0, spread 7.12m)"
+    },
+    {
+      "name": "style_crossfire_v14",
+      "onnx": "style_crossfire_v14.onnx",
+      "source_ckpt": "checkpoints/v14_style3_crossfire/best.pt",
+      "obs_vec_dim": 108,
+      "num_experts": 1,
+      "use_stance_ctx": true,
+      "per_expert_bias": false,
+      "role": "v14 Style 3 Crossfire \u2014 multi-lane crossfire specialist (xf 60.3%)"
+    }
+  ]
+}

@@ -22,7 +22,7 @@ constexpr int H = 15;
 constexpr int N = W * H; // 420
 constexpr int NUM_ROBOTS = 6; // 0..2 Red [sentry, leg_1, tunnel_1], 3..5 Blue [sentry, leg_1, tunnel_1]
 constexpr int OBS_CH = 24; // v11.2: +ch22 infantry_voice_callout (Leg<->Tun ONLY), +ch23 own_half_radar & info_wave!
-constexpr int OBS_VEC = 96; // v13.0: +vc[80..95] Radar Double Vulnerability & Dart System!
+constexpr int OBS_VEC = 108; // v13.1: +vc[96..103] Comeback/0x020B/IW + vc[104..107] Sentry stance_cd & transit/retreat/near-vis context!
 constexpr int CRITIC_VEC = 120; // v13.0: +critic[104..119] full CTDE Radar-Vuln & Dart ground truth
 constexpr int EP_STATS_DIM = 18; // v11.4: +[16] dmg_dealt_r, +[17] dmg_taken_r for Fight-vs-Macro Scorecard
 constexpr double kPi = 3.14159265358979323846;
@@ -341,6 +341,9 @@ struct MatchEnv {
   // v13.0 eval overrides: -1 = domain-randomized, 0 = force OFF, 1 = force ON (strong)
   int eval_radar_vuln_mode = -1;
   int eval_dart_mode = -1;
+  // v13.1 endgame curriculum: 0.0 = off (standard eval), >0 = prob of Comeback/Snowball midgame start
+  float endgame_curriculum_prob = 0.0f;
+  int eval_scenario_override = -1; // -1 = normal/random, 1 = Comeback-from-behind, 2 = Snowball-closeout
 
   // Step diagnostics for quantitative auditing
   float step_crossfire_shots_r = 0.0f;
@@ -783,6 +786,109 @@ struct MatchEnv {
           rob[k_idx].weakened = true;
           rob[k_idx].hp = rob[k_idx].max_hp * 0.10f;
           rob[k_idx].invuln_timer = 22.0f;
+        }
+      }
+
+      // v13.1 Endgame Comeback & Snowball-Closeout Curriculum (0% during standard evals unless forced!)
+      bool run_v131_curr = (eval_scenario_override > 0) ||
+                           (endgame_curriculum_prob > 0.0f && rng.uniform() < endgame_curriculum_prob);
+      if (run_v131_curr) {
+        int scen = (eval_scenario_override > 0) ? eval_scenario_override : ((rng.uniform() < 0.62f) ? 1 : 2);
+        auto setup_midgame_tech = [&](float elapsed_t) {
+          for (int ti = 0; ti < 2; ++ti) {
+            int max_unl = 0;
+            for (int lv = 0; lv < 4; ++lv) {
+              if (elapsed_t >= kTcUnlock[lv] + 18.0f) max_unl = lv + 1;
+            }
+            int cap_now = std::min(std::max(1, team[ti].tech_core_cap_level), max_unl);
+            team[ti].tech_core_level = std::clamp(rng.randint(std::max(1, cap_now - 1), cap_now + 1), 1, 3);
+            float inc = 0.0f;
+            for (int lv = 0; lv < team[ti].tech_core_level; ++lv) inc += kTcIncStep[lv];
+            team[ti].tech_core_income_per_10s = inc;
+            team[ti].tech_core_cooldown_s = rng.uniform(0.0f, 15.0f);
+            team[ti].gold = rng.uniform(350.0f, 750.0f);
+          }
+          for (int i = 0; i < NUM_ROBOTS; ++i) {
+            rob[i].alive = true;
+            rob[i].weakened = false;
+            rob[i].invuln_timer = 0.0f;
+            if (rob[i].slot > 0) {
+              rob[i].ammo = rng.uniform(110.0f, 180.0f);
+              int lcap = kLevelCapByTc[std::clamp(team[rob[i].team].tech_core_level, 0, 4)];
+              int est_lvl = std::clamp(rng.randint(3, 8), 3, std::max(3, lcap));
+              rob[i].level = est_lvl;
+              rob[i].xp = kXpThresh[est_lvl - 1] + rng.uniform(0.0f, 350.0f);
+              apply_infantry_level_stats(rob[i], false);
+              rob[i].hp = rob[i].max_hp;
+            } else {
+              rob[i].hp = rob[i].max_hp;
+              rob[i].ammo = rng.uniform(180.0f, 260.0f);
+              rob[i].free_ammo_bank = rng.uniform(80.0f, 200.0f);
+            }
+          }
+        };
+        auto place_r = [&](int idx, int x0, int x1, int y0, int y1) {
+          int c = pick_spawn_in_box(x0, x1, y0, y1, rob[idx].is_leg);
+          rob[idx].cell = rob[idx].target_cell = c;
+          rob[idx].x = g_map.snapped[c][0];
+          rob[idx].y = g_map.snapped[c][1];
+          rob[idx].z = g_map.snapped[c][2];
+        };
+
+        if (scen == 1) {
+          // Scenario 1: Comeback from Behind (-115..-250 ctrl deficit at t=175..275s)
+          t = rng.uniform(175.0f, 275.0f);
+          last_min_grant = static_cast<int>(t / 60.0f);
+          setup_midgame_tech(t);
+          team[1].control = rng.uniform(190.0f, 380.0f);
+          team[0].control = std::max(0.0f, team[1].control - rng.uniform(115.0f, 250.0f));
+          if (rng.uniform() < 0.55f) {
+            team[0].outpost_hp = 0.0f;
+            team[0].out_owner = 1;
+          } else {
+            team[0].outpost_hp = rng.uniform(200.0f, 500.0f);
+            team[0].out_owner = 0;
+          }
+          team[1].outpost_hp = rng.uniform(250.0f, 850.0f);
+          team[1].out_owner = 1;
+          for (int k = 0; k < 3; ++k) {
+            place_r(k, 5, 12, 2, 12);
+            place_r(3 + k, 14, 22, 2, 12);
+          }
+        } else {
+          // Scenario 2: Snowball / Advantage Closeout (Blue Outpost down, 1-2 Blue dead or healing in Supply, Red Sentry back!)
+          t = rng.uniform(120.0f, 260.0f);
+          last_min_grant = static_cast<int>(t / 60.0f);
+          setup_midgame_tech(t);
+          team[0].control = rng.uniform(140.0f, 300.0f);
+          team[1].control = std::max(0.0f, team[0].control - rng.uniform(30.0f, 120.0f));
+          team[1].outpost_hp = 0.0f;
+          team[1].out_owner = 0;
+          team[0].outpost_hp = rng.uniform(450.0f, 950.0f);
+          team[0].out_owner = 0;
+          place_r(0, 8, 11, 2, 12);   // Red Sentry starts back in Red half
+          place_r(1, 16, 21, 3, 11);  // Red Leg pushed forward
+          place_r(2, 16, 21, 3, 11);  // Red Tunnel pushed forward
+          for (int k = 0; k < 3; ++k) place_r(3 + k, 19, 25, 2, 12);
+          int n_down = (rng.uniform() < 0.55f) ? 2 : 1;
+          for (int d_i = 0; d_i < n_down; ++d_i) {
+            int bi = 3 + ((d_i == 0) ? rng.randint(1, 3) : 0);
+            if (rng.uniform() < 0.65f) {
+              rob[bi].alive = false;
+              rob[bi].hp = 0.0f;
+              rob[bi].death_time_s = std::max(0.0f, t - 2.0f);
+              rob[bi].respawn_timer = rng.uniform(16.0f, 28.0f);
+            } else {
+              int sup_c = nearest_walkable_cell(25.5f, 13.5f, rob[bi].is_leg);
+              if (sup_c >= 0) {
+                rob[bi].cell = rob[bi].target_cell = sup_c;
+                rob[bi].x = g_map.snapped[sup_c][0];
+                rob[bi].y = g_map.snapped[sup_c][1];
+                rob[bi].z = g_map.snapped[sup_c][2];
+              }
+              rob[bi].hp = rob[bi].max_hp * 0.35f;
+            }
+          }
         }
       }
     }
@@ -2227,8 +2333,14 @@ struct MatchEnv {
 
       // Stance mask [6]
       if (r.slot == 0) {
-        for (int s = 0; s < 6; ++s) {
-          sm[s] = (s < 3 || r.enh_budget[s - 3] > 0.1f) ? 1.0f : 0.0f;
+        if (!r.alive || r.weakened || r.stance_cd > 0.0f) {
+          for (int s = 0; s < 6; ++s) {
+            sm[s] = (s == r.stance) ? 1.0f : 0.0f;
+          }
+        } else {
+          for (int s = 0; s < 6; ++s) {
+            sm[s] = (s < 3 || r.enh_budget[s - 3] > 0.1f) ? 1.0f : 0.0f;
+          }
         }
       } else {
         sm[0] = 1.0f;
@@ -2390,11 +2502,11 @@ struct MatchEnv {
       const Robot& al1 = rob[ally_idx[1]];
       if (al0.alive) {
         sp[4 * N + to_ego(al0.cell)] = al0.hp / al0.max_hp;
-        sp[6 * N + to_ego(al0.target_cell)] += 0.5f;
+        if (r.slot > 0 && al0.slot > 0) sp[6 * N + to_ego(al0.target_cell)] += 0.5f;
       }
       if (al1.alive) {
         sp[5 * N + to_ego(al1.cell)] = al1.hp / al1.max_hp;
-        sp[6 * N + to_ego(al1.target_cell)] += 0.5f;
+        if (r.slot > 0 && al1.slot > 0) sp[6 * N + to_ego(al1.target_cell)] += 0.5f;
       }
       bool any_vis_low_hp = false;
       bool any_vis_nonspin = false;
@@ -2675,6 +2787,65 @@ struct MatchEnv {
       vc[vi++] = std::clamp(team[for_team].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
       vc[vi++] = std::clamp(team[opp].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
       vc[vi++] = 0.5f * ((team[for_team].radar_vuln_enabled ? 1.0f : 0.0f) + (team[for_team].dart_enabled ? 1.0f : 0.0f));
+      // v13.1 [96..103]: Wide Comeback Urgency, Ctrl Rate Diff, Legal 0x020B Ally Frontline & Info-Wave Active Field Count!
+      auto team_ctrl_rate = [&](int tm_i) -> float {
+        float rt = 0.0f;
+        if (team[0].out_owner == tm_i && team[1].out_owner == tm_i) rt += 1.0f;
+        if (team[0].base_owner == tm_i && team[1].base_owner == tm_i) rt += 3.0f;
+        return rt;
+      };
+      float own_c = team[for_team].control;
+      float opp_c = team[opp].control;
+      float time_rem = std::max(5.0f, duration_s - t);
+      vc[vi++] = std::clamp((own_c - opp_c) / 400.0f, -1.0f, 1.0f);
+      vc[vi++] = std::clamp((team_ctrl_rate(for_team) - team_ctrl_rate(opp)) / 4.0f, -1.0f, 1.0f);
+      vc[vi++] = std::clamp(std::max(0.0f, opp_c - own_c) / std::max(15.0f, time_rem * 3.0f), 0.0f, 1.0f);
+      int own_front_c = 0;
+      float max_al_x = 0.0f;
+      for (int ai = 0; ai < 2; ++ai) {
+        const Robot& al = (ai == 0) ? al0 : al1;
+        if (al.alive && !al.weakened) {
+          float al_ex = flip ? (28.0f - al.x) : al.x;
+          if (al_ex >= 14.0f) own_front_c += 1;
+          max_al_x = std::max(max_al_x, std::clamp(al_ex / 28.0f, 0.0f, 1.0f));
+        }
+      }
+      vc[vi++] = static_cast<float>(own_front_c) * 0.5f;
+      vc[vi++] = max_al_x;
+      if (iw_fresh) {
+        int own_act_iw = 0, opp_field_act = 0, opp_sup_wk = 0;
+        for (int j = 0; j < 3; ++j) {
+          if (rob[for_team * 3 + j].alive && !rob[for_team * 3 + j].weakened) own_act_iw += 1;
+          const Robot& er = rob[opp * 3 + j];
+          if (er.alive) {
+            bool in_esup = (g_map.zone_bits[er.cell] & enemy_sup_b) != 0;
+            if (!er.weakened && !in_esup) opp_field_act += 1;
+            else opp_sup_wk += 1;
+          }
+        }
+        vc[vi++] = static_cast<float>(opp_field_act) / 3.0f;
+        vc[vi++] = std::clamp(static_cast<float>(own_act_iw - opp_field_act) / 3.0f, -1.0f, 1.0f);
+        vc[vi++] = static_cast<float>(opp_sup_wk) / 3.0f;
+      } else {
+        vc[vi++] = 0.0f;
+        vc[vi++] = 0.0f;
+        vc[vi++] = 0.0f;
+      }
+      // v13.1 [104..107]: Strictly legal Sentry stance_cd, target distance/retreat vector & near-combat enemy count!
+      float tx_w = g_map.snapped[r.target_cell][0], ty_w = g_map.snapped[r.target_cell][1];
+      float dist_tgt = std::hypot(tx_w - r.x, ty_w - r.y);
+      float ego_cur_x = flip ? (28.0f - r.x) : r.x;
+      float ego_tgt_x = flip ? (28.0f - tx_w) : tx_w;
+      int vis_e_7m = 0;
+      for (int ek = 0; ek < 3; ++ek) {
+        if (r.vis_now[ek] && std::hypot(r.mem_x[ek] - r.x, r.mem_y[ek] - r.y) <= 7.5f) {
+          ++vis_e_7m;
+        }
+      }
+      vc[vi++] = (r.slot == 0) ? std::clamp(r.stance_cd / 5.0f, 0.0f, 1.0f) : 0.0f;
+      vc[vi++] = std::clamp(dist_tgt / 12.0f, 0.0f, 1.0f);
+      vc[vi++] = std::clamp((ego_cur_x - ego_tgt_x) / 12.0f, -1.0f, 1.0f);
+      vc[vi++] = static_cast<float>(vis_e_7m) / 3.0f;
     }
   }
 
@@ -2853,7 +3024,7 @@ struct MatchEnv {
       // Full match reward: pure win + zero-sum teamfight tempo + territory/control milestones
       float ctrl_d = (team[0].control - team[1].control) - prev_ctrl_diff;
       team_r += 0.085f * ctrl_d;
-      team_r += 1.65f * static_cast<float>(team_dk - team_dd);
+      team_r += 1.35f * static_cast<float>(team_dk - team_dd);
       if (prev_out_own0 != 0 && team[0].out_owner == 0) team_r += 0.65f;
       if (prev_out_own0 == 0 && team[0].out_owner != 0) team_r -= 0.65f;
       if (prev_out_own1 != 0 && team[1].out_owner == 0) team_r += 0.65f;
@@ -2866,11 +3037,35 @@ struct MatchEnv {
       if (prev_out_hp0 > 0.0f && team[0].outpost_hp <= 0.0f) team_r -= 0.80f;
       if (prev_out_hp0 <= 0.0f && team[0].outpost_hp > 0.0f) team_r += 0.80f;
       if (done) {
-        if (winner == 0) team_r += 32.0f;
-        else if (winner == 1) team_r -= 32.0f;
+        if (winner == 0) team_r += 42.0f;
+        else if (winner == 1) team_r -= 42.0f;
         else team_r -= 4.0f; // Discourage passive 0:0 stalemate camping!
       }
     }
+
+    // v13.1 Team-Push & Anti-Free-Rider context (eliminates passive Own-Half squatting during pushes & comebacks!)
+    bool any_ally_opp_fort = false;
+    bool any_ally_deep = false;
+    bool opp_in_own_half = false;
+    int own_active_cnt = 0;
+    int opp_field_active_cnt = 0;
+    for (int rk = 0; rk < 3; ++rk) {
+      if (rob[rk].alive && !rob[rk].weakened) {
+        own_active_cnt += 1;
+        if (rob[rk].x >= 17.5f) any_ally_deep = true;
+        if (mode == 1 && (g_map.zone_bits[rob[rk].cell] & Z_BLUE_FORT) &&
+            team[1].outpost_hp <= 0.0f && team[1].out_owner == 0 &&
+            (team[1].base_owner != 0 || (t >= 180.0f && !team[1].base_armor_open))) {
+          any_ally_opp_fort = true;
+        }
+      }
+      const Robot& eb = rob[3 + rk];
+      if (eb.alive && !eb.weakened) {
+        if (eb.x <= 14.5f) opp_in_own_half = true;
+        if ((g_map.zone_bits[eb.cell] & Z_BLUE_SUP) == 0) opp_field_active_cnt += 1;
+      }
+    }
+    float comeback_urg = std::clamp(std::max(0.0f, team[1].control - team[0].control) / std::max(15.0f, (duration_s - t) * 3.0f), 0.0f, 1.0f);
 
     for (int k = 0; k < 3; ++k) {
       float dk = static_cast<float>(rob[k].kills - prev_k[k]);
@@ -2900,6 +3095,7 @@ struct MatchEnv {
       float fort_prog_r = on_opp_fort_obj ? 0.22f : 0.0f;
       // Discourage full-HP/supplied Own-Supply AFK & empty-gun Infantry wandering (teaches clean re-entry & rearm into weights!)
       float sup_afk_pen = 0.0f;
+      float push_sync_r = 0.0f;
       if (mode == 1 && rob[k].alive && !rob[k].weakened) {
         bool in_own_sup = (g_map.zone_bits[rob[k].cell] & Z_RED_SUP) != 0;
         bool need_ammo_k = (k > 0) ? (rob[k].ammo < 45.0f && team[0].gold >= 100.0f)
@@ -2909,8 +3105,52 @@ struct MatchEnv {
         } else if (k > 0 && rob[k].ammo <= 0.5f && team[0].gold >= 100.0f && !on_opp_fort_obj) {
           sup_afk_pen = -0.08f;
         }
+        if ((any_ally_opp_fort || (own_active_cnt - opp_field_active_cnt >= 2)) &&
+            rob[k].hp >= rob[k].max_hp * 0.65f && !need_ammo_k && rob[k].x >= 14.0f) {
+          push_sync_r += 0.08f;
+        } else if (rob[k].hp >= rob[k].max_hp * 0.80f && !need_ammo_k && rob[k].time_since_combat >= 3.0f &&
+                   rob[k].x <= 12.5f && !opp_in_own_half &&
+                   (any_ally_opp_fort || any_ally_deep || comeback_urg > 0.25f)) {
+          push_sync_r -= 0.12f;
+        }
       }
-      float indiv = 0.70f * (dk - dd) + 0.0032f * (ddr - ddt) + cured + br + sw_pen + ram_pen + fort_prog_r + sup_afk_pen;
+      float stance_r = 0.0f;
+      if (mode == 1 && k == 0 && rob[0].alive && !rob[0].weakened) {
+        int s_vis_7m = 0;
+        for (int ek = 0; ek < 3; ++ek) {
+          if (rob[0].vis_now[ek] && std::hypot(rob[0].mem_x[ek] - rob[0].x, rob[0].mem_y[ek] - rob[0].y) <= 7.5f) {
+            ++s_vis_7m;
+          }
+        }
+        float s_tx = g_map.snapped[rob[0].target_cell][0], s_ty = g_map.snapped[rob[0].target_cell][1];
+        float s_dist_tgt = std::hypot(s_tx - rob[0].x, s_ty - rob[0].y);
+        bool s_in_fight = (s_vis_7m > 0) || (rob[0].time_since_combat < 2.0f);
+        bool s_retreating_low = (rob[0].hp < rob[0].max_hp * 0.50f) && ((rob[0].x - s_tx) >= 3.0f) && (s_tx <= 9.0f);
+        // Guard scarce 15s enhanced budgets against empty-air spawn burn & stationary drain
+        if ((rob[0].stance == 4 || rob[0].stance == 5) && !s_in_fight && rob[0].time_since_combat >= 2.5f) {
+          stance_r -= 0.28f;
+        } else if (rob[0].stance == 3 && !rob[0].is_moving && s_dist_tgt < 1.5f) {
+          stance_r -= 0.25f;
+        }
+        // Mobility vs Combat & Clutch Enhanced alignment (RL chooses attack vs defense vs enh_* freely!)
+        if (s_retreating_low) {
+          if (rob[0].stance == 0) stance_r += 0.35f;
+          else if (rob[0].stance == 3) stance_r += 0.48f;
+          else if (rob[0].stance == 1 || rob[0].stance == 4) stance_r -= 0.30f;
+        } else if (!s_in_fight && (s_dist_tgt >= 3.5f || t < 15.0f)) {
+          if (rob[0].stance == 0) stance_r += 0.35f;
+          else if (rob[0].stance == 3 && s_dist_tgt >= 6.0f) stance_r += 0.40f;
+          else if (rob[0].stance == 1 || rob[0].stance == 2 || rob[0].stance == 4 || rob[0].stance == 5) stance_r -= 0.35f;
+        } else if (s_in_fight) {
+          bool under_pressure = (s_vis_7m >= 2) || (rob[0].hp < rob[0].max_hp * 0.55f) || (team[1].radar_dbl_active_s > 0.0f);
+          if (rob[0].stance == 0 || rob[0].stance == 3) stance_r -= 0.30f;
+          else if (rob[0].stance == 5 && under_pressure) stance_r += 0.42f;
+          else if (rob[0].stance == 2 && under_pressure) stance_r += 0.15f;
+          else if (rob[0].stance == 4 && s_vis_7m >= 1 && (rob[0].heat > rob[0].heat_limit * 0.20f || team[0].radar_dbl_active_s > 0.0f || rob[0].hp >= rob[0].max_hp * 0.45f)) stance_r += 0.25f;
+          else if (rob[0].stance == 1 && s_vis_7m >= 1 && !under_pressure) stance_r += 0.10f;
+        }
+      }
+      float indiv = 0.45f * (dk - dd) + 0.0032f * (ddr - ddt) + cured + br + sw_pen + ram_pen + fort_prog_r + sup_afk_pen + push_sync_r + stance_r;
       red_rewards_out[k] = team_r + indiv;
     }
   }
@@ -3074,6 +3314,14 @@ void rmuc_v10_set_eval_mechs(void* ptr, int radar_vuln_mode, int dart_mode) {
   for (auto& env : pool->envs) {
     env.eval_radar_vuln_mode = radar_vuln_mode;
     env.eval_dart_mode = dart_mode;
+  }
+}
+
+void rmuc_v10_set_curriculum(void* ptr, float endgame_prob, int scenario_override) {
+  auto* pool = static_cast<rmuc_v10::VecEnvPool*>(ptr);
+  for (auto& env : pool->envs) {
+    env.endgame_curriculum_prob = endgame_prob;
+    env.eval_scenario_override = scenario_override;
   }
 }
 

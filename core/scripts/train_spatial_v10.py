@@ -33,9 +33,17 @@ def main() -> None:
     p.add_argument("--novelty-refs", type=str, default="")
     p.add_argument("--novelty-coef", type=float, default=0.0)
     p.add_argument("--num-experts", type=int, default=1)
+    p.add_argument("--per-expert-bias", action="store_true")
     p.add_argument("--router-mi-coef", type=float, default=0.015)
+    p.add_argument("--expert-div-coef", type=float, default=0.0)
+    p.add_argument("--router-tv-coef", type=float, default=0.0)
+    p.add_argument("--expert-lr-mult", type=float, default=1.0)
+    p.add_argument("--stance-lr-mult", type=float, default=1.0)
     p.add_argument("--pfsp-beta", type=float, default=1.5)
+    p.add_argument("--endgame-curriculum", type=float, default=0.0)
     p.add_argument("--resume", type=str, default=None)
+    p.add_argument("--reset-stance-head", action="store_true")
+    p.add_argument("--reset-policy-heads", action="store_true")
     p.add_argument("--eval-every", type=int, default=25)
     p.add_argument("--eval-episodes", type=int, default=48)
     p.add_argument("--seed", type=int, default=2027)
@@ -65,9 +73,17 @@ def main() -> None:
         novelty_refs=nov_refs,
         novelty_coef=args.novelty_coef,
         num_experts=args.num_experts,
+        per_expert_bias=args.per_expert_bias,
         router_mi_coef=args.router_mi_coef,
+        expert_div_coef=args.expert_div_coef,
+        router_tv_coef=args.router_tv_coef,
+        expert_lr_mult=args.expert_lr_mult,
+        stance_lr_mult=args.stance_lr_mult,
         pfsp_beta=args.pfsp_beta,
+        endgame_curriculum_prob=args.endgame_curriculum,
         resume_ckpt=args.resume,
+        reset_stance_head=args.reset_stance_head,
+        reset_policy_heads=args.reset_policy_heads,
         eval_every_updates=args.eval_every,
         eval_episodes=args.eval_episodes,
         seed=args.seed,

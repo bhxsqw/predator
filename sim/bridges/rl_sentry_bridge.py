@@ -43,7 +43,7 @@ V10_W = 28
 V10_H = 15
 V10_N = V10_W * V10_H  # 420
 V10_OBS_CH = 24
-V10_OBS_VEC = 96
+V10_OBS_VEC = 108
 XP_THRESHOLDS_V11 = (0.0, 550.0, 1100.0, 1650.0, 2200.0, 2750.0, 3300.0, 3850.0, 4400.0, 5000.0)
 V11_GRU_DIM = 64
 V10_N_SECTORS = 98
@@ -1058,6 +1058,7 @@ class SpatialV10PolicyBackend:
         r_rh_cd = float(s_info.get("remote_heal_cd", 0.0))
         r_rh_uses = int(s_info.get("remote_heal_uses", 0))
         r_stance_idx = STANCE_TO_IDX.get(str(s_info.get("stance", r_rob.get("stance", "mobile"))), 0)
+        r_stance_cd = float(s_info.get("stance_cd", r_rob.get("stance_cd", 0.0)))
         eb = s_info.get("enh_budgets", {})
         r_enh = [
             float(eb.get("enh_mobile", 15.0)) if isinstance(eb, dict) else 15.0,
@@ -1124,8 +1125,11 @@ class SpatialV10PolicyBackend:
         # Action masks: stance [6], econ [3]
         sm = np.zeros(6, dtype=np.float32)
         if slot_idx == 0:
-            for s in range(6):
-                sm[s] = 1.0 if (s < 3 or r_enh[s - 3] > 0.1) else 0.0
+            if (not r_alive) or r_weak or r_stance_cd > 0.05:
+                sm[r_stance_idx] = 1.0
+            else:
+                for s in range(6):
+                    sm[s] = 1.0 if (s < 3 or r_enh[s - 3] > 0.1) else 0.0
         else:
             sm[0] = 1.0
 
@@ -1407,16 +1411,14 @@ class SpatialV10PolicyBackend:
             if al["alive"]:
                 sp_flat[4 + ai, _to_ego(int(al["cell"]))] = float(al["hp"] / al["max_hp"])
 
-        # ch 6: Sequential 0x0301 teammate targets (exact match to write_team_obs + trainer._act_squad_sequential!)
-        if slot_idx == 0:
-            for al in allies:
-                if al["alive"]:
-                    sp_flat[6, _to_ego(int(al["target_cell"]))] += 0.5
-        else:
+        # ch 6: Sequential 0x0301 Human-Infantry-ONLY teammate target halo (Leg -> Tunnel);
+        # Autonomous Sentry (slot_idx == 0) NEVER sends or receives ch 6 intent!
+        if slot_idx > 0:
             ch6_2d = sp_flat[6].reshape(V10_W, V10_H)
             for al in allies:
-                if int(al["slot"]) < slot_idx and al["alive"]:
-                    u_wc = self.team_tick_targets.get(team, {}).get(int(al["slot"]), int(al["target_cell"]))
+                al_sl = int(al["slot"])
+                if al_sl > 0 and al_sl < slot_idx and al["alive"]:
+                    u_wc = self.team_tick_targets.get(team, {}).get(al_sl, int(al["target_cell"]))
                     u_ec = _to_ego(int(u_wc))
                     x0, y0 = u_ec // V10_H, u_ec % V10_H
                     ch6_2d[max(0, x0 - 2):min(V10_W, x0 + 3), max(0, y0 - 2):min(V10_H, y0 + 3)] += 0.25
@@ -1729,6 +1731,62 @@ class SpatialV10PolicyBackend:
         vc[vi] = max(0.0, min(1.0, float(own_t.get("recent_dart_hit_s", 0.0)) / 12.0)); vi += 1
         vc[vi] = max(0.0, min(1.0, float(opp_t.get("recent_dart_hit_s", 0.0)) / 12.0)); vi += 1
         vc[vi] = 0.5 * ((1.0 if bool(own_t.get("radar_vuln_enabled", False)) else 0.0) + (1.0 if bool(own_t.get("dart_enabled", False)) else 0.0)); vi += 1
+        # v13.1 [96..103]: Wide Comeback Urgency, Ctrl Rate Diff, Legal 0x020B Ally Frontline & Info-Wave Active Field Count!
+        own_ctrl_rate = (1.0 if (own_out_owner == team and opp_out_owner == team) else 0.0) + (3.0 if (own_base_owner == team and opp_base_owner == team) else 0.0)
+        opp_ctrl_rate = (1.0 if (own_out_owner == opp and opp_out_owner == opp) else 0.0) + (3.0 if (own_base_owner == opp and opp_base_owner == opp) else 0.0)
+        time_rem = max(5.0, 420.0 - elapsed_s)
+        vc[vi] = float(np.clip((own_ctrl - opp_ctrl) / 400.0, -1.0, 1.0)); vi += 1
+        vc[vi] = float(np.clip((own_ctrl_rate - opp_ctrl_rate) / 4.0, -1.0, 1.0)); vi += 1
+        vc[vi] = float(np.clip(max(0.0, opp_ctrl - own_ctrl) / max(15.0, time_rem * 3.0), 0.0, 1.0)); vi += 1
+        own_front_c = 0
+        max_al_x = 0.0
+        for al in allies:
+            if al["alive"] and (not al["weakened"]):
+                al_ex = (28.0 - float(al["x"])) if flip else float(al["x"])
+                if al_ex >= 14.0:
+                    own_front_c += 1
+                max_al_x = max(max_al_x, max(0.0, min(1.0, al_ex / 28.0)))
+        vc[vi] = float(own_front_c) * 0.5; vi += 1
+        vc[vi] = max_al_x; vi += 1
+        if iw_fresh and isinstance(iw_snap, dict):
+            own_act_iw = (1 if (r_alive and not r_weak) else 0) + sum(1 for al in allies if al["alive"] and not al["weakened"])
+            opp_field_act = 0
+            opp_sup_wk = 0
+            for er in iw_snap.get("opp_robots", []):
+                if not isinstance(er, dict):
+                    continue
+                ewx, ewy = float(er.get("x", 0.0)), float(er.get("y", 0.0))
+                iwc = self._pos_to_world_cell(ewx, ewy, float(er.get("z", 0.0)), is_leg=False)
+                in_esup = bool((int(self.zone_bits[iwc]) & enemy_sup_b) != 0)
+                e_wk = bool(er.get("weakened", False))
+                if (not e_wk) and (not in_esup):
+                    opp_field_act += 1
+                else:
+                    opp_sup_wk += 1
+            vc[vi] = float(opp_field_act) / 3.0; vi += 1
+            vc[vi] = float(np.clip(float(own_act_iw - opp_field_act) / 3.0, -1.0, 1.0)); vi += 1
+            vc[vi] = float(opp_sup_wk) / 3.0; vi += 1
+        else:
+            vc[vi] = 0.0; vi += 1
+            vc[vi] = 0.0; vi += 1
+            vc[vi] = 0.0; vi += 1
+        # v13.1 [104..107]: Strictly legal Sentry stance_cd, target distance/retreat vector & near-combat enemy count!
+        prev_tgt_wc = self.last_target_cell.get(robot_id, r_cell)
+        tx_m, ty_m = float(self.snapped[prev_tgt_wc, 0]), float(self.snapped[prev_tgt_wc, 1])
+        dist_tgt_m = math.hypot(tx_m - rx, ty_m - ry)
+        ego_rx_m = (28.0 - rx) if flip else rx
+        ego_tx_m = (28.0 - tx_m) if flip else tx_m
+        vis_e_7m = 0
+        for ek in range(3):
+            mc = int(mem["cell"][ek])
+            if mc >= 0 and bool(mem["vis_now"][ek]):
+                ex_m, ey_m = float(self.snapped[mc, 0]), float(self.snapped[mc, 1])
+                if math.hypot(ex_m - rx, ey_m - ry) <= 7.5:
+                    vis_e_7m += 1
+        vc[vi] = min(1.0, max(0.0, r_stance_cd / 5.0)) if slot_idx == 0 else 0.0; vi += 1
+        vc[vi] = min(1.0, dist_tgt_m / 12.0); vi += 1
+        vc[vi] = float(np.clip((ego_rx_m - ego_tx_m) / 12.0, -1.0, 1.0)); vi += 1
+        vc[vi] = min(1.0, float(vis_e_7m) / 3.0); vi += 1
         assert vi == V10_OBS_VEC, f"Expected {V10_OBS_VEC}D ego vec, built {vi}D"
 
         sp = np.nan_to_num(sp_flat.reshape(1, V10_OBS_CH, V10_W, V10_H), nan=0.0, posinf=0.0, neginf=0.0)
@@ -1863,14 +1921,7 @@ class SpatialV10PolicyBackend:
             "econ_cmd": ECON_NAMES[econ_idx],
         }
         if slot_idx == 0:
-            chosen_st = STANCE_NAMES[int(np.argmax(masked_st))]
-            # Keep Sentry in fast mobile/enh_mobile while sprinting out at opening or long-distance transit out of combat!
-            r_x_m, r_y_m = float(meta.get("rx", 0.0)), float(meta.get("ry", 0.0))
-            dist_to_tgt = math.hypot(rm_xyz[0] - r_x_m, rm_xyz[1] - r_y_m)
-            if (not bool(meta.get("any_vis_now", False))) and float(meta.get("r_tsc", 99.0)) >= 2.5 and dist_to_tgt > 4.5:
-                if chosen_st not in ("mobile", "enh_mobile"):
-                    chosen_st = "mobile"
-            act["stance"] = chosen_st
+            act["stance"] = STANCE_NAMES[int(np.argmax(masked_st))]
         return act
 
 
@@ -1880,12 +1931,12 @@ def serve(
     sentry_dir: Path,
     infantry_dir: Path,
     commit_window_s: float = 4.5,
-    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v13_0_predator_league",
+    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v14_predator_league",
     v10_temp: float = 0.22,
 ) -> None:
     v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(v10_dir)
-    if not v10_onnx_files and v10_dir.name == "v13_0_predator_league":
-        for cand_name in ("v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
+    if not v10_onnx_files and v10_dir.name == "v14_predator_league":
+        for cand_name in ("v13_0_predator_league", "v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
             fb_dir = SENTRY_RL_ROOT / "pretrained" / cand_name
             v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(fb_dir)
             if v10_onnx_files:
@@ -2117,7 +2168,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=19827)
-    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v13_0_predator_league")
+    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v14_predator_league")
     ap.add_argument("--v10-temp", type=float, default=0.18)
     ap.add_argument("--model-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_sentry")
     ap.add_argument("--infantry-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_infantry")
