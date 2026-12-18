@@ -41,6 +41,7 @@ def main() -> None:
     p.add_argument("--stance-lr-mult", type=float, default=1.0)
     p.add_argument("--pfsp-beta", type=float, default=1.5)
     p.add_argument("--endgame-curriculum", type=float, default=0.0)
+    p.add_argument("--train-experts", type=str, default="")
     p.add_argument("--resume", type=str, default=None)
     p.add_argument("--reset-stance-head", action="store_true")
     p.add_argument("--reset-policy-heads", action="store_true")
@@ -81,6 +82,7 @@ def main() -> None:
         stance_lr_mult=args.stance_lr_mult,
         pfsp_beta=args.pfsp_beta,
         endgame_curriculum_prob=args.endgame_curriculum,
+        train_experts=args.train_experts,
         resume_ckpt=args.resume,
         reset_stance_head=args.reset_stance_head,
         reset_policy_heads=args.reset_policy_heads,

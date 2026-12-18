@@ -72,6 +72,9 @@ def _get_lib(so_path: Path = DEFAULT_SO, bin_path: Path = DEFAULT_BIN) -> ctypes
         lib.rmuc_v10_set_curriculum.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int]
         lib.rmuc_v10_set_curriculum.restype = None
 
+        lib.rmuc_v10_set_pos_stance_ctrl.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.rmuc_v10_set_pos_stance_ctrl.restype = None
+
         lib.rmuc_v10_get_scripted_acts.argtypes = [ctypes.c_void_p, ctypes.c_int, c_i32_p, c_i32_p]
         lib.rmuc_v10_get_scripted_acts.restype = None
 
@@ -209,6 +212,9 @@ class SpatialVecEnvV10:
 
     def set_curriculum(self, endgame_prob: float = 0.0, scenario_override: int = -1) -> None:
         self.lib.rmuc_v10_set_curriculum(self.ptr, float(endgame_prob), int(scenario_override))
+
+    def set_pos_stance_ctrl(self, enabled: bool = True) -> None:
+        self.lib.rmuc_v10_set_pos_stance_ctrl(self.ptr, 1 if enabled else 0)
 
     def get_scripted_acts(self, for_team: int, styles: np.ndarray) -> np.ndarray:
         st = np.ascontiguousarray(styles, dtype=np.int32)

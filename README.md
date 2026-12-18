@@ -27,9 +27,9 @@
 - **超轻量 `PredatorMoE-6` 局内动态变阵网络（`1.7 MB` ONNX / CPU `<1 ms`）**：
   - `24 × 28 × 15` 1m 全分辨率空间栅格感知 + `108D` 战局状态编码（含雷达双倍易伤、飞镖发射窗口与命中预警、5.7.4 解析波、己方半场视觉雷达、姿态冷却与近敌态势感知）；
   - Dilated ResNet 2D CNN + 每车独立 `64D GRU` 时序记忆 + **`K=6` 独立专家门控路由（`PredatorMoE-6` + `per_expert_bias` + 专家 JSD 多样性正则）**，在局内无需人工状态机，自主根据对手压迫强度、残局逆风/顺风与战局阶段动态切换阵型（6×6 专家扇区动作 JSD = `0.479`，逆风局 `E0`/`E4` 权重可瞬时跃升 `15×–32×`）；
-  - 两阶段空间指针落点输出（粗扇区 → `1m` 精细网格）+ 零延迟移动→6 姿态联合决策头（`Move -> Stance`，支持 `mobile / attack / defense / enh_mobile / enh_attack / enh_defense`）+ 串行小队意图协同（无非法全局视野共享）。
-- **六流派正交对抗联赛 & Round-2 PSRO（内置 `v14.0` + `v13.0` + `v12.1` 即开即用 ONNX 策略）**：
-  - `predator_grandmaster_v14`：`v14.0` 六专家 `PredatorMoE-6` Round-2 PSRO 宗师旗舰（9×9 循环赛零负场 `59.0%` 均胜率，行为审计 `TOTAL 76.8 WARN_OK`，Greedy `87.5%` 胜率、`K/D=1.24`、`DmgTr=1.15`）；
+  - 两阶段空间指针落点输出（粗扇区 → `1m` 精细网格）+ **合法站位驱动 6 姿态控制器**（基于自身/目标坐标、区域属性、`0x020B` 队友距离、光学/雷达/解析波敌方站位预判切换 `mobile / attack / defense / enh_mobile / enh_attack / enh_defense`）+ 串行小队意图协同（无非法全局视野共享）。
+- **六流派正交对抗联赛 & 逆风专精 MoE-6（内置 `v14.3` + `v14.0` + `v13.0` + `v12.1` 即开即用 ONNX 策略）**：
+  - `predator_grandmaster_v14_3`：`v14.3` 逆风专精 `PredatorMoE-6` 宗师旗舰（正常局路由器锚定 + 逆风 `E0+E4` 专精路由最高 `80.1%` 激活，行为审计 `TOTAL 77.6`、Sampled `62.5%` / Greedy `81.2%` 胜率、`DmgTr=1.01`、`AdvCnv=92.6%`）；
   - 五大高异质性常驻风格模型：`style_bastion_v14`（高控场铁桶）、`style_omega_v14`（大展开侧翼穿插）、`style_nemesis_v14`（Round-2 反 MoE 交叉火力克星）、`style_brawler_v14`（高压近战搏杀）、`style_crossfire_v14`（多线交叉火力）。
 - **高速 C++ OpenMP 仿真内核 + Godot 4.3 3D 可视化实测闭环**：
   - `core/` 提供百万级步/秒的 C++ OpenMP 向量化战局引擎与多维反刷分行为审计工具；
@@ -54,6 +54,7 @@ predator/
     ├── scripts/                              # 联赛训练、6 维行为审计与 ONNX 导出脚本
     ├── configs/                              # 场地图与战局参数配置
     └── pretrained/
+        ├── v14_3_predator_league/          # v14.3 逆风专精 PredatorMoE-6 + 合法站位 6 姿态
         ├── v14_predator_league/            # v14.0 PredatorMoE-6 六专家宗师联赛
         ├── v13_0_predator_league/            # v13.0 PredatorMoE 四专家旗舰联赛
         └── v12_1_spatial_league/             # v12.1 经典三流派联赛
@@ -89,7 +90,7 @@ bash sim/scripts/run.sh
 ```
 
 - 进场默认支持第一人称接管，按 `F3` 可切换自由上帝视角观战，按 `Tab` 查看实时战局与策略风格。
-- 每局开局桥接服务会从 `core/pretrained/v14_predator_league/` 中随机抽取两套不同流派分别部署给红蓝双方进行非镜像对抗。
+- 每局开局桥接服务会从 `core/pretrained/v14_3_predator_league/` 中随机抽取两套不同流派分别部署给红蓝双方进行非镜像对抗。
 
 ### 4. 运行 6 维行为审计与策略对抗评估
 

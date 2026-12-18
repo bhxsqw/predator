@@ -343,7 +343,8 @@ struct MatchEnv {
   int eval_dart_mode = -1;
   // v13.1 endgame curriculum: 0.0 = off (standard eval), >0 = prob of Comeback/Snowball midgame start
   float endgame_curriculum_prob = 0.0f;
-  int eval_scenario_override = -1; // -1 = normal/random, 1 = Comeback-from-behind, 2 = Snowball-closeout
+  int eval_scenario_override = -1; // -1 = normal/random, 1/13 = L3 Hard Comeback, 11 = L1 Light, 12 = L2 Med, 2 = Snowball
+  bool use_pos_stance_ctrl = true; // v14.3: Position-Aware Legal Sentry 6-Stance Controller (default ON)
 
   // Step diagnostics for quantitative auditing
   float step_crossfire_shots_r = 0.0f;
@@ -789,11 +790,18 @@ struct MatchEnv {
         }
       }
 
-      // v13.1 Endgame Comeback & Snowball-Closeout Curriculum (0% during standard evals unless forced!)
+      // v14.3 L1->L2->L3 Comeback Ladder & Snowball-Closeout Curriculum (0% during standard evals unless forced!)
       bool run_v131_curr = (eval_scenario_override > 0) ||
                            (endgame_curriculum_prob > 0.0f && rng.uniform() < endgame_curriculum_prob);
       if (run_v131_curr) {
-        int scen = (eval_scenario_override > 0) ? eval_scenario_override : ((rng.uniform() < 0.62f) ? 1 : 2);
+        int scen = eval_scenario_override;
+        if (scen <= 0) {
+          float ur = rng.uniform();
+          if (ur < 0.35f) scen = 11;       // L1 Light Comeback
+          else if (ur < 0.70f) scen = 12;  // L2 Medium Comeback
+          else if (ur < 0.85f) scen = 1;   // L3 Hard Comeback
+          else scen = 2;                   // Snowball Closeout
+        }
         auto setup_midgame_tech = [&](float elapsed_t) {
           for (int ti = 0; ti < 2; ++ti) {
             int max_unl = 0;
@@ -835,8 +843,48 @@ struct MatchEnv {
           rob[idx].z = g_map.snapped[c][2];
         };
 
-        if (scen == 1) {
-          // Scenario 1: Comeback from Behind (-115..-250 ctrl deficit at t=175..275s)
+        if (scen == 11) {
+          // L1 Light Comeback (-45..-85 ctrl deficit at t=165..225s, Blue Outpost weakened 250..500 HP)
+          t = rng.uniform(165.0f, 225.0f);
+          last_min_grant = static_cast<int>(t / 60.0f);
+          setup_midgame_tech(t);
+          team[1].control = rng.uniform(150.0f, 280.0f);
+          team[0].control = std::max(0.0f, team[1].control - rng.uniform(45.0f, 85.0f));
+          if (rng.uniform() < 0.30f) {
+            team[0].outpost_hp = 0.0f;
+            team[0].out_owner = 1;
+          } else {
+            team[0].outpost_hp = rng.uniform(250.0f, 600.0f);
+            team[0].out_owner = 0;
+          }
+          team[1].outpost_hp = rng.uniform(250.0f, 500.0f);
+          team[1].out_owner = 1;
+          for (int k = 0; k < 3; ++k) {
+            place_r(k, 7, 13, 2, 12);
+            place_r(3 + k, 14, 21, 2, 12);
+          }
+        } else if (scen == 12) {
+          // L2 Medium Comeback (-85..-145 ctrl deficit at t=175..245s, Blue Outpost 300..650 HP)
+          t = rng.uniform(175.0f, 245.0f);
+          last_min_grant = static_cast<int>(t / 60.0f);
+          setup_midgame_tech(t);
+          team[1].control = rng.uniform(170.0f, 320.0f);
+          team[0].control = std::max(0.0f, team[1].control - rng.uniform(85.0f, 145.0f));
+          if (rng.uniform() < 0.45f) {
+            team[0].outpost_hp = 0.0f;
+            team[0].out_owner = 1;
+          } else {
+            team[0].outpost_hp = rng.uniform(200.0f, 550.0f);
+            team[0].out_owner = 0;
+          }
+          team[1].outpost_hp = rng.uniform(300.0f, 650.0f);
+          team[1].out_owner = 1;
+          for (int k = 0; k < 3; ++k) {
+            place_r(k, 6, 12, 2, 12);
+            place_r(3 + k, 14, 22, 2, 12);
+          }
+        } else if (scen == 1 || scen == 13) {
+          // L3 Hard Comeback (-115..-250 ctrl deficit at t=175..275s)
           t = rng.uniform(175.0f, 275.0f);
           last_min_grant = static_cast<int>(t / 60.0f);
           setup_midgame_tech(t);
@@ -1062,7 +1110,118 @@ struct MatchEnv {
     }
   }
 
-  void apply_robot_action(int idx, int ego_cell, int stance_cmd, int intent_cmd, int econ_cmd) {
+  int choose_legal_position_stance(int idx) const {
+    const Robot& r = rob[idx];
+    const int own_t = r.team;
+    const int opp_t = 1 - own_t;
+    const bool flip = (own_t == 1);
+    const float tx = g_map.snapped[r.target_cell][0];
+    const float ty = g_map.snapped[r.target_cell][1];
+    const float dist_tgt = std::hypot(tx - r.x, ty - r.y);
+    const float ego_x = flip ? (28.0f - r.x) : r.x;
+    const float ego_tx = flip ? (28.0f - tx) : tx;
+    const float retreating_vec = ego_x - ego_tx;
+    const float hp_frac = r.hp / std::max(1.0f, r.max_hp);
+    const float heat_frac = r.heat / std::max(1.0f, r.heat_limit);
+
+    const uint16_t opp_fort = (own_t == 0) ? Z_BLUE_FORT : Z_RED_FORT;
+    const uint16_t opp_out_z = (own_t == 0) ? Z_BLUE_OUT : Z_RED_OUT;
+    const uint16_t key_mask = opp_fort | Z_RED_CBUFF | Z_BLUE_CBUFF | opp_out_z;
+    const bool on_key_obj = ((g_map.zone_bits[r.cell] & key_mask) != 0) ||
+                            ((g_map.zone_bits[r.target_cell] & key_mask) != 0 && dist_tgt <= 3.5f);
+
+    int allies_near_8m = 0;
+    const int own_base = own_t * 3;
+    for (int ak = 0; ak < 3; ++ak) {
+      const int ai = own_base + ak;
+      if (ai == idx) continue;
+      if (rob[ai].alive && !rob[ai].weakened) {
+        if (std::hypot(rob[ai].x - r.x, rob[ai].y - r.y) <= 8.5f) allies_near_8m += 1;
+      }
+    }
+
+    int vis_now_cnt = 0;
+    bool any_vis_low_hp = false;
+    int enemies_7_5m = 0;
+    int enemies_8_5m = 0;
+    int enemies_11m = 0;
+    float min_enemy_dist = 99.0f;
+    const int opp_base = opp_t * 3;
+    const bool iw_ok = is_info_wave_fresh(own_t);
+    for (int ek = 0; ek < 3; ++ek) {
+      float ex = -1.0f, ey = -1.0f;
+      bool has_pos = false;
+      if (r.vis_now[ek]) {
+        ex = r.mem_x[ek]; ey = r.mem_y[ek]; has_pos = true;
+        vis_now_cnt += 1;
+        if (r.mem_hp[ek] < 0.50f) any_vis_low_hp = true;
+      } else if (r.mem_age[ek] <= 3.0f && r.mem_cell[ek] >= 0) {
+        ex = r.mem_x[ek]; ey = r.mem_y[ek]; has_pos = true;
+      } else if (team[own_t].radar_on && team[own_t].radar_own_half_age[ek] <= 2.5f && team[own_t].radar_own_half_cell[ek] >= 0) {
+        int rc = team[own_t].radar_own_half_cell[ek];
+        ex = g_map.snapped[rc][0]; ey = g_map.snapped[rc][1]; has_pos = true;
+      } else if (iw_ok && rob[opp_base + ek].alive && !rob[opp_base + ek].weakened) {
+        ex = rob[opp_base + ek].x; ey = rob[opp_base + ek].y; has_pos = true;
+      }
+      if (has_pos) {
+        float d = std::hypot(ex - r.x, ey - r.y);
+        if (d < min_enemy_dist) min_enemy_dist = d;
+        if (d <= 7.5f) enemies_7_5m += 1;
+        if (d <= 8.5f) enemies_8_5m += 1;
+        if (d <= 11.0f) enemies_11m += 1;
+      }
+    }
+
+    const float opp_ox = flip ? 11.0f : 17.0f;
+    const float opp_oy = flip ? 3.5f : 11.5f;
+    const bool opp_out_los = flip ? (g_map.los_red_out[r.cell] != 0) : (g_map.los_blue_out[r.cell] != 0);
+    const bool in_siege = (team[opp_t].outpost_hp > 0.0f) && opp_out_los &&
+                          (std::hypot(opp_ox - r.x, opp_oy - r.y) <= 8.5f);
+    const float ctrl_deficit = team[opp_t].control - team[own_t].control;
+
+    // 1. Low-HP Retreat
+    if (hp_frac < 0.45f && retreating_vec >= 2.5f && dist_tgt >= 3.0f) {
+      if (enemies_7_5m >= 1) return (r.enh_budget[2] > 0.5f) ? 5 : 2;
+      if (enemies_11m >= 1 && r.enh_budget[0] > 0.5f) return 3;
+      return 0;
+    }
+    // 2. Pre-Emptive Safe Transit / Opening Sprint
+    if (enemies_8_5m == 0 && r.time_since_combat >= 1.5f && dist_tgt >= 3.0f && !on_key_obj) {
+      if (((t < 16.0f && dist_tgt >= 6.5f) || (dist_tgt >= 7.5f && ctrl_deficit > 35.0f)) && r.enh_budget[0] > 0.5f) {
+        return 3;
+      }
+      return 0;
+    }
+    // 3. Pre-Emptive Clutch / High-Pressure Survival
+    const bool clutch_pressure = (enemies_7_5m >= 2) || (hp_frac < 0.52f && enemies_8_5m >= 1) ||
+                                 (team[opp_t].radar_dbl_active_s > 0.0f && enemies_11m >= 1) ||
+                                 (on_key_obj && enemies_7_5m >= 1 && allies_near_8m == 0);
+    if (clutch_pressure) {
+      if (r.enh_budget[2] > 0.5f && (hp_frac < 0.62f || enemies_7_5m >= 2 ||
+          team[opp_t].radar_dbl_active_s > 0.0f || (on_key_obj && enemies_7_5m >= 1))) {
+        return 5;
+      }
+      return 2;
+    }
+    // 4. Physics-Optimal Firepower (attack / enh_attack ONLY when cooling/0-heat actually boosts DPS without 2.5x return-fire melt)
+    if (in_siege && enemies_8_5m == 0) {
+      if (r.enh_budget[1] > 0.5f && heat_frac >= 0.35f) return 4;
+      return 1;
+    }
+    if (vis_now_cnt >= 1 && enemies_7_5m <= 1 && team[opp_t].radar_dbl_active_s <= 0.0f &&
+        hp_frac >= 0.55f && (allies_near_8m >= 1 || r.recent_dmg_2s < 35.0f)) {
+      if (r.enh_budget[1] > 0.5f && (heat_frac >= 0.50f || team[own_t].radar_dbl_active_s > 0.0f || any_vis_low_hp)) {
+        return 4;
+      }
+      if (heat_frac >= 0.65f) return 1;
+    }
+    // 5. Pre-Emptive Combat / Objective Default
+    if (enemies_8_5m >= 1 || on_key_obj || min_enemy_dist <= 10.5f) return 2;
+    if (dist_tgt >= 2.5f) return 0;
+    return 2;
+  }
+
+  void apply_robot_action(int idx, int ego_cell, int stance_cmd, int intent_cmd, int econ_cmd, bool is_scripted = false) {
     Robot& r = rob[idx];
     int world_cell = (r.team == 0) ? ego_cell : mirror_cell(ego_cell);
     world_cell = std::clamp(world_cell, 0, N - 1);
@@ -1093,7 +1252,7 @@ struct MatchEnv {
     r.fire_intent = std::clamp(intent_cmd, 0, 2);
 
     if (r.slot == 0 && r.alive && !r.weakened && r.stance_cd <= 0.0f) {
-      int st = std::clamp(stance_cmd, 0, 5);
+      int st = (use_pos_stance_ctrl && !is_scripted) ? choose_legal_position_stance(idx) : std::clamp(stance_cmd, 0, 5);
       if (st >= 3 && r.enh_budget[st - 3] <= 0.1f) st -= 3;
       if (st != r.stance) {
         r.stance = st;
@@ -1429,7 +1588,7 @@ struct MatchEnv {
     int32_t acts[12];
     compute_scripted_team_actions(1, blue_script_style, acts);
     for (int k = 0; k < 3; ++k) {
-      apply_robot_action(3 + k, acts[k * 4 + 0], acts[k * 4 + 1], acts[k * 4 + 2], acts[k * 4 + 3]);
+      apply_robot_action(3 + k, acts[k * 4 + 0], acts[k * 4 + 1], acts[k * 4 + 2], acts[k * 4 + 3], true);
     }
   }
 
@@ -3036,6 +3195,15 @@ struct MatchEnv {
       if (prev_out_hp1 > 0.0f && team[1].outpost_hp <= 0.0f) team_r += 0.80f;
       if (prev_out_hp0 > 0.0f && team[0].outpost_hp <= 0.0f) team_r -= 0.80f;
       if (prev_out_hp0 <= 0.0f && team[0].outpost_hp > 0.0f) team_r += 0.80f;
+      // v14.3 Comeback Objective Shaping: reward breaking Blue Outpost, flipping territory & recovering deficit while behind!
+      if (prev_ctrl_diff <= -35.0f && t >= 120.0f) {
+        float dmg_blue_out = std::max(0.0f, prev_out_hp1 - team[1].outpost_hp);
+        team_r += 0.0040f * dmg_blue_out;
+        if (prev_out_hp1 > 0.0f && team[1].outpost_hp <= 0.0f) team_r += 3.5f;
+        if (prev_out_own1 != 0 && team[1].out_owner == 0) team_r += 2.5f;
+        if (prev_base_own1 != 0 && team[1].base_owner == 0) team_r += 2.5f;
+        if (ctrl_d > 0.0f) team_r += 0.025f * ctrl_d;
+      }
       if (done) {
         if (winner == 0) team_r += 42.0f;
         else if (winner == 1) team_r -= 42.0f;
@@ -3115,7 +3283,7 @@ struct MatchEnv {
         }
       }
       float stance_r = 0.0f;
-      if (mode == 1 && k == 0 && rob[0].alive && !rob[0].weakened) {
+      if (!use_pos_stance_ctrl && mode == 1 && k == 0 && rob[0].alive && !rob[0].weakened) {
         int s_vis_7m = 0;
         for (int ek = 0; ek < 3; ++ek) {
           if (rob[0].vis_now[ek] && std::hypot(rob[0].mem_x[ek] - rob[0].x, rob[0].mem_y[ek] - rob[0].y) <= 7.5f) {
@@ -3322,6 +3490,13 @@ void rmuc_v10_set_curriculum(void* ptr, float endgame_prob, int scenario_overrid
   for (auto& env : pool->envs) {
     env.endgame_curriculum_prob = endgame_prob;
     env.eval_scenario_override = scenario_override;
+  }
+}
+
+void rmuc_v10_set_pos_stance_ctrl(void* ptr, int enabled) {
+  auto* pool = static_cast<rmuc_v10::VecEnvPool*>(ptr);
+  for (auto& env : pool->envs) {
+    env.use_pos_stance_ctrl = (enabled != 0);
   }
 }
 

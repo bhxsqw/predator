@@ -94,6 +94,7 @@ class SpatialTrainConfig:
     reset_econ_head: bool = False  # Re-init econ_head unbiased when entering full match (pure +-1 trade-off learning!)
     reset_stance_head: bool = False  # Re-init stance_head unbiased when fixing stance CD/shaping!
     reset_policy_heads: bool = False  # Re-init macro/fine/router heads while preserving vision & 6-stance mastery!
+    train_experts: str = ""  # v14.3: Comma-separated expert indices (e.g. '0,4') to fine-tune while freezing shared backbone & other experts!
     save_dir: str = "checkpoints/v10_0_skirmish"
     eval_every_updates: int = 25
     eval_episodes: int = 48
@@ -205,12 +206,15 @@ def evaluate_squad(
     temperature: float = 0.45,
     red_aim: float = -1.0,
     blue_aim: float = -1.0,
+    scenario_override: int = -1,
 ) -> Dict[str, object]:
     """Run fast parallel evaluation in C++ and return rich FPS + MOBA behavioral metrics."""
     E = min(32, max(8, num_episodes))
     env = SpatialVecEnvV10(num_envs=E, seed=seed)
     if red_aim > 0.0 and blue_aim > 0.0:
         env.set_eval_aim(red_aim, blue_aim)
+    if scenario_override > 0:
+        env.set_curriculum(1.0, scenario_override)
     modes = np.full(E, mode, dtype=np.int32)
     bstyles = np.arange(E, dtype=np.int32) % 4
     env.reset(modes, bstyles)
@@ -437,6 +441,41 @@ class SpatialSquadTrainer:
         self.kl_ref_model: Optional[SpatialSquadActorCritic] = None
         if cfg.kl_ref_ckpt and cfg.kl_coef > 0.0:
             self.kl_ref_model, _ = load_spatial_actor(cfg.kl_ref_ckpt, self.device)
+
+        self._train_exp_indices: List[int] = []
+        self.router_ref_model: Optional[SpatialSquadActorCritic] = None
+        if cfg.train_experts and self.model.num_experts > 1:
+            sel_exp = sorted({int(x.strip()) for x in cfg.train_experts.split(",") if x.strip()})
+            self._train_exp_indices = sel_exp
+            if cfg.resume_ckpt:
+                self.router_ref_model, _ = load_spatial_actor(cfg.resume_ckpt, self.device)
+            K = self.model.num_experts
+            trainable_prefixes = ("moe_router.", "critic.", "stance_v_head.")
+            expert_head_modules = [
+                (self.model.query_proj[-1], self.model.key_dim),
+                (self.model.intent_head, 3),
+                (self.model.econ_head, 3),
+            ]
+            if self.model.per_expert_bias:
+                expert_head_modules.append((self.model.spatial_bias_head, 1))
+            if self.model.use_fine_cell:
+                expert_head_modules.append((self.model.fine_query_proj[-1], self.model.fine_key_dim))
+            expert_param_ids = set()
+            for mod, stride in expert_head_modules:
+                mask_rows = torch.zeros(K * stride, dtype=torch.float32, device=self.device)
+                for ei in sel_exp:
+                    if 0 <= ei < K:
+                        mask_rows[ei * stride:(ei + 1) * stride] = 1.0
+                for p in mod.parameters():
+                    expert_param_ids.add(id(p))
+                    w_mask = mask_rows.view(-1, *([1] * (p.ndim - 1)))
+                    p.register_hook(lambda g, m=w_mask: g * m)
+            for pname, p in self.model.named_parameters():
+                if pname.startswith(trainable_prefixes) or id(p) in expert_param_ids:
+                    p.requires_grad_(True)
+                else:
+                    p.requires_grad_(False)
+            print(f"[TrainExperts] Selective MoE fine-tune: experts={sel_exp} + moe_router + critic (shared backbone & other experts frozen!)", flush=True)
 
         expert_prefixes = ("query_proj.", "spatial_bias_head.", "fine_query_proj.", "fine_bias_head.", "intent_head.", "econ_head.")
         stance_prefixes = ("stance_mlp.", "stance_head.")
@@ -791,15 +830,40 @@ class SpatialSquadTrainer:
                         # sharp, decisive per-state dynamic switching (low H_cond) with balanced multi-expert
                         # utilization across match situations (high H_marg) — prevents both uniform averaging & collapse!
                         rw = self.model._last_router_weights
-                        if rw is not None and cfg.router_mi_coef > 0.0:
+                        if rw is not None and (cfg.router_mi_coef > 0.0 or self._train_exp_indices):
                             w_mean = rw.mean(dim=0)
-                            h_marg = -(w_mean * torch.log(w_mean + 1e-8)).sum()
-                            h_cond = -(rw * torch.log(rw + 1e-8)).sum(dim=-1).mean()
-                            loss = loss + cfg.router_mi_coef * (1.20 * h_cond - 1.50 * h_marg)
+                            if cfg.router_mi_coef > 0.0 and not self._train_exp_indices:
+                                h_marg = -(w_mean * torch.log(w_mean + 1e-8)).sum()
+                                h_cond = -(rw * torch.log(rw + 1e-8)).sum(dim=-1).mean()
+                                loss = loss + cfg.router_mi_coef * (1.20 * h_cond - 1.50 * h_marg)
                             w_np = w_mean.detach().cpu().numpy()
                             moe_usage_acc = w_np if moe_usage_acc is None else (moe_usage_acc + w_np)
                             moe_std_acc += float(rw.detach().std(dim=0).mean().item())
                             moe_usage_cnt += 1
+                        if rw is not None and self._train_exp_indices:
+                            mb_vc_t = torch.from_numpy(b_vc[mb]).to(self.device, non_blocking=True)
+                            cb_urg = mb_vc_t[:, 98]
+                            ctrl_n = mb_vc_t[:, 96]
+                            norm_mask = (cb_urg < 0.05) & (ctrl_n > -0.08)
+                            if self.router_ref_model is not None and bool(norm_mask.any()):
+                                with torch.no_grad():
+                                    self.router_ref_model.forward_actor(
+                                        torch.from_numpy(b_sp[mb]).to(self.device, non_blocking=True),
+                                        mb_vc_t,
+                                        torch.from_numpy(b_cm[mb]).to(self.device, non_blocking=True),
+                                        torch.from_numpy(b_sm[mb]).to(self.device, non_blocking=True),
+                                        torch.from_numpy(b_em[mb]).to(self.device, non_blocking=True),
+                                        h_in=torch.from_numpy(b_h[mb]).to(self.device, non_blocking=True),
+                                    )
+                                    ref_rw = self.router_ref_model._last_router_weights
+                                if ref_rw is not None:
+                                    anchor_l = (((rw - ref_rw) ** 2).sum(dim=-1) * norm_mask.float()).sum() / torch.clamp(norm_mask.float().sum(), min=1.0)
+                                    loss = loss + 2.5 * anchor_l
+                            cb_mask = (cb_urg >= 0.10) | (ctrl_n <= -0.10)
+                            if bool(cb_mask.any()):
+                                sel_prob = sum(rw[:, ei] for ei in self._train_exp_indices)
+                                cb_l = -(torch.log(torch.clamp(sel_prob, min=1e-4)) * cb_mask.float()).sum() / torch.clamp(cb_mask.float().sum(), min=1.0)
+                                loss = loss + 0.18 * cb_l
                         if rw is not None and cfg.router_tv_coef > 0.0:
                             mb_prw = torch.from_numpy(b_prev_rw[mb]).to(self.device, non_blocking=True)
                             mb_hp = torch.from_numpy(b_has_prev_rw[mb]).to(self.device, non_blocking=True)
@@ -896,6 +960,20 @@ class SpatialSquadTrainer:
                 if float(ev["dmg_trade_ratio"]) < 0.85:
                     cheese_pen += 0.25 * (0.85 - float(ev["dmg_trade_ratio"]))
                 sel_score = float(ev["winrate"]) + kd_bon - cheese_pen + (0.35 * min_jsd if (self.novelty_ref_visits and float(ev["winrate"]) >= 0.48) else 0.0)
+                if self._train_exp_indices and cfg.endgame_curriculum_prob > 0.0:
+                    ev_cb = evaluate_squad(
+                        self.model, self.device, mode=1, num_episodes=16,
+                        opponent_models=ev_opp, seed=9501 + upd, temperature=0.30,
+                        scenario_override=12,
+                    )
+                    print(
+                        f"  >>> EVAL_CB_L2 @ {global_step:,}: win={ev_cb['winrate']*100:5.1f}% "
+                        f"| outK={ev_cb['outpost_kills_r']:.2f} | ctrl_d={ev_cb['ctrl_diff']:+6.1f}",
+                        flush=True,
+                    )
+                    ev_clean["cb_l2_winrate"] = ev_cb["winrate"]
+                    ev_clean["cb_l2_outK"] = ev_cb["outpost_kills_r"]
+                    sel_score = (0.45 * float(ev["winrate"]) + 0.55 * float(ev_cb["winrate"])) if (float(ev["winrate"]) >= 0.45 or best_eval is None) else -1.0
                 if sel_score >= best_score:
                     best_score = sel_score
                     best_eval = ev_clean

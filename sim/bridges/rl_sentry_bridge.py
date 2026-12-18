@@ -1794,6 +1794,125 @@ class SpatialV10PolicyBackend:
         cm_b = cm.reshape(1, V10_N)
         sm_b = sm.reshape(1, 6)
         em_b = em.reshape(1, 3)
+        # v14.3: Physics-Optimal Legal Position-Aware Sentry 6-Stance Controller (1:1 with C++ choose_legal_position_stance!)
+        pos_stance_idx = r_stance_idx
+        if slot_idx == 0 and r_alive and (not r_weak) and r_stance_cd <= 0.05:
+            tx_n, ty_n = float(self.snapped[prev_tgt_wc, 0]), float(self.snapped[prev_tgt_wc, 1])
+            dist_tgt_n = math.hypot(tx_n - rx, ty_n - ry)
+            ego_rx_n = (28.0 - rx) if flip else rx
+            ego_tx_n = (28.0 - tx_n) if flip else tx_n
+            retreating_vec = ego_rx_n - ego_tx_n
+            hp_frac = r_hp / max(1.0, r_max_hp)
+            heat_frac = r_heat / max(1.0, r_heat_lim)
+
+            opp_fort_b = (1 << 5) if team == "red" else (1 << 4)
+            opp_out_b = (1 << 7) if team == "red" else (1 << 6)
+            cb_b = (1 << 8) | (1 << 9)
+            key_mask_b = opp_fort_b | cb_b | opp_out_b
+            on_key_obj = ((int(self.zone_bits[r_cell]) & key_mask_b) != 0) or (
+                (int(self.zone_bits[prev_tgt_wc]) & key_mask_b) != 0 and dist_tgt_n <= 3.5
+            )
+
+            allies_near_8m = 0
+            for al in allies:
+                if al["alive"] and (not al["weakened"]):
+                    if math.hypot(float(al["x"]) - rx, float(al["y"]) - ry) <= 8.5:
+                        allies_near_8m += 1
+
+            vis_now_cnt = 0
+            any_vis_low_hp_st = False
+            enemies_7_5m = 0
+            enemies_8_5m = 0
+            enemies_11m = 0
+            min_enemy_dist = 99.0
+            iw_opp_list = iw_snap.get("opp_robots", []) if (iw_fresh and isinstance(iw_snap, dict)) else []
+            for ek in range(3):
+                ex_p, ey_p = -1.0, -1.0
+                has_p = False
+                mc = int(mem["cell"][ek])
+                if bool(mem["vis_now"][ek]) and mc >= 0:
+                    ex_p, ey_p = float(self.snapped[mc, 0]), float(self.snapped[mc, 1])
+                    has_p = True
+                    vis_now_cnt += 1
+                    if float(mem["hp"][ek]) < 0.50:
+                        any_vis_low_hp_st = True
+                elif mc >= 0 and float(mem["age"][ek]) <= 3.0:
+                    ex_p, ey_p = float(self.snapped[mc, 0]), float(self.snapped[mc, 1])
+                    has_p = True
+                elif radar_on and ek < len(iw_opp_list):
+                    # Own-half radar / fresh info wave legal enemy coordinates
+                    er = iw_opp_list[ek]
+                    if isinstance(er, dict):
+                        ex_p, ey_p = float(er.get("x", -1.0)), float(er.get("y", -1.0))
+                        has_p = (ex_p >= 0.0)
+                elif iw_fresh and ek < len(iw_opp_list):
+                    er = iw_opp_list[ek]
+                    if isinstance(er, dict) and not bool(er.get("weakened", False)):
+                        ex_p, ey_p = float(er.get("x", -1.0)), float(er.get("y", -1.0))
+                        has_p = (ex_p >= 0.0)
+                if has_p:
+                    d_e = math.hypot(ex_p - rx, ey_p - ry)
+                    if d_e < min_enemy_dist:
+                        min_enemy_dist = d_e
+                    if d_e <= 7.5:
+                        enemies_7_5m += 1
+                    if d_e <= 8.5:
+                        enemies_8_5m += 1
+                    if d_e <= 11.0:
+                        enemies_11m += 1
+
+            opp_ox, opp_oy = (11.0, 3.5) if flip else (17.0, 11.5)
+            in_siege = (float(opp_t.get("outpost_hp", 0.0)) > 0.0) and (math.hypot(opp_ox - rx, opp_oy - ry) <= 8.5)
+            ctrl_deficit = opp_ctrl - own_ctrl
+            opp_dbl_s = float(opp_t.get("radar_dbl_active_s", 0.0))
+            own_dbl_s = float(own_t.get("radar_dbl_active_s", 0.0))
+
+            if hp_frac < 0.45 and retreating_vec >= 2.5 and dist_tgt_n >= 3.0:
+                if enemies_7_5m >= 1:
+                    pos_stance_idx = 5 if r_enh[2] > 0.5 else 2
+                elif enemies_11m >= 1 and r_enh[0] > 0.5:
+                    pos_stance_idx = 3
+                else:
+                    pos_stance_idx = 0
+            elif enemies_8_5m == 0 and r_tsc >= 1.5 and dist_tgt_n >= 3.0 and (not on_key_obj):
+                if ((elapsed_s < 16.0 and dist_tgt_n >= 6.5) or (dist_tgt_n >= 7.5 and ctrl_deficit > 35.0)) and r_enh[0] > 0.5:
+                    pos_stance_idx = 3
+                else:
+                    pos_stance_idx = 0
+            elif (
+                (enemies_7_5m >= 2)
+                or (hp_frac < 0.52 and enemies_8_5m >= 1)
+                or (opp_dbl_s > 0.0 and enemies_11m >= 1)
+                or (on_key_obj and enemies_7_5m >= 1 and allies_near_8m == 0)
+            ):
+                if r_enh[2] > 0.5 and (
+                    hp_frac < 0.62 or enemies_7_5m >= 2 or opp_dbl_s > 0.0 or (on_key_obj and enemies_7_5m >= 1)
+                ):
+                    pos_stance_idx = 5
+                else:
+                    pos_stance_idx = 2
+            elif in_siege and enemies_8_5m == 0:
+                pos_stance_idx = 4 if (r_enh[1] > 0.5 and heat_frac >= 0.35) else 1
+            elif (
+                vis_now_cnt >= 1
+                and enemies_7_5m <= 1
+                and opp_dbl_s <= 0.0
+                and hp_frac >= 0.55
+                and (allies_near_8m >= 1 or r_recent_dmg_2s < 35.0)
+            ):
+                if r_enh[1] > 0.5 and (heat_frac >= 0.50 or own_dbl_s > 0.0 or any_vis_low_hp_st):
+                    pos_stance_idx = 4
+                elif heat_frac >= 0.65:
+                    pos_stance_idx = 1
+                else:
+                    pos_stance_idx = 2
+            elif enemies_8_5m >= 1 or on_key_obj or min_enemy_dist <= 10.5:
+                pos_stance_idx = 2
+            elif dist_tgt_n >= 2.5:
+                pos_stance_idx = 0
+            else:
+                pos_stance_idx = 2
+
         meta = {
             "robot_id": robot_id,
             "team": team,
@@ -1807,6 +1926,7 @@ class SpatialV10PolicyBackend:
             "ry": ry,
             "any_vis_now": any_vis_now,
             "r_tsc": r_tsc,
+            "pos_stance_idx": pos_stance_idx,
         }
         return sp, vc_b, cm_b, sm_b, em_b, meta
 
@@ -1921,7 +2041,7 @@ class SpatialV10PolicyBackend:
             "econ_cmd": ECON_NAMES[econ_idx],
         }
         if slot_idx == 0:
-            act["stance"] = STANCE_NAMES[int(np.argmax(masked_st))]
+            act["stance"] = STANCE_NAMES[int(meta.get("pos_stance_idx", int(np.argmax(masked_st))))]
         return act
 
 
@@ -1931,12 +2051,12 @@ def serve(
     sentry_dir: Path,
     infantry_dir: Path,
     commit_window_s: float = 4.5,
-    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v14_predator_league",
+    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v14_3_predator_league",
     v10_temp: float = 0.22,
 ) -> None:
     v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(v10_dir)
-    if not v10_onnx_files and v10_dir.name == "v14_predator_league":
-        for cand_name in ("v13_0_predator_league", "v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
+    if not v10_onnx_files and v10_dir.name == "v14_3_predator_league":
+        for cand_name in ("v14_predator_league", "v13_0_predator_league", "v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
             fb_dir = SENTRY_RL_ROOT / "pretrained" / cand_name
             v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(fb_dir)
             if v10_onnx_files:
@@ -2168,7 +2288,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=19827)
-    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v14_predator_league")
+    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v14_3_predator_league")
     ap.add_argument("--v10-temp", type=float, default=0.18)
     ap.add_argument("--model-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_sentry")
     ap.add_argument("--infantry-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_infantry")
