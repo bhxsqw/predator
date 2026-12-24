@@ -17,7 +17,7 @@ const MAP_COLORS := {
 }
 const HELP_ROWS := [
 	["WASD", "移动", "鼠标 / 方向键", "云台"],
-	["左键", "射击", "按住右键", "自瞄"],
+	["左键", "开火射击", "按住右键", "自瞄锁定"],
 	["Space", "轮腿跳跃", "Q", "小陀螺"],
 	["B", "买弹(+100发)", "R", "阵亡买活"],
 	["G", "远程回血", "V", "切换视角"],
@@ -233,7 +233,9 @@ func _draw_status() -> void:
 	_text(status, 270, y + 28, "FPV  第一人称" if r.first_person else "TPV  第三人称", 13, MINT, true, 110, HORIZONTAL_ALIGNMENT_RIGHT)
 	status.draw_line(Vector2(16, y + 41), Vector2(380, y + 41), LINE)
 	_bar(y + 63, "生命", r.hp, r.max_hp, MINT)
-	_bar(y + 88, "过热!" if r.overheat_active else "热量", r.heat, r.heat_limit, RED if r.overheat_active else HEAT)
+	var cool_s: float = r.get_effective_cooling_rate() if r.has_method("get_effective_cooling_rate") else float(r.cooling_rate)
+	var cool_tag := "0热" if (sentry and r.stance == "enh_attack") else ("-%d/s" % int(round(cool_s)))
+	_bar(y + 88, "过热!" if r.overheat_active else "热量", r.heat, r.heat_limit, RED if r.overheat_active else HEAT, cool_tag)
 	_center(status, 307, y + 61, 83, "弹量", 12, MUTED)
 	_center(status, 307, y + 87, 83, str(r.ammo), 23, TEXT, true)
 	var bonus := "50% 连击" if r.active_crossing_types.size() >= 2 else ("25% 跨越" if r.crossing_def_timer > 0.0 else "无")
@@ -248,11 +250,14 @@ func _draw_status() -> void:
 		_text(status, 16, 164, "姿态 %s%s CD%.1f  弹库%d  强化 M%.0f A%.0f D%.0f" % [
 			r.stance, dec_tag, r.stance_cd, int(r.sentry_free_ammo_bank), r.enh_budgets.enh_mobile, r.enh_budgets.enh_attack, r.enh_budgets.enh_defense], 13, HEAT if dec_tag != "" else MUTED)
 
-func _bar(y: int, caption: String, value: float, maximum: float, color: Color) -> void:
+func _bar(y: int, caption: String, value: float, maximum: float, color: Color, suffix: String = "") -> void:
 	_text(status, 16, y, caption, 13, MUTED)
-	status.draw_rect(Rect2(56, y - 9, 148, 7), Color("324450"))
-	status.draw_rect(Rect2(56, y - 9, 148 * clampf(value / maxf(maximum, 0.001), 0, 1), 7), color)
-	_text(status, 214, y, "%d / %d" % [int(value), int(maximum)], 14, TEXT, true)
+	status.draw_rect(Rect2(56, y - 9, 134, 7), Color("324450"))
+	status.draw_rect(Rect2(56, y - 9, 134 * clampf(value / maxf(maximum, 0.001), 0, 1), 7), color)
+	var txt := "%d/%d" % [int(value), int(maximum)]
+	if suffix != "":
+		txt += " (%s)" % suffix
+	_text(status, 198, y, txt, 13, TEXT, true)
 
 func _draw_help() -> void:
 	help_panel.draw_style_box(_panel_style, Rect2(Vector2.ZERO, help_panel.size))

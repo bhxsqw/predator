@@ -843,12 +843,14 @@ func _finish_match_by_timeout() -> void:
 	var b_ctrl := float(team_state["blue"].get("control", 0.0))
 	var r_out := float(team_state["red"].get("outpost_hp", 0.0))
 	var b_out := float(team_state["blue"].get("outpost_hp", 0.0))
-	if absf(r_base - b_base) > 0.5:
+	# Official RMUC 2027 Timeout Victory Order (matches C++ RL engine):
+	# 1) Control Points (占点积分) -> 2) Remaining Base HP -> 3) Remaining Outpost HP -> Draw
+	if absf(r_ctrl - b_ctrl) > 1.0:
+		winner_team = "red" if r_ctrl > b_ctrl else "blue"
+		end_reason = "时间到 · 控制区占点积分判定 (%d vs %d)" % [int(r_ctrl), int(b_ctrl)]
+	elif absf(r_base - b_base) > 0.5:
 		winner_team = "red" if r_base > b_base else "blue"
 		end_reason = "时间到 · 基地剩余血量判定 (%d vs %d)" % [int(r_base), int(b_base)]
-	elif absf(r_ctrl - b_ctrl) > 0.5:
-		winner_team = "red" if r_ctrl > b_ctrl else "blue"
-		end_reason = "时间到 · 控制区积分判定 (%d vs %d)" % [int(r_ctrl), int(b_ctrl)]
 	elif absf(r_out - b_out) > 0.5:
 		winner_team = "red" if r_out > b_out else "blue"
 		end_reason = "时间到 · 前哨站血量判定 (%d vs %d)" % [int(r_out), int(b_out)]

@@ -46,7 +46,7 @@ const ARCHETYPES := {
 		"can_jump": false,
 		"jump_velocity": 0.0,
 		"can_crawl_tunnel": true,
-		"heat_limit": 200.0, # Official Lv.1 Burst Priority (200 -> 400 heat pool)
+		"heat_limit": 170.0, # Official RMUC Lv.1 Burst Priority (170 -> 260 heat pool)
 		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)
 		"fire_interval": 0.05,
 		"bullet_speed": 25.0,
@@ -65,9 +65,9 @@ const ARCHETYPES := {
 		"chassis_length": 0.44,
 		"chassis_height": 0.34, # taller chassis; jumps over steps & vaults tunnels
 		"can_jump": true,
-		"jump_velocity": 3.55, # Grounded physics jump (g=15.0 up / 17.5 down -> ~0.42m peak, crisp 0.45s airtime)
+		"jump_velocity": 3.85, # Grounded physics jump (g=14.5 up / 18.0 down -> ~0.51m peak, cleanly clears 400mm steps)
 		"can_crawl_tunnel": false,
-		"heat_limit": 200.0, # Official Lv.1 Burst Priority (200 -> 400 heat pool)
+		"heat_limit": 170.0, # Official RMUC Lv.1 Burst Priority (170 -> 260 heat pool)
 		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)
 		"fire_interval": 0.05,
 		"bullet_speed": 25.0,
@@ -83,7 +83,7 @@ const INF_LEVEL_CAP_BY_TC := [5, 5, 7, 10, 10]
 const INF_POWER_HP := [150.0, 175.0, 200.0, 225.0, 250.0, 275.0, 300.0, 325.0, 350.0, 400.0]
 const INF_POWER_W := [60.0, 65.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0, 100.0, 100.0]
 const INF_BURST_COOLING := [5.0, 7.0, 9.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0]
-const INF_BURST_HEAT_LIMIT := [200.0, 225.0, 250.0, 275.0, 300.0, 325.0, 350.0, 375.0, 400.0, 400.0]
+const INF_BURST_HEAT_LIMIT := [170.0, 180.0, 190.0, 200.0, 210.0, 220.0, 230.0, 240.0, 250.0, 260.0]
 const TC_UNLOCK_S := [0.0, 60.0, 120.0, 180.0]
 const TC_BASE_TIME_S := [14.0, 22.0, 32.0, 42.0]
 const TC_BASE_FAIL := [0.08, 0.16, 0.28, 0.42]
