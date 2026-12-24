@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -17,7 +18,7 @@ CRITIC_VEC = 120
 EP_STATS_DIM = 18
 
 ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_SO = ROOT / "native_v10" / "librmuc_spatial_v10.so"
+DEFAULT_SO = ROOT / "native_v10" / ("rmuc_spatial_v10.dll" if os.name == "nt" else "librmuc_spatial_v10.so")
 DEFAULT_BIN = ROOT / "data" / "rmuc2027_spatial_grid.bin"
 
 _LIB: Optional[ctypes.CDLL] = None
@@ -27,6 +28,13 @@ _MAP_LOADED = False
 def _get_lib(so_path: Path = DEFAULT_SO, bin_path: Path = DEFAULT_BIN) -> ctypes.CDLL:
     global _LIB, _MAP_LOADED
     if _LIB is None:
+        if os.name == "nt":
+            for cand_dir in (r"C:\mingw64\bin", str(Path(so_path).resolve().parent)):
+                if os.path.isdir(cand_dir):
+                    try:
+                        os.add_dll_directory(cand_dir)
+                    except OSError:
+                        pass
         lib = ctypes.CDLL(str(so_path))
         lib.rmuc_v10_load_map.argtypes = [ctypes.c_char_p]
         lib.rmuc_v10_load_map.restype = ctypes.c_int

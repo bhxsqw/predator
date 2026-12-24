@@ -34,6 +34,11 @@ func _detect_defaults() -> void:
 		rl_python_bin = sim_venv
 	elif FileAccess.file_exists(rl_venv):
 		rl_python_bin = rl_venv
+	elif OS.get_name() == "Windows":
+		if FileAccess.file_exists("D:/anaconda/python.exe"):
+			rl_python_bin = "D:/anaconda/python.exe"
+		else:
+			rl_python_bin = "python"
 	else:
 		rl_python_bin = "python3"
 	aim_python_bin = sim_venv if FileAccess.file_exists(sim_venv) else rl_python_bin

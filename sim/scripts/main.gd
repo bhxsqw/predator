@@ -347,10 +347,17 @@ func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
 			else:
 				var was_alive: bool = r.is_alive
 				r.hp = float(rd.get("hp", r.hp))
+				r.max_hp = float(rd.get("max_hp", r.max_hp))
 				r.is_alive = bool(rd.get("alive", r.is_alive))
+				r.weakened = bool(rd.get("weakened", r.weakened))
+				r.invuln_timer = float(rd.get("invuln", r.invuln_timer))
+				r.buyback_gun_lock_timer = float(rd.get("bb_lock", r.buyback_gun_lock_timer))
+				r.level = int(rd.get("level", r.level))
 				r.ammo = int(rd.get("ammo", r.ammo))
 				if was_alive and not r.is_alive:
-					r.respawn_timer = clampf(10.0 + MatchRules.elapsed_s / 30.0, 10.0, 20.0)
+					var lam_c := MatchRules.get_logistics_lambda(r.team)
+					var raw_rc := 10.0 + MatchRules.elapsed_s / 10.0 + 20.0 * float(r.buyback_count)
+					r.respawn_timer = clampf(roundf(raw_rc / maxf(0.5, lam_c)), 10.0, 90.0)
 					r._set_dead_collision(true)
 				elif not was_alive and r.is_alive:
 					var rp: Array = rd.get("pos", [r.global_position.x, r.global_position.y, r.global_position.z])
@@ -481,7 +488,7 @@ func _input(event: InputEvent) -> void:
 				if not is_ob_mode and is_instance_valid(controlled_robot):
 					controlled_robot.toggle_camera_view()
 			KEY_Q:
-				if not is_ob_mode and is_instance_valid(controlled_robot):
+				if not is_ob_mode and is_instance_valid(controlled_robot) and controlled_robot.is_alive and controlled_robot.tunnel_fold_state == "normal":
 					controlled_robot.spin_top_enabled = not controlled_robot.spin_top_enabled
 			KEY_B:
 				_request_econ_action("buy_ammo")

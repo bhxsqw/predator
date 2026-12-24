@@ -110,11 +110,27 @@ func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy:
 
 @rpc("any_peer", "reliable")
 func server_request_fire(robot_id: String, spawn_pos: Vector3, vel: Vector3) -> void:
-	if not multiplayer.is_server():
+	if not multiplayer.is_server() or MatchRules.match_finished:
 		return
 	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
 		var r: Node = MatchRules.robots[robot_id]
 		if r.peer_owner_id == multiplayer.get_remote_sender_id():
+			if not r.is_alive or r.weakened or r.buyback_gun_lock_timer > 0.0 or r.tunnel_fold_state != "normal":
+				return
+			var use_fort := MatchRules.is_at_own_active_fortress(r) and MatchRules.get_fortress_reserve_remaining(r.team) >= 1.0
+			if int(r.ammo) <= 0 and not use_fort:
+				return
+			var heat_cost := 0.0 if (r.archetype == "tunnel_sentry" and r.stance == "enh_attack") else 10.0
+			if float(r.heat) + heat_cost > float(r.heat_limit) + 100.0:
+				return
+			if use_fort:
+				MatchRules.consume_fortress_reserve_ammo(r.team, 1.0)
+			else:
+				r.ammo = maxi(0, int(r.ammo) - 1)
+			r.heat = float(r.heat) + heat_cost
+			r.time_since_combat = 0.0
+			if r.archetype != "tunnel_sentry" and r.has_method("grant_xp"):
+				r.grant_xp(1.0)
 			r.spawn_projectile(spawn_pos, vel, true)
 			rpc("client_spawn_visual_projectile", robot_id, r.team, spawn_pos, vel)
 

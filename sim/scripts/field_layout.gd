@@ -43,6 +43,14 @@ static func in_portal(p: Vector2) -> bool:
 			return true
 	return false
 
+static func near_portal(p: Vector2, depth_pad: float = 0.58, width_pad: float = 0.10) -> bool:
+	for portal in PORTALS:
+		var offset: Vector2 = side(p, p.y > 7.5) - portal.p
+		var axis: Vector2 = portal.across
+		if absf(offset.dot(axis)) <= (0.4 + width_pad) and absf(offset.dot(axis.orthogonal())) <= (float(portal.depth) / 2.0 + depth_pad):
+			return true
+	return false
+
 # Leave the imported 56-node graph and IDs intact. Override surveyed landmarks
 # here so re-running the graph importer cannot replace the architectural plan.
 static func align_nodes(nodes: Array) -> void:

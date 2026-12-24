@@ -1727,7 +1727,7 @@ class SpatialV10PolicyBackend:
         vc[vi] = float(own_t.get("dart_ammo_rem", 0)) / 8.0; vi += 1
         vc[vi] = 1.0 if float(opp_t.get("outpost_hp", 1000.0)) <= 0.0 else 0.0; vi += 1
         vc[vi] = _dart_hatch_sig(opp_t); vi += 1
-        vc[vi] = float(opp_t.get("dart_ammo_rem", 0)) / 8.0; vi += 1
+        vc[vi] = min(1.0, float(opp_t.get("dart_ammo_rem", 0)) / 4.0); vi += 1
         vc[vi] = max(0.0, min(1.0, float(own_t.get("recent_dart_hit_s", 0.0)) / 12.0)); vi += 1
         vc[vi] = max(0.0, min(1.0, float(opp_t.get("recent_dart_hit_s", 0.0)) / 12.0)); vi += 1
         vc[vi] = 0.5 * ((1.0 if bool(own_t.get("radar_vuln_enabled", False)) else 0.0) + (1.0 if bool(own_t.get("dart_enabled", False)) else 0.0)); vi += 1
@@ -1920,6 +1920,10 @@ class SpatialV10PolicyBackend:
             "slot_idx": slot_idx,
             "is_leg": is_leg,
             "r_cell": r_cell,
+            "r_alive": r_alive,
+            "r_weak": r_weak,
+            "r_ammo": r_ammo,
+            "r_free_bank": r_sen_free_bank,
             "dt": dt,
             "stale_idle_break": stale_idle_break,
             "rx": rx,
@@ -2010,6 +2014,21 @@ class SpatialV10PolicyBackend:
             )
         world_cell = (V10_N - 1 - ego_cell) if flip else ego_cell
 
+        # Anti-sleepwalk guard: force Sentry back to Own Supply when dry-gun & free supply ammo is banked!
+        forced_rearm = False
+        if slot_idx == 0 and bool(meta.get("r_alive", False)) and (not bool(meta.get("r_weak", False))):
+            s_ammo = float(meta.get("r_ammo", 100.0))
+            s_bank = float(meta.get("r_free_bank", 0.0))
+            r_cell_cur = int(meta.get("r_cell", world_cell))
+            opp_fort_bit = Z_BLUE_FORT if team == "red" else Z_RED_FORT
+            on_opp_fort_now = (int(self.zone_bits[r_cell_cur]) & opp_fort_bit) != 0
+            if (not on_opp_fort_now) and ((s_ammo <= 20.0 and s_bank >= 80.0) or (s_ammo <= 5.0 and s_bank >= 40.0)):
+                own_sup_bit = Z_RED_SUP if team == "red" else Z_BLUE_SUP
+                sup_cells = np.flatnonzero((self.zone_bits & own_sup_bit) != 0)
+                if len(sup_cells) > 0:
+                    world_cell = int(sup_cells[len(sup_cells) // 2])
+                    forced_rearm = True
+
         prev_tgt = self.last_target_cell.get(robot_id, -1)
         dt_step_equiv = min(1.5, max(0.10, float(meta.get("dt", 1.5)))) / 1.5
         if prev_tgt == world_cell:
@@ -2041,7 +2060,8 @@ class SpatialV10PolicyBackend:
             "econ_cmd": ECON_NAMES[econ_idx],
         }
         if slot_idx == 0:
-            act["stance"] = STANCE_NAMES[int(meta.get("pos_stance_idx", int(np.argmax(masked_st))))]
+            st_final = 0 if forced_rearm else int(meta.get("pos_stance_idx", int(np.argmax(masked_st))))
+            act["stance"] = STANCE_NAMES[st_final]
         return act
 
 
@@ -2051,12 +2071,12 @@ def serve(
     sentry_dir: Path,
     infantry_dir: Path,
     commit_window_s: float = 4.5,
-    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v14_3_predator_league",
+    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v14_5_opt",
     v10_temp: float = 0.22,
 ) -> None:
     v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(v10_dir)
-    if not v10_onnx_files and v10_dir.name == "v14_3_predator_league":
-        for cand_name in ("v14_predator_league", "v13_0_predator_league", "v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
+    if not v10_onnx_files and v10_dir.name in ("v14_5_opt", "v14_3_predator_league"):
+        for cand_name in ("v14_3_predator_league", "v14_predator_league", "v13_0_predator_league", "v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
             fb_dir = SENTRY_RL_ROOT / "pretrained" / cand_name
             v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(fb_dir)
             if v10_onnx_files:
@@ -2288,8 +2308,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=19827)
-    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v14_3_predator_league")
-    ap.add_argument("--v10-temp", type=float, default=0.18)
+    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v14_5_opt")
+    ap.add_argument("--v10-temp", type=float, default=0.10)
     ap.add_argument("--model-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_sentry")
     ap.add_argument("--infantry-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_infantry")
     ap.add_argument("--commit-window-s", type=float, default=4.5)

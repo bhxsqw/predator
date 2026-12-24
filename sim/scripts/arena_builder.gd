@@ -40,11 +40,11 @@ func _process(delta: float) -> void:
 			for p in info.get("plates", []):
 				RobotMesh.set_armor_plate_team(p, cur_owner, alive)
 
-	# Sync Base lower armor shield petals & plates with official base_armor_open state!
+	# Sync Base lower armor shield petals & plates with official base_armor_open OR 30s dart temp exposure!
 	for b_team in bases.keys():
 		var binfo: Dictionary = bases[b_team]
 		var bts: Dictionary = MatchRules.team_state.get(b_team, {})
-		var armor_open := bool(bts.get("base_armor_open", false))
+		var armor_open := bool(bts.get("base_armor_open", false)) or float(bts.get("base_armor_temp_open_s", 0.0)) > 0.0
 		var prev_open := bool(binfo.get("_vis_armor_open", not armor_open))
 		if armor_open != prev_open:
 			binfo["_vis_armor_open"] = armor_open

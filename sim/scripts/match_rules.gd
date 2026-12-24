@@ -5,6 +5,9 @@ signal hit_event(target_id: String, attacker_id: String, damage: float, target_t
 signal econ_notice(robot_id: String, message: String, ok: bool)
 
 var match_running: bool = false
+var match_finished: bool = false
+var winner_team: String = "" # "red", "blue", "draw", or ""
+var end_reason: String = ""
 var elapsed_s: float = 0.0
 var duration_s: float = 420.0
 var last_periodic_min: int = 0
@@ -40,10 +43,11 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 	var iw_prob := randf_range(0.82, 0.95)
 	return {
 		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
 		"outpost_hp": 1000.0, "outpost_owner": team_name, "outpost_ever_destroyed": false,
-		"gold": 800.0, "control": 0.0,
+		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"tech_core_level": 0, "tech_core_cap_level": cap_lv,
 		"tech_core_time_mult": time_mult, "tech_core_fail_scale": fail_scale,
 		"tech_core_attempt_jitter": randf_range(0.85, 1.18),
@@ -59,8 +63,8 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
 		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
 		"dart_enabled": true, "dart_accuracy": randf_range(0.68, 0.90),
-		"dart_ammo_rem": 8, "dart_cur_win": -1,
-		"dart_win_start": [randf_range(60.0, 75.0), randf_range(205.0, 225.0)],
+		"dart_ammo_rem": 4, "dart_cur_win": -1,
+		"dart_win_start": [randf_range(65.0, 95.0), randf_range(210.0, 260.0)],
 		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
 		"recent_dart_hit_s": 0.0,
 	}
@@ -68,10 +72,11 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 var team_state := {
 	"red": {
 		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
 		"outpost_hp": 1000.0, "outpost_owner": "red", "outpost_ever_destroyed": false,
-		"gold": 800.0, "control": 0.0,
+		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"tech_core_level": 0, "tech_core_cap_level": 2,
 		"tech_core_time_mult": 1.0, "tech_core_fail_scale": 1.0,
 		"tech_core_attempt_jitter": 1.0,
@@ -86,17 +91,18 @@ var team_state := {
 		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
 		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
 		"dart_enabled": true, "dart_accuracy": 0.78,
-		"dart_ammo_rem": 8, "dart_cur_win": -1,
-		"dart_win_start": [65.0, 215.0],
+		"dart_ammo_rem": 4, "dart_cur_win": -1,
+		"dart_win_start": [75.0, 225.0],
 		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
 		"recent_dart_hit_s": 0.0,
 	},
 	"blue": {
 		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
 		"outpost_hp": 1000.0, "outpost_owner": "blue", "outpost_ever_destroyed": false,
-		"gold": 800.0, "control": 0.0,
+		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"tech_core_level": 0, "tech_core_cap_level": 2,
 		"tech_core_time_mult": 1.0, "tech_core_fail_scale": 1.0,
 		"tech_core_attempt_jitter": 1.0,
@@ -111,8 +117,8 @@ var team_state := {
 		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
 		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
 		"dart_enabled": true, "dart_accuracy": 0.78,
-		"dart_ammo_rem": 8, "dart_cur_win": -1,
-		"dart_win_start": [65.0, 215.0],
+		"dart_ammo_rem": 4, "dart_cur_win": -1,
+		"dart_win_start": [75.0, 225.0],
 		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
 		"recent_dart_hit_s": 0.0,
 	},
@@ -139,6 +145,9 @@ func reset_match() -> void:
 	elapsed_s = 0.0
 	last_periodic_min = 0
 	match_running = true
+	match_finished = false
+	winner_team = ""
+	end_reason = ""
 	team_state = {
 		"red": _make_default_team_state("red"),
 		"blue": _make_default_team_state("blue"),
@@ -178,7 +187,8 @@ func _physics_process(delta: float) -> void:
 
 	elapsed_s = minf(duration_s, elapsed_s + delta)
 	if elapsed_s >= duration_s:
-		match_running = false
+		_finish_match_by_timeout()
+		return
 
 	# Periodic gold grants: +100/min for minutes 1..5, +300 at minute 6
 	var cur_min := int(elapsed_s / 60.0)
@@ -295,9 +305,14 @@ func _step_radar_vuln_and_darts(delta: float) -> void:
 		var r_hit: float = float(ts.get("recent_dart_hit_s", 0.0))
 		if r_hit > 0.0:
 			ts["recent_dart_hit_s"] = maxf(0.0, r_hit - delta)
+		# Official RMUC 2027 Sec 5.7.3: Dart hit disables building buffs for 30s & exposes Base armor for 30s
+		for tk_timer in ["outpost_buff_disabled_s", "base_buff_disabled_s", "base_armor_temp_open_s"]:
+			var tv: float = float(ts.get(tk_timer, 0.0))
+			if tv > 0.0:
+				ts[tk_timer] = maxf(0.0, tv - delta)
 
 		if bool(ts.get("dart_enabled", false)) and int(ts.get("dart_ammo_rem", 0)) > 0:
-			var wins: Array = ts.get("dart_win_start", [65.0, 215.0])
+			var wins: Array = ts.get("dart_win_start", [75.0, 225.0])
 			var wdur: float = float(ts.get("dart_win_dur", 25.0))
 			var active_w := -1
 			for wi in range(wins.size()):
@@ -310,28 +325,34 @@ func _step_radar_vuln_and_darts(delta: float) -> void:
 					ts["dart_cur_win"] = active_w
 					ts["dart_salvo_fired"] = 0
 					ts["dart_fire_cd"] = randf_range(2.0, 3.8)
-					emit_signal("econ_notice", "", "%s飞镖发射舱门开启! (第%d轮齐射)" % [t_lbl, active_w + 1], true)
-				if int(ts.get("dart_salvo_fired", 0)) < 4 and int(ts.get("dart_ammo_rem", 0)) > 0:
+					emit_signal("econ_notice", "", "%s飞镖发射舱门开启! (第%d轮，每轮2发/全场限4发)" % [t_lbl, active_w + 1], true)
+				if int(ts.get("dart_salvo_fired", 0)) < 2 and int(ts.get("dart_ammo_rem", 0)) > 0:
 					var fcd: float = float(ts.get("dart_fire_cd", 0.0)) - delta
 					if fcd <= 0.0:
-						ts["dart_fire_cd"] = randf_range(3.2, 4.8)
+						ts["dart_fire_cd"] = randf_range(2.2, 3.6)
 						ts["dart_salvo_fired"] = int(ts["dart_salvo_fired"]) + 1
 						ts["dart_ammo_rem"] = int(ts["dart_ammo_rem"]) - 1
 						if randf() < float(ts.get("dart_accuracy", 0.78)):
 							var ots: Dictionary = team_state[opp_key]
+							var opp_def_mult: float = 1.0 - get_tech_core_def_bonus(opp_key)
 							if float(ots.get("outpost_hp", 0.0)) > 0.0:
-								ots["outpost_hp"] = maxf(0.0, float(ots["outpost_hp"]) - 250.0)
+								var d_dmg := 350.0 * opp_def_mult
+								ots["outpost_hp"] = maxf(0.0, float(ots["outpost_hp"]) - d_dmg)
+								ots["outpost_buff_disabled_s"] = 30.0
 								if float(ots["outpost_hp"]) <= 0.0:
 									ots["outpost_ever_destroyed"] = true
-								emit_signal("econ_notice", "", "%s飞镖命中%s前哨站! (-250 HP, 剩余 %.0f)" % [t_lbl, o_lbl, float(ots["outpost_hp"])], true)
+								emit_signal("econ_notice", "", "%s飞镖命中%s前哨站! (-%.0f HP, 增益禁用30s, 剩余 %.0f)" % [t_lbl, o_lbl, d_dmg, float(ots["outpost_hp"])], true)
 							else:
-								ots["base_hp"] = maxf(0.0, float(ots["base_hp"]) - 250.0)
+								var b_dmg := 500.0 * opp_def_mult
+								ots["base_hp"] = maxf(0.0, float(ots["base_hp"]) - b_dmg)
 								ots["base_min_hp"] = minf(float(ots.get("base_min_hp", 10000.0)), float(ots["base_hp"]))
+								ots["base_buff_disabled_s"] = 30.0
+								ots["base_armor_temp_open_s"] = 30.0
 								if float(ots["base_hp"]) <= 4000.0:
 									ots["base_armor_open"] = true
 								if float(ots["base_hp"]) <= 0.0:
-									match_running = false
-								emit_signal("econ_notice", "", "%s飞镖命中%s基地! (-250 HP, 剩余 %.0f)" % [t_lbl, o_lbl, float(ots["base_hp"])], true)
+									_finish_match_by_ko(t_key, "飞镖击毁%s基地" % o_lbl)
+								emit_signal("econ_notice", "", "%s飞镖命中%s基地! (-%.0f HP, 护甲暴露+增益禁用30s, 剩余 %.0f)" % [t_lbl, o_lbl, b_dmg, float(ots["base_hp"])], true)
 							ts["recent_dart_hit_s"] = 12.0
 					else:
 						ts["dart_fire_cd"] = fcd
@@ -460,6 +481,8 @@ func is_at_own_active_fortress(robot: Node) -> bool:
 func is_at_own_base_buff(robot: Node) -> bool:
 	if not is_instance_valid(robot) or not robot.is_alive or robot.weakened:
 		return false
+	if float(team_state.get(robot.team, {}).get("base_buff_disabled_s", 0.0)) > 0.0:
+		return false
 	var bpos := GameConfig.get_node_godot_pos("R_BASE" if robot.team == "red" else "B_BASE")
 	return Vector2(robot.global_position.x - bpos.x, robot.global_position.z - bpos.z).length() <= 2.3
 
@@ -524,14 +547,25 @@ func _step_fortress_breach(delta: float) -> void:
 				var t_lbl := "红方" if team == "red" else "蓝方"
 				emit_signal("econ_notice", "", "%s连续占领%s堡垒满10s，永久展开基地护甲!" % [o_lbl, t_lbl], true)
 		else:
-			# Strict continuous occupation: stepping off or dying immediately resets Fortress breach progress to 0!
-			ts["fortress_breach_retain"] = 0.0
-			ts["fortress_breach_progress"] = 0.0
+			# Official RMUC 2027 Sec 5.6.4.9: 3s progress pause/retention on leave/death, then decay at equal rate!
+			if float(ts.get("fortress_breach_progress", 0.0)) > 0.0:
+				var ret_t: float = float(ts.get("fortress_breach_retain", 0.0)) + delta
+				ts["fortress_breach_retain"] = ret_t
+				if ret_t > 3.0:
+					ts["fortress_breach_progress"] = maxf(0.0, float(ts["fortress_breach_progress"]) - delta)
+					if float(ts["fortress_breach_progress"]) <= 0.0:
+						ts["fortress_breach_retain"] = 0.0
 
 func is_base_vulnerable(target_team: String) -> bool:
-	## Official RMUC 2027 Real-Field Rule: Ground robots can ONLY hit Base's lower armor plates after base_armor_open == true
-	## (unfolded via 10s enemy Fortress breach after 180s, or Base HP < 4000)!
-	return bool(team_state.get(target_team, {}).get("base_armor_open", false))
+	## Official RMUC 2027 Sec 5.6.1 / 5.7.3:
+	## - Base has 100% defense (invulnerable) while own Outpost Territory is fully controlled by own team (unless dart temp-exposed!).
+	## - Ground robots can hit Base lower armor once permanently unfolded (10s Fortress breach / HP<4000) OR dart-exposed (30s)!
+	var ts: Dictionary = team_state.get(target_team, {})
+	if float(ts.get("base_armor_temp_open_s", 0.0)) > 0.0:
+		return true
+	if str(territories.get(target_team + "_outpost", {}).get("owner", target_team)) == target_team and float(ts.get("outpost_hp", 0.0)) > 0.0:
+		return false
+	return bool(ts.get("base_armor_open", false))
 
 func is_at_legal_ammo_exchange_zone(robot: Node) -> bool:
 	## Official RMUC 2027 Non-Remote Ammo Purchase Zones: OWN_SUPPLY, OWN_BASE, OWN_VANTAGE, or friendly standing OUTPOST (z>=0.30m).
@@ -542,13 +576,13 @@ func is_at_legal_ammo_exchange_zone(robot: Node) -> bool:
 	if robot.global_position.distance_to(sup_pos) <= 2.4:
 		return true
 	var base_pos := GameConfig.get_node_godot_pos("R_BASE" if t == "red" else "B_BASE")
-	if Vector2(robot.global_position.x - base_pos.x, robot.global_position.z - base_pos.z).length() <= 2.6:
+	if float(team_state[t].get("base_buff_disabled_s", 0.0)) <= 0.0 and Vector2(robot.global_position.x - base_pos.x, robot.global_position.z - base_pos.z).length() <= 2.6:
 		return true
 	if is_at_own_vantage(robot):
 		return true
 	if is_on_central_highland_deck(robot):
 		for site_t in ["red", "blue"]:
-			if float(team_state[site_t]["outpost_hp"]) > 0.0 and str(team_state[site_t].get("outpost_owner", site_t)) == t:
+			if float(team_state[site_t]["outpost_hp"]) > 0.0 and float(team_state[site_t].get("outpost_buff_disabled_s", 0.0)) <= 0.0 and str(team_state[site_t].get("outpost_owner", site_t)) == t:
 				var out_pos := GameConfig.get_node_godot_pos("R_OUTPOST" if site_t == "red" else "B_OUTPOST")
 				if Vector2(robot.global_position.x - out_pos.x, robot.global_position.z - out_pos.z).length() <= 1.45:
 					return true
@@ -583,14 +617,20 @@ func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 	if need <= 0:
 		emit_signal("econ_notice", robot.robot_id, "弹舱已满 (%d/%d)" % [int(robot.ammo), ammo_cap], false)
 		return false
+	var bought_so_far: int = int(team_state[t].get("ammo_17mm_bought", 0))
+	var team_cap_rem: int = maxi(0, 1000 - bought_so_far)
+	if team_cap_rem < 10:
+		emit_signal("econ_notice", robot.robot_id, "全队本局 17mm 买弹已达官方上限 (1000发)", false)
+		return false
 	var avail_gold := int(floor(float(team_state[t]["gold"])))
-	var buy_n := mini(want_amount, mini(need, avail_gold))
+	var buy_n := mini(team_cap_rem, mini(want_amount, mini(need, avail_gold)))
 	if buy_n < 10:
 		emit_signal("econ_notice", robot.robot_id, "金币不足，无法买弹 (当前 %d 金币)" % avail_gold, false)
 		return false
 	team_state[t]["gold"] = maxf(0.0, float(team_state[t]["gold"]) - float(buy_n))
+	team_state[t]["ammo_17mm_bought"] = bought_so_far + buy_n
 	robot.ammo = int(robot.ammo) + buy_n
-	emit_signal("econ_notice", robot.robot_id, "购买 +%d 发 17mm 弹丸 (-%d 金币)" % [buy_n, buy_n], true)
+	emit_signal("econ_notice", robot.robot_id, "购买 +%d 发 17mm 弹丸 (-%d 金币, 队余上限 %d)" % [buy_n, buy_n, 1000 - (bought_so_far + buy_n)], true)
 	return true
 
 func try_buyback(robot: Node) -> bool:
@@ -598,6 +638,9 @@ func try_buyback(robot: Node) -> bool:
 		return false
 	if robot.is_alive:
 		emit_signal("econ_notice", robot.robot_id, "车辆存活中，无需买活", false)
+		return false
+	# Give deaths a clear visual pause before RL AI triggers instant gold buyback
+	if robot.control_mode == "rl_ai" and float(robot.dead_elapsed) < 2.5:
 		return false
 	var t: String = robot.team
 	var cost := get_buyback_cost(robot)
@@ -607,7 +650,8 @@ func try_buyback(robot: Node) -> bool:
 		return false
 	team_state[t]["gold"] = maxf(0.0, avail_gold - float(cost))
 	robot.respawn_now(true)
-	emit_signal("econ_notice", robot.robot_id, "立即买活成功！(-%d 金币)" % cost, true)
+	var side_lbl := "红方" if t == "red" else "蓝方"
+	emit_signal("econ_notice", "", "[%s] %s 消耗 %d 金币原地买活! (3s无敌禁开火)" % [side_lbl, robot.robot_id, cost], true)
 	return true
 
 func try_remote_heal(robot: Node) -> bool:
@@ -638,11 +682,12 @@ func try_remote_heal(robot: Node) -> bool:
 		emit_signal("econ_notice", robot.robot_id, "金币不足，远程补血需 %d 金币 (当前 %d)" % [cost, int(avail_gold)], false)
 		return false
 	team_state[t]["gold"] = maxf(0.0, avail_gold - float(cost))
-	var heal_amt: float = float(robot.max_hp) * 0.60
+	var lam := get_logistics_lambda(t)
+	var heal_amt: float = float(robot.max_hp) * 0.60 * lam
 	robot.hp = minf(float(robot.max_hp), float(robot.hp) + heal_amt)
 	robot.remote_heal_cd = 30.0
 	robot.remote_heal_uses += 1
-	emit_signal("econ_notice", robot.robot_id, "远程补血 +%d HP (-%d 金币，剩余 %d 次)" % [int(heal_amt), cost, 5 - robot.remote_heal_uses], true)
+	emit_signal("econ_notice", robot.robot_id, "远程补血 +%d HP (λ=%.2f, -%d 金币，剩余 %d 次)" % [int(heal_amt), lam, cost, 5 - robot.remote_heal_uses], true)
 	return true
 
 func _step_supply_and_outpost_heal(delta: float) -> void:
@@ -689,9 +734,9 @@ func _step_supply_and_outpost_heal(delta: float) -> void:
 					r.sentry_free_ammo_bank -= float(claim)
 					emit_signal("econ_notice", r.robot_id, "哨兵在补给区领取 +%d 发免费允许发弹量" % claim, true)
 		elif at_friendly_outpost:
-			# Official RMUC 2027 FAQ: uncontested fully-controlled own Outpost heals even in combat; stops when contested!
+			# Official RMUC 2027 FAQ & Sec 5.7.3: uncontested fully-controlled own Outpost heals unless dart-disabled for 30s!
 			var own_out_ter: Dictionary = territories[t + "_outpost"]
-			if str(own_out_ter.get("owner", "")) == t and not bool(own_out_ter.get("contested", false)):
+			if float(team_state[t].get("outpost_buff_disabled_s", 0.0)) <= 0.0 and str(own_out_ter.get("owner", "")) == t and not bool(own_out_ter.get("contested", false)):
 				r.hp = minf(r.max_hp, r.hp + r.max_hp * (sup_rate * 0.50) * lam * delta)
 
 func _step_territories(delta: float) -> void:
@@ -752,8 +797,8 @@ func _step_territories(delta: float) -> void:
 					var h_lbl := "红方" if home_team == "red" else "蓝方"
 					emit_signal("econ_notice", "", "%s夺回领地并重建了己方前哨站 (500 HP)!" % h_lbl, true)
 		else:
-			# Continuous occupation required: stepping off resets capture/rebuild progress to 0!
-			ter["progress"] = 0.0
+			# Official RMUC 2027 Sec 5.6.2: equal-rate progress decay on leave (never instant reset to 0!)
+			ter["progress"] = maxf(0.0, float(ter["progress"]) - delta)
 			# Only home_team can rebuild its own destroyed Outpost at 500 HP by holding its own Outpost Territory continuously for 5s!
 			if tid.ends_with("_outpost") and owner == home_team and float(team_state[home_team]["outpost_hp"]) <= 0.0 and sole_team == home_team:
 				ter["rebuild_progress"] = float(ter["rebuild_progress"]) + delta
@@ -764,7 +809,7 @@ func _step_territories(delta: float) -> void:
 					var o_lbl := "红方" if home_team == "red" else "蓝方"
 					emit_signal("econ_notice", "", "%s成功重建己方前哨站 (500 HP)!" % o_lbl, true)
 			else:
-				ter["rebuild_progress"] = 0.0
+				ter["rebuild_progress"] = maxf(0.0, float(ter["rebuild_progress"]) - delta)
 
 	# Control points: +1/s for both Outpost Territories, +3/s for both Base Territories
 	if territories["red_outpost"]["owner"] == "red" and territories["blue_outpost"]["owner"] == "red":
@@ -777,10 +822,47 @@ func _step_territories(delta: float) -> void:
 	elif territories["red_base"]["owner"] == "blue" and territories["blue_base"]["owner"] == "blue":
 		team_state["blue"]["control"] += 3.0 * delta
 
+func _finish_match_by_ko(win_team: String, reason: String) -> void:
+	if match_finished:
+		return
+	match_running = false
+	match_finished = true
+	winner_team = win_team
+	end_reason = reason
+	var w_lbl := "红方胜利" if win_team == "red" else "蓝方胜利"
+	emit_signal("econ_notice", "", "比赛结束！%s (%s)" % [w_lbl, reason], true)
+
+func _finish_match_by_timeout() -> void:
+	if match_finished:
+		return
+	match_running = false
+	match_finished = true
+	var r_base := float(team_state["red"].get("base_hp", 0.0))
+	var b_base := float(team_state["blue"].get("base_hp", 0.0))
+	var r_ctrl := float(team_state["red"].get("control", 0.0))
+	var b_ctrl := float(team_state["blue"].get("control", 0.0))
+	var r_out := float(team_state["red"].get("outpost_hp", 0.0))
+	var b_out := float(team_state["blue"].get("outpost_hp", 0.0))
+	if absf(r_base - b_base) > 0.5:
+		winner_team = "red" if r_base > b_base else "blue"
+		end_reason = "时间到 · 基地剩余血量判定 (%d vs %d)" % [int(r_base), int(b_base)]
+	elif absf(r_ctrl - b_ctrl) > 0.5:
+		winner_team = "red" if r_ctrl > b_ctrl else "blue"
+		end_reason = "时间到 · 控制区积分判定 (%d vs %d)" % [int(r_ctrl), int(b_ctrl)]
+	elif absf(r_out - b_out) > 0.5:
+		winner_team = "red" if r_out > b_out else "blue"
+		end_reason = "时间到 · 前哨站血量判定 (%d vs %d)" % [int(r_out), int(b_out)]
+	else:
+		winner_team = "draw"
+		end_reason = "时间到 · 各项数据持平 (平局)"
+	var w_lbl := "红方胜利" if winner_team == "red" else ("蓝方胜利" if winner_team == "blue" else "平局")
+	emit_signal("econ_notice", "", "比赛结束！%s (%s)" % [w_lbl, end_reason], true)
+
 func apply_armor_hit(target_owner: String, target_team: String, target_type: String, _plate_idx: int, raw_damage: float, attacker_id: String) -> void:
-	if not is_authority():
+	if not is_authority() or match_finished:
 		return
 	var attacker: Node = robots.get(attacker_id, null)
+	var dealt_dmg: float = 0.0
 	match target_type:
 		"robot":
 			if robots.has(target_owner) and is_instance_valid(robots[target_owner]):
@@ -789,6 +871,7 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 				var hp_before: float = tgt_r.hp
 				tgt_r.apply_damage(raw_damage)
 				var actual_dmg: float = maxf(0.0, hp_before - tgt_r.hp)
+				dealt_dmg = actual_dmg
 				if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp"):
 					if actual_dmg > 0.0:
 						attacker.grant_xp(actual_dmg * 4.0)
@@ -798,36 +881,52 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 		"outpost":
 			var site_t := "red" if target_owner.begins_with("red") else ("blue" if target_owner.begins_with("blue") else target_team)
 			var ohp0: float = float(team_state[site_t]["outpost_hp"])
-			# 17mm hits robot/base at 20 HP base; Outpost (1000 HP) takes 10 HP/hit (0.5x) to match official pacing
-			var out_dmg := raw_damage * 0.50
+			if ohp0 <= 0.0:
+				return
+			# Official RMUC 2027: 17mm deals 10 HP base damage; Tech Core Lv.3/4 grants 25%/50% building defense!
+			var out_def_mult: float = 1.0 - get_tech_core_def_bonus(site_t)
+			var out_dmg := raw_damage * out_def_mult
 			var ohp1: float = maxf(0.0, ohp0 - out_dmg)
 			team_state[site_t]["outpost_hp"] = ohp1
+			dealt_dmg = maxf(0.0, ohp0 - ohp1)
 			if ohp1 <= 0.0:
 				team_state[site_t]["outpost_ever_destroyed"] = true
-			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and ohp0 > ohp1:
-				attacker.grant_xp((ohp0 - ohp1) * 2.0)
+			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and dealt_dmg > 0.0:
+				attacker.grant_xp(dealt_dmg * 2.0)
 		"base":
-			# Official RMUC 2027 Real-Field Rule: Ground robots can ONLY hit lower Base armor once base_armor_open == true!
+			# Official RMUC 2027 Real-Field Rule: Ground robots can ONLY hit lower Base armor once vulnerable!
 			if not is_base_vulnerable(target_team):
 				return
-			var dmg_mult := 1.25
+			# Official RMUC 2027: Tech Core Lv.3/4 applies 25%/50% defense to Base; open armor adds 1.25x vuln when permanently breached
+			var tc_def: float = get_tech_core_def_bonus(target_team)
+			var open_mult := 1.25 if bool(team_state[target_team].get("base_armor_open", false)) else 1.0
+			var dmg_mult := maxf(0.25, open_mult * (1.0 - tc_def))
 			var bhp0: float = float(team_state[target_team]["base_hp"])
+			if bhp0 <= 0.0:
+				return
 			var next_hp := maxf(0.0, bhp0 - raw_damage * dmg_mult)
 			team_state[target_team]["base_hp"] = next_hp
 			team_state[target_team]["base_min_hp"] = minf(float(team_state[target_team].get("base_min_hp", 10000.0)), next_hp)
-			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and bhp0 > next_hp:
-				attacker.grant_xp((bhp0 - next_hp) * 0.5)
+			dealt_dmg = maxf(0.0, bhp0 - next_hp)
+			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and dealt_dmg > 0.0:
+				attacker.grant_xp(dealt_dmg * 0.5)
 			if next_hp <= 4000.0:
 				team_state[target_team]["base_armor_open"] = true
 			get_fortress_reserve_remaining(target_team)
 			if next_hp <= 0.0:
-				match_running = false
-	emit_signal("hit_event", target_owner, attacker_id, raw_damage, target_type)
+				var win_t := "blue" if target_team == "red" else "red"
+				var lose_lbl := "红方" if target_team == "red" else "蓝方"
+				_finish_match_by_ko(win_t, "击毁%s基地" % lose_lbl)
+	if dealt_dmg > 0.0:
+		emit_signal("hit_event", target_owner, attacker_id, dealt_dmg, target_type)
 
 func serialize_match_state() -> Dictionary:
 	return {
 		"elapsed_s": elapsed_s,
 		"running": match_running,
+		"finished": match_finished,
+		"winner_team": winner_team,
+		"end_reason": end_reason,
 		"teams": team_state.duplicate(true),
 		"territories": {
 			"red_outpost": territories["red_outpost"]["owner"],
@@ -846,6 +945,9 @@ func serialize_match_state() -> Dictionary:
 func apply_network_match_state(d: Dictionary) -> void:
 	elapsed_s = float(d.get("elapsed_s", elapsed_s))
 	match_running = bool(d.get("running", match_running))
+	match_finished = bool(d.get("finished", match_finished))
+	winner_team = str(d.get("winner_team", winner_team))
+	end_reason = str(d.get("end_reason", end_reason))
 	if d.has("teams"):
 		team_state = d["teams"]
 	if d.has("territories"):

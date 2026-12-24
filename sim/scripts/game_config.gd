@@ -17,7 +17,7 @@ const ARCHETYPES := {
 		"chassis_config": "tunnel",
 		"robot_class": "sentry",
 		"max_hp": 400.0,
-		"base_speed": 2.65,
+		"base_speed": 2.15, # Slightly snappier realistic RMUC Sentry speed (~2.75 m/s mobile, ~1.20 m/s def/atk)
 		"spin_speed": 6.5,
 		"chassis_width": 0.44,
 		"chassis_length": 0.46,
@@ -29,7 +29,7 @@ const ARCHETYPES := {
 		"cooling_rate": 30.0,
 		"fire_interval": 0.05,
 		"bullet_speed": 25.0,
-		"bullet_damage": 20.0,
+		"bullet_damage": 10.0, # Official RMUC 2027 17mm standard damage (10 HP/round)
 		"armor_glyph": "sentry",
 		"initial_ammo": 300,
 	},
@@ -38,7 +38,7 @@ const ARCHETYPES := {
 		"chassis_config": "tunnel",
 		"robot_class": "infantry",
 		"max_hp": 150.0, # Official RMUC 2027 Lv.1 Power Priority (150 -> 400 HP)
-		"base_speed": 2.70, # Official Lv.1 60W Power Priority (2.70 -> 3.35 m/s at 100W)
+		"base_speed": 1.85, # Balanced realistic RMUC Infantry speed (1.85 -> 2.29 m/s)
 		"spin_speed": 7.5,
 		"chassis_width": 0.42,
 		"chassis_length": 0.44,
@@ -50,7 +50,7 @@ const ARCHETYPES := {
 		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)
 		"fire_interval": 0.05,
 		"bullet_speed": 25.0,
-		"bullet_damage": 20.0,
+		"bullet_damage": 10.0, # Official RMUC 2027 17mm standard damage (10 HP/round)
 		"armor_glyph": "4",
 		"initial_ammo": 0, # Official RMUC 2027: Infantry starts with 0 ammo and must buy with team gold!
 	},
@@ -59,19 +59,19 @@ const ARCHETYPES := {
 		"chassis_config": "leg",
 		"robot_class": "infantry",
 		"max_hp": 150.0, # Official RMUC 2027 Lv.1 Power Priority (150 -> 400 HP)
-		"base_speed": 2.95, # Official Lv.1 60W Power Priority (2.95 -> 3.66 m/s at 100W)
+		"base_speed": 2.05, # Balanced realistic RMUC Wheel-Leg speed (2.05 -> 2.54 m/s)
 		"spin_speed": 8.0,
 		"chassis_width": 0.44,
 		"chassis_length": 0.44,
 		"chassis_height": 0.34, # taller chassis; jumps over steps & vaults tunnels
 		"can_jump": true,
-		"jump_velocity": 3.85, # peak height ~0.75m -> clears 0.20m/0.40m steps & vaults 0.56m tunnel beams
+		"jump_velocity": 3.55, # Grounded physics jump (g=15.0 up / 17.5 down -> ~0.42m peak, crisp 0.45s airtime)
 		"can_crawl_tunnel": false,
 		"heat_limit": 200.0, # Official Lv.1 Burst Priority (200 -> 400 heat pool)
 		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)
 		"fire_interval": 0.05,
 		"bullet_speed": 25.0,
-		"bullet_damage": 20.0,
+		"bullet_damage": 10.0, # Official RMUC 2027 17mm standard damage (10 HP/round)
 		"armor_glyph": "3",
 		"initial_ammo": 0, # Official RMUC 2027: Infantry starts with 0 ammo and must buy with team gold!
 	},
@@ -91,12 +91,12 @@ const TC_INC_STEP := [40.0, 20.0, 20.0, 40.0]
 const TC_DEF_BONUS := [0.0, 0.0, 0.0, 0.25, 0.50]
 
 const STANCES := {
-	"mobile": {"speed_mult": 1.28, "cooling_mult": 0.333, "def_bonus": 0.0, "vuln": 0.25, "enhanced": false},
-	"attack": {"speed_mult": 0.56, "cooling_mult": 3.0, "def_bonus": 0.0, "vuln": 0.25, "enhanced": false},
-	"defense": {"speed_mult": 0.56, "cooling_mult": 0.333, "def_bonus": 0.50, "vuln": 0.0, "enhanced": false},
-	"enh_mobile": {"speed_mult": 1.55, "cooling_mult": 0.333, "def_bonus": 0.0, "vuln": 0.25, "enhanced": true},
-	"enh_attack": {"speed_mult": 0.56, "cooling_mult": 100.0, "def_bonus": 0.0, "vuln": 0.25, "enhanced": true},
-	"enh_defense": {"speed_mult": 0.56, "cooling_mult": 0.333, "def_bonus": 0.99, "vuln": 0.0, "enhanced": true},
+	"mobile": {"speed_mult": 1.28, "speed_mult_decayed": 1.12, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": false},
+	"attack": {"speed_mult": 0.56, "speed_mult_decayed": 0.56, "cooling_mult": 3.0, "cooling_mult_decayed": 2.0, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": false},
+	"defense": {"speed_mult": 0.56, "speed_mult_decayed": 0.56, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.50, "def_bonus_decayed": 0.25, "vuln": 0.0, "enhanced": false},
+	"enh_mobile": {"speed_mult": 1.55, "speed_mult_decayed": 1.55, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": true},
+	"enh_attack": {"speed_mult": 0.56, "speed_mult_decayed": 0.56, "cooling_mult": 100.0, "cooling_mult_decayed": 100.0, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": true},
+	"enh_defense": {"speed_mult": 0.56, "speed_mult_decayed": 0.56, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.99, "def_bonus_decayed": 0.99, "vuln": 0.0, "enhanced": true},
 }
 
 func _ready() -> void:

@@ -207,6 +207,7 @@ struct Robot {
   float death_time_s = -999.0f;
   float invuln_timer = 0.0f;
   float buyback_boost = 0.0f;
+  float buyback_gun_lock = 0.0f; // Official RMUC 2027 Table 5-7: 3s buyback invuln cannot shoot
   int buyback_count = 0;
   float remote_heal_cd = 0.0f;
   int remote_heal_uses = 0;
@@ -214,6 +215,7 @@ struct Robot {
   int stance = 0; // 0:mobile, 1:attack, 2:defense, 3:enh_mobile, 4:enh_attack, 5:enh_defense
   float stance_cd = 0.0f;
   float enh_budget[3] = {15.0f, 15.0f, 15.0f};
+  float normal_stance_used[3] = {0.0f, 0.0f, 0.0f}; // Official Table 5-28: 180s cumulative decay
   int fire_intent = 0; // 0:combat, 1:siege, 2:interact
 
   float tunnel_cool_timer = 0.0f;
@@ -262,6 +264,7 @@ struct TeamState {
   float base_min_hp = 10000.0f;
   bool base_armor_open = false;
   float fortress_breach_prog = 0.0f;
+  float fortress_breach_retain = 0.0f; // Official Sec 5.6.4.9: 3s retention before decay
   float fortress_reserve_used = 0.0f;
 
   // Territories owned by team (0=red, 1=blue):
@@ -607,7 +610,7 @@ struct MatchEnv {
         team[ti].dart_accuracy = 0.0f;
       } else if (eval_dart_mode == 1) {
         team[ti].dart_enabled = true;
-        team[ti].dart_ammo_rem = 8;
+        team[ti].dart_ammo_rem = 4;
         team[ti].dart_accuracy = 0.85f;
       } else {
         float ud = rng.uniform();
@@ -617,11 +620,11 @@ struct MatchEnv {
           team[ti].dart_accuracy = 0.0f;
         } else if (ud < 0.65f) {
           team[ti].dart_enabled = true;
-          team[ti].dart_ammo_rem = 8;
+          team[ti].dart_ammo_rem = 4;
           team[ti].dart_accuracy = rng.uniform(0.30f, 0.62f);
         } else {
           team[ti].dart_enabled = true;
-          team[ti].dart_ammo_rem = 8;
+          team[ti].dart_ammo_rem = 4;
           team[ti].dart_accuracy = rng.uniform(0.72f, 0.96f);
         }
       }
@@ -985,11 +988,13 @@ struct MatchEnv {
     if (r.weakened) {
       s *= 0.72f;
     } else if (r.slot == 0) {
-      if (r.stance == 0) s *= 1.28f;
+      if (r.stance == 0) s *= (r.normal_stance_used[0] >= 180.0f) ? 1.12f : 1.28f;
       else if (r.stance == 3) s *= 1.55f;
       else s *= 0.56f;
     }
     if (r.buyback_boost > 0.0f) s *= 1.35f;
+    // Align 4-wheel spin-top translation power split with Godot 3D physics
+    if (r.can_move_spin && r.is_spinning) s *= 0.58f;
     return s;
   }
 
@@ -1001,7 +1006,7 @@ struct MatchEnv {
     bool enh_def = false;
 
     if (r.slot == 0) {
-      if (r.stance == 2) def += 0.50f;
+      if (r.stance == 2) def += (r.normal_stance_used[2] >= 180.0f) ? 0.25f : 0.50f;
       else if (r.stance == 5) enh_def = true;
       else vuln = std::max(vuln, 0.25f);
     }
@@ -1273,6 +1278,7 @@ struct MatchEnv {
           r.heat = 0.0f;
           r.respawn_timer = 0.0f;
           r.invuln_timer = 3.0f;
+          r.buyback_gun_lock = 3.0f;
           r.buyback_boost = 4.0f;
           r.buyback_count += 1;
           if (r.team == 0) ep_buybacks_r += 1;
@@ -1281,7 +1287,8 @@ struct MatchEnv {
         float cost = 50.0f + mins * 20.0f;
         if (team[r.team].gold >= cost) {
           team[r.team].gold -= cost;
-          r.hp = std::min(r.max_hp, r.hp + r.max_hp * 0.60f);
+          float lam_rh = std::clamp(1.0f - (10000.0f - team[r.team].base_hp) / 20000.0f, 0.5f, 1.0f);
+          r.hp = std::min(r.max_hp, r.hp + r.max_hp * 0.60f * lam_rh);
           r.remote_heal_cd = 30.0f;
           r.remote_heal_uses += 1;
           if (r.team == 0) ep_remote_heals_r += 1;
@@ -1695,18 +1702,19 @@ struct MatchEnv {
               ts.dart_salvo_fired = 0;
               ts.dart_fire_cd = rng.uniform(2.0f, 3.8f);
             }
-            if (ts.dart_salvo_fired < 4 && ts.dart_ammo_rem > 0) {
+            if (ts.dart_salvo_fired < 2 && ts.dart_ammo_rem > 0) {
               ts.dart_fire_cd -= dt;
               if (ts.dart_fire_cd <= 0.0f) {
-                ts.dart_fire_cd = rng.uniform(3.2f, 4.8f);
+                ts.dart_fire_cd = rng.uniform(2.2f, 3.6f);
                 ts.dart_salvo_fired += 1;
                 ts.dart_ammo_rem -= 1;
                 if (rng.uniform() < ts.dart_accuracy) {
                   int opp_t = 1 - ti;
+                  float opp_def_m = 1.0f - kTcDefBonus[std::clamp(team[opp_t].tech_core_level, 0, 4)];
                   if (team[opp_t].outpost_hp > 0.0f) {
-                    team[opp_t].outpost_hp = std::max(0.0f, team[opp_t].outpost_hp - 250.0f);
+                    team[opp_t].outpost_hp = std::max(0.0f, team[opp_t].outpost_hp - 350.0f * opp_def_m);
                   } else {
-                    team[opp_t].base_hp = std::max(0.0f, team[opp_t].base_hp - 250.0f);
+                    team[opp_t].base_hp = std::max(0.0f, team[opp_t].base_hp - 500.0f * opp_def_m);
                     team[opp_t].base_min_hp = std::min(team[opp_t].base_min_hp, team[opp_t].base_hp);
                   }
                   ts.recent_dart_hit_s = 12.0f;
@@ -1726,6 +1734,7 @@ struct MatchEnv {
         r.weakened_invuln_elapsed += dt;
       }
       if (r.buyback_boost > 0.0f) r.buyback_boost = std::max(0.0f, r.buyback_boost - dt);
+      if (r.buyback_gun_lock > 0.0f) r.buyback_gun_lock = std::max(0.0f, r.buyback_gun_lock - dt);
       if (r.remote_heal_cd > 0.0f) r.remote_heal_cd = std::max(0.0f, r.remote_heal_cd - dt);
       if (r.stance_cd > 0.0f) r.stance_cd = std::max(0.0f, r.stance_cd - dt);
       if (r.tunnel_cool_timer > 0.0f) r.tunnel_cool_timer = std::max(0.0f, r.tunnel_cool_timer - dt);
@@ -1754,10 +1763,17 @@ struct MatchEnv {
         continue;
       }
 
-      // Sentry enhanced stance 15s cap
-      if (r.slot == 0 && r.stance >= 3) {
-        r.enh_budget[r.stance - 3] = std::max(0.0f, r.enh_budget[r.stance - 3] - dt);
-        if (r.enh_budget[r.stance - 3] <= 0.0f) r.stance -= 3;
+      // Sentry enhanced stance 15s cap (+5s CD on depletion) & 180s normal-stance decay tracking
+      if (r.slot == 0) {
+        if (r.stance >= 3) {
+          r.enh_budget[r.stance - 3] = std::max(0.0f, r.enh_budget[r.stance - 3] - dt);
+          if (r.enh_budget[r.stance - 3] <= 0.0f) {
+            r.stance -= 3;
+            r.stance_cd = 5.0f;
+          }
+        } else if (r.stance >= 0 && r.stance < 3) {
+          r.normal_stance_used[r.stance] += dt;
+        }
       }
 
       // Sentry +100 free allowable ammo bank per minute
@@ -1779,7 +1795,8 @@ struct MatchEnv {
       }
       float c_mult = z_cool;
       if (r.slot == 0) {
-        float sc = (r.stance == 1) ? 3.0f : ((r.stance == 4) ? 100.0f : 0.333f);
+        float atk_c = (r.normal_stance_used[1] >= 180.0f) ? 2.0f : 3.0f;
+        float sc = (r.stance == 1) ? atk_c : ((r.stance == 4) ? 100.0f : 0.333f);
         c_mult = (sc < 1.0f) ? (z_cool * sc) : std::max(z_cool, sc);
       }
       r.heat = std::max(0.0f, r.heat - r.cooling * c_mult * dt);
@@ -1988,7 +2005,7 @@ struct MatchEnv {
 
     for (int i = 0; i < NUM_ROBOTS; ++i) {
       Robot& r = rob[i];
-      if (!r.alive || r.weakened || r.fire_intent == 2) continue;
+      if (!r.alive || r.weakened || r.buyback_gun_lock > 0.0f || r.fire_intent == 2) continue;
       float fort_res = 0.0f;
       if (is_at_own_active_fortress(r)) {
         float d_base = std::max(0.0f, 10000.0f - team[r.team].base_min_hp);
@@ -2343,19 +2360,20 @@ struct MatchEnv {
           int sole = r_in ? 0 : (b_in ? 1 : -1);
           if (sole >= 0 && sole != ts.out_owner) {
             ts.out_cap_prog += dt;
-            ts.out_reb_prog = 0.0f;
+            ts.out_reb_prog = std::max(0.0f, ts.out_reb_prog - dt);
             if (ts.out_cap_prog >= 5.0f) {
               ts.out_owner = sole;
               ts.out_cap_prog = 0.0f;
+              ts.out_reb_prog = 0.0f;
               if (sole == side && ts.outpost_hp <= 0.0f) ts.outpost_hp = 500.0f;
             }
           } else {
-            ts.out_cap_prog = 0.0f;
+            ts.out_cap_prog = std::max(0.0f, ts.out_cap_prog - dt);
             if (ts.out_owner == side && ts.outpost_hp <= 0.0f && sole == side) {
               ts.out_reb_prog += dt;
               if (ts.out_reb_prog >= 5.0f) { ts.out_reb_prog = 0.0f; ts.outpost_hp = 500.0f; }
             } else {
-              ts.out_reb_prog = 0.0f;
+              ts.out_reb_prog = std::max(0.0f, ts.out_reb_prog - dt);
             }
           }
         }
@@ -2375,7 +2393,7 @@ struct MatchEnv {
             ts.base_cap_prog += dt;
             if (ts.base_cap_prog >= 5.0f) { ts.base_owner = sole; ts.base_cap_prog = 0.0f; }
           } else {
-            ts.base_cap_prog = 0.0f;
+            ts.base_cap_prog = std::max(0.0f, ts.base_cap_prog - dt);
           }
         }
 
@@ -2397,14 +2415,20 @@ struct MatchEnv {
               }
             }
             if (breaching) {
+              ts.fortress_breach_retain = 0.0f;
               ts.fortress_breach_prog += dt;
               if (ts.fortress_breach_prog >= 10.0f) {
                 ts.fortress_breach_prog = 0.0f;
+                ts.fortress_breach_retain = 0.0f;
                 ts.base_armor_open = true;
                 if (br_idx >= 0) rob[br_idx].fortress_breaches += 1;
               }
-            } else {
-              ts.fortress_breach_prog = 0.0f; // Strict continuous occupation!
+            } else if (ts.fortress_breach_prog > 0.0f) {
+              ts.fortress_breach_retain += dt;
+              if (ts.fortress_breach_retain > 3.0f) {
+                ts.fortress_breach_prog = std::max(0.0f, ts.fortress_breach_prog - dt);
+                if (ts.fortress_breach_prog <= 0.0f) ts.fortress_breach_retain = 0.0f;
+              }
             }
           }
         }
@@ -3116,6 +3140,8 @@ struct MatchEnv {
     int prev_k[6], prev_d[6], prev_heal[3], prev_br[3];
     float prev_dd[3], prev_dt[3];
     bool prev_wk[3];
+    float prev_sen_ammo = rob[0].ammo;
+    float prev_sen_bank = rob[0].free_ammo_bank;
     for (int i = 0; i < 6; ++i) { prev_k[i] = rob[i].kills; prev_d[i] = rob[i].deaths; }
     for (int k = 0; k < 3; ++k) {
       prev_dd[k] = rob[k].dmg_dealt_robots;
@@ -3270,8 +3296,18 @@ struct MatchEnv {
                                    : (rob[k].ammo < 80.0f && rob[k].free_ammo_bank >= 40.0f);
         if (in_own_sup && (rob[k].hp >= rob[k].max_hp * 0.85f) && !need_ammo_k && rob[k].time_since_combat >= 1.5f) {
           sup_afk_pen = -0.18f;
-        } else if (k > 0 && rob[k].ammo <= 0.5f && team[0].gold >= 100.0f && !on_opp_fort_obj) {
-          sup_afk_pen = -0.08f;
+        } else if (k > 0 && rob[k].ammo <= 5.0f && team[0].gold >= 80.0f && !on_opp_fort_obj) {
+          // v14.5: stronger anti-starvation shaping for Tunnel/Leg Infantry
+          sup_afk_pen = -0.16f;
+        } else if (k == 0 && rob[0].ammo <= 15.0f && rob[0].free_ammo_bank >= 50.0f && !on_opp_fort_obj) {
+          // v14.5: stronger anti-dry-gun shaping so Sentry promptly dips to OwnSup for +100/min free ammo!
+          sup_afk_pen = -0.26f;
+        }
+        if (k == 0 && prev_sen_ammo < 140.0f) {
+          float claimed_free = std::max(0.0f, prev_sen_bank - rob[0].free_ammo_bank);
+          if (claimed_free >= 30.0f) {
+            sup_afk_pen += 0.55f * std::min(1.0f, claimed_free / 100.0f);
+          }
         }
         if ((any_ally_opp_fort || (own_active_cnt - opp_field_active_cnt >= 2)) &&
             rob[k].hp >= rob[k].max_hp * 0.65f && !need_ammo_k && rob[k].x >= 14.0f) {
@@ -3318,7 +3354,13 @@ struct MatchEnv {
           else if (rob[0].stance == 1 && s_vis_7m >= 1 && !under_pressure) stance_r += 0.10f;
         }
       }
-      float indiv = 0.45f * (dk - dd) + 0.0032f * (ddr - ddt) + cured + br + sw_pen + ram_pen + fort_prog_r + sup_afk_pen + push_sync_r + stance_r;
+      // v14.5: Physics-grounded team geometry shaping (penalize body-blocking ally firing lane, reward >=45 deg crossfire!)
+      float geom_r = 0.0f;
+      if (step_multi_shots_r > 0.05f) {
+        geom_r += 0.12f * std::min(1.0f, step_crossfire_shots_r / 1.5f);
+        geom_r -= 0.14f * std::min(1.0f, step_bodyblock_shots_r / 1.5f);
+      }
+      float indiv = 0.55f * (dk - dd) + 0.0052f * (ddr - ddt) + cured + br + sw_pen + ram_pen + fort_prog_r + sup_afk_pen + push_sync_r + stance_r + geom_r;
       red_rewards_out[k] = team_r + indiv;
     }
   }

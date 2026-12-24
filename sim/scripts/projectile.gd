@@ -127,7 +127,7 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 	if target_owner == shooter_id:
 		return false
 
-	# Authoritative front-face outward check using owner-to-plate radial vector (immune to tilt sign!)
+	# Authoritative front-face outward check (prevents rear-plate pass-through shots on robots, outposts & bases!)
 	var target_type: String = str(plate.get_meta("target_type", "robot"))
 	if target_type == "robot" and MatchRules.robots.has(target_owner):
 		var r_node: Node3D = MatchRules.robots[target_owner]
@@ -137,6 +137,10 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 			var v_horiz := Vector3(v_dir.x, 0.0, v_dir.z).normalized()
 			if v_horiz.dot(outward.normalized()) > 0.15:
 				return false # Reject rear-plate pass-through shots
+	elif target_type == "outpost" or target_type == "base":
+		var plate_n := plate.global_transform.basis.z.normalized()
+		if v_dir.length_squared() > 1e-4 and v_dir.normalized().dot(plate_n) > 0.15:
+			return false # Reject shots striking back side of building armor plate
 
 	# Planar rectangle bounds check (exact plate width/height + projectile radius)
 	var local_hit := plate.to_local(hit_pos)

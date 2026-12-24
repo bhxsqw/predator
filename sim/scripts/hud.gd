@@ -146,12 +146,12 @@ func _process(delta: float) -> void:
 	var stats: Array = []
 	if not is_ob_mode and is_instance_valid(controlled_robot):
 		var r := controlled_robot
-		stats = [r.robot_id, r.archetype, r.first_person, r.is_alive, r.weakened, int(ceil(r.respawn_timer)), int(ceil(r.invuln_timer)),
-			r.hp, r.max_hp, r.heat, r.heat_limit, r.ammo, int(r.level), int(r.xp),
-			r.spin_top_enabled, roundf(r.tunnel_cooling_timer), r.active_crossing_types.size() >= 2,
-			r.crossing_def_timer > 0.0, r.auto_aim_active, r.ext_aim_valid]
+		stats = [r.robot_id, r.archetype, r.first_person, r.is_alive, r.weakened, int(ceil(r.respawn_timer)), int(ceil(r.invuln_timer)), int(ceil(r.buyback_gun_lock_timer * 2.0)),
+			r.hp, r.max_hp, r.heat, r.heat_limit, r.overheat_active, r.ammo, int(r.level), int(r.xp),
+			r.spin_top_enabled, r.tunnel_fold_state, roundf(r.tunnel_cooling_timer), r.active_crossing_types.size() >= 2,
+			r.crossing_def_timer > 0.0, r.auto_aim_active, r.ext_aim_valid or r._player_builtin_aim_locked]
 		if r.archetype == "tunnel_sentry":
-			stats.append_array([r.stance, r.stance_cd, r.enh_budgets.enh_mobile, r.enh_budgets.enh_attack, r.enh_budgets.enh_defense])
+			stats.append_array([r.stance, r.stance_cd, r.is_stance_decayed(), int(r.sentry_free_ammo_bank), r.enh_budgets.enh_mobile, r.enh_budgets.enh_attack, r.enh_budgets.enh_defense])
 	if stats != _previous_stats:
 		_previous_stats = stats
 		status.queue_redraw()
@@ -233,17 +233,20 @@ func _draw_status() -> void:
 	_text(status, 270, y + 28, "FPV  第一人称" if r.first_person else "TPV  第三人称", 13, MINT, true, 110, HORIZONTAL_ALIGNMENT_RIGHT)
 	status.draw_line(Vector2(16, y + 41), Vector2(380, y + 41), LINE)
 	_bar(y + 63, "生命", r.hp, r.max_hp, MINT)
-	_bar(y + 88, "热量", r.heat, r.heat_limit, HEAT)
+	_bar(y + 88, "过热!" if r.overheat_active else "热量", r.heat, r.heat_limit, RED if r.overheat_active else HEAT)
 	_center(status, 307, y + 61, 83, "弹量", 12, MUTED)
 	_center(status, 307, y + 87, 83, str(r.ammo), 23, TEXT, true)
 	var bonus := "50% 连击" if r.active_crossing_types.size() >= 2 else ("25% 跨越" if r.crossing_def_timer > 0.0 else "无")
-	var mode := "锁定" if r.auto_aim_active and r.ext_aim_valid else ("保持" if r.auto_aim_active else "待机")
-	var shield_txt := ("   · 无敌 %.0fs" % r.invuln_timer) if r.invuln_timer > 0.1 else ""
-	_text(status, 16, y + 116, "小陀螺  %s       隧道冷却  %.0fs       增益  %s" % ["开" if r.spin_top_enabled else "关", r.tunnel_cooling_timer, bonus], 14, MUTED)
-	_text(status, 16, y + 139, "自瞄  V-APF + MPC    %s%s     [B]买弹 [G]回血" % [mode, shield_txt], 13, MUTED)
+	var aim_locked: bool = r.auto_aim_active and (r.ext_aim_valid or r._player_builtin_aim_locked)
+	var mode := "锁定" if aim_locked else ("搜敌" if r.auto_aim_active else "待机")
+	var shield_txt := ("   · 买活无敌禁开火 %.1fs" % r.buyback_gun_lock_timer) if r.buyback_gun_lock_timer > 0.1 else (("   · 无敌 %.0fs" % r.invuln_timer) if r.invuln_timer > 0.1 else "")
+	var spin_txt := "折叠过洞" if r.tunnel_fold_state != "normal" else ("开" if r.spin_top_enabled else "关")
+	_text(status, 16, y + 116, "底盘 %s     隧道冷却 %.0fs     增益 %s" % [spin_txt, r.tunnel_cooling_timer, bonus], 14, MUTED)
+	_text(status, 16, y + 139, "右键自瞄  %s%s     [B]买弹 [G]回血" % [mode, shield_txt], 13, MINT if aim_locked else MUTED)
 	if sentry:
-		_text(status, 16, 164, "姿态  %s   CD %.1fs     强化  M %.0f   A %.0f   D %.0f" % [
-			r.stance, r.stance_cd, r.enh_budgets.enh_mobile, r.enh_budgets.enh_attack, r.enh_budgets.enh_defense], 13, MUTED)
+		var dec_tag := "[衰减]" if r.is_stance_decayed() else ""
+		_text(status, 16, 164, "姿态 %s%s CD%.1f  弹库%d  强化 M%.0f A%.0f D%.0f" % [
+			r.stance, dec_tag, r.stance_cd, int(r.sentry_free_ammo_bank), r.enh_budgets.enh_mobile, r.enh_budgets.enh_attack, r.enh_budgets.enh_defense], 13, HEAT if dec_tag != "" else MUTED)
 
 func _bar(y: int, caption: String, value: float, maximum: float, color: Color) -> void:
 	_text(status, 16, y, caption, 13, MUTED)
@@ -290,6 +293,16 @@ func _draw_field() -> void:
 		map_background.draw_line(pos, pos + Vector2(0, MAP_SIZE.y), RED if edge == 0 else BLUE, 2)
 
 func _draw_death_banner() -> void:
+	if MatchRules.match_finished:
+		death_ctrl.draw_style_box(_panel_style, Rect2(Vector2.ZERO, death_ctrl.size))
+		var w_team: String = MatchRules.winner_team
+		var w_col := RED if w_team == "red" else (BLUE if w_team == "blue" else MINT)
+		var title := "红方胜利！" if w_team == "red" else ("蓝方胜利！" if w_team == "blue" else "比赛平局")
+		death_ctrl.draw_line(Vector2(14, 2), Vector2(death_ctrl.size.x - 14, 2), w_col, 3.0)
+		_center(death_ctrl, 0, 44, death_ctrl.size.x, title, 28, w_col, true)
+		_center(death_ctrl, 0, 80, death_ctrl.size.x, MatchRules.end_reason, 15, TEXT, true)
+		_center(death_ctrl, 0, 114, death_ctrl.size.x, "按 [F2] 打开设置返回大厅或重新开局", 14, MUTED, true)
+		return
 	if is_ob_mode or not is_instance_valid(controlled_robot):
 		return
 	var r := controlled_robot
@@ -324,7 +337,7 @@ func _draw_reticle() -> void:
 	var col := Color(0.22, 1.0, 0.45, 0.92)
 	if hit_flash_timer > 0.0:
 		col = Color(1.0, 0.20, 0.15, 1.0)
-	elif controlled_robot.auto_aim_active and controlled_robot.ext_aim_valid:
+	elif controlled_robot.auto_aim_active and (controlled_robot.ext_aim_valid or controlled_robot._player_builtin_aim_locked):
 		col = Color(0.10, 0.92, 1.0, 0.98)
 	elif controlled_robot.auto_aim_active:
 		col = Color(1.0, 0.82, 0.20, 0.92)
@@ -357,7 +370,8 @@ func _draw_minimap() -> void:
 		if r == controlled_robot:
 			var look_dir := Vector2(-sin(r.gimbal_yaw), -cos(r.gimbal_yaw))
 			minimap_ctrl.draw_line(pt, pt + look_dir * 12.0, Color(0.2, 1.0, 0.5), 2.0)
-		if r.control_mode == "rl_ai" and r.rl_target_node_idx >= 0:
-			var tpos := GameConfig.godot_to_rm(GameConfig.get_node_godot_pos_by_idx(r.rl_target_node_idx))
+		if r.control_mode == "rl_ai" and (r.rl_has_spatial_target or r.rl_target_node_idx >= 0):
+			var raw_tpos: Vector3 = r.rl_spatial_target_pos if r.rl_has_spatial_target else GameConfig.get_node_godot_pos_by_idx(r.rl_target_node_idx)
+			var tpos := GameConfig.godot_to_rm(raw_tpos)
 			var tpt := Vector2(tpos.x * sx, (GameConfig.ARENA_HEIGHT - tpos.y) * sy)
 			minimap_ctrl.draw_line(pt, tpt, Color(1.0, 0.9, 0.2, 0.7), 1.5)

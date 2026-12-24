@@ -7,8 +7,8 @@ extends Node
 @export var bridge_host: String = "127.0.0.1"
 @export var bridge_port: int = 19827
 @export var enabled: bool = true
-@export var decision_interval_s: float = 0.50 # Snappy 2 Hz baseline + event-driven urgent triggers (time-normalized in bridge!)
-@export var min_event_interval_s: float = 0.18 # Minimum debounce between event-triggered urgent re-decisions
+@export var decision_interval_s: float = 1.20 # Matches 1.5s training cadence cleanly without 2Hz micro-jitter
+@export var min_event_interval_s: float = 0.45 # Minimum debounce between event-triggered urgent re-decisions
 
 var peer: StreamPeerTCP = StreamPeerTCP.new()
 var connected: bool = false
@@ -175,8 +175,8 @@ func _tick_all_ai_robots() -> void:
 					var want := 140 if (r.ammo == 0 or rich_gold) else 100
 					MatchRules.try_buy_ammo(r, want)
 		else:
-			# Dead AI robot only needs RL decision if team can afford instant buyback
-			if float(MatchRules.team_state[r.team]["gold"]) < float(MatchRules.get_buyback_cost(r)):
+			# Dead AI robot only needs RL decision after 2.5s death pause & if team can afford instant buyback
+			if float(r.dead_elapsed) < 2.5 or float(MatchRules.team_state[r.team]["gold"]) < float(MatchRules.get_buyback_cost(r)):
 				continue
 		if enabled and connected:
 			var payload := _build_state_payload(r)
@@ -198,6 +198,13 @@ func _apply_offline_fallback(r: Node) -> void:
 		r.rl_fire_intent = "interact"
 		return
 	if r.archetype == "tunnel_sentry":
+		if r.ammo < 20 and float(r.sentry_free_ammo_bank) >= 60.0:
+			var sup_id_s := "R_SUPPLY" if r.team == "red" else "B_SUPPLY"
+			if GameConfig.node_by_id.has(sup_id_s):
+				r.rl_target_node_idx = int(GameConfig.node_by_id[sup_id_s]["idx"])
+				r.rl_target_node_name = sup_id_s
+			r.try_switch_stance("mobile")
+			return
 		_apply_fallback_patrol(r, SENTRY_FALLBACK_RED if r.team == "red" else SENTRY_FALLBACK_BLUE)
 	else:
 		if r.hp < r.max_hp * 0.35 or r.ammo < 20:
@@ -370,7 +377,7 @@ func _apply_rl_action(act: Dictionary) -> void:
 			r.rl_target_node_idx = int(act["target_node_idx"])
 	if act.has("target_node_id"):
 		r.rl_target_node_name = ptag + ":" + str(act["target_node_id"])
-	if act.has("stance") and r.archetype == "tunnel_sentry":
+	if act.has("stance") and r.archetype == "tunnel_sentry" and r.is_alive and r.tunnel_fold_state == "normal":
 		r.try_switch_stance(str(act["stance"]))
 	if act.has("fire_intent"):
 		r.rl_fire_intent = str(act["fire_intent"])
