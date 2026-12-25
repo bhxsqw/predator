@@ -1,10 +1,13 @@
 param(
-    [string]$V10Dir = "D:\RM-Predator\core\pretrained\v14_4_showmatch"
+    [string]$V10Dir = "D:\RM-Predator\core\pretrained\v15_rmuc2027_real"
 )
 $ErrorActionPreference = "Stop"
 $env:KMP_DUPLICATE_LIB_OK = "TRUE"
 $simRoot = Split-Path -Parent $PSScriptRoot
-$godotExe = Join-Path $simRoot "tools\Godot_v4.3-stable_win64.exe"
+$godotExe = Join-Path $simRoot "tools\Godot_v4.3-stable_win64_console.exe"
+if (-not (Test-Path $godotExe)) {
+    $godotExe = Join-Path $simRoot "tools\Godot_v4.3-stable_win64.exe"
+}
 $bridgePy = Join-Path $simRoot "bridges\rl_sentry_bridge.py"
 $pythonExe = "D:\anaconda\python.exe"
 if (-not (Test-Path $pythonExe)) { $pythonExe = "python" }
