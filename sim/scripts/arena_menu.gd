@@ -1,12 +1,12 @@
 extends RefCounted
 ## Lobby and settings presentation. The game controller owns all match callbacks.
 
-const INK := Color("0a1017")
-const PAPER := Color("f4f6f4")
-const MUTED := Color("a2b1bd")
-const LINE := Color("34434f")
-const MINT := Color("66edcc")
-const SURFACE := Color("15202c")
+const INK := Color("09111a")
+const PAPER := Color("f5f8fb")
+const MUTED := Color("9cb3c7")
+const LINE := Color("33485c")
+const MINT := Color("4ef2c8")
+const SURFACE := Color("13202e")
 const ROLE_NAMES := ["轮腿步兵", "隧道步兵", "隧道哨兵", "自由观战"]
 const ROLE_ICONS := [
 	"M4 16h3l3-6h5l3 6h2 M7 16l4 3m6-3-4 3 M8 6h8l1 4H7z M12 6V3 M6 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M22 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
@@ -33,6 +33,7 @@ var _local: VBoxContainer
 var _network: VBoxContainer
 var _seats: Array[Button] = []
 var _back: Button
+var _rematch: Button
 var _group := ButtonGroup.new()
 var _icons := {}
 var _regular := SystemFont.new()
@@ -43,13 +44,22 @@ var _view_tween: Tween
 var _plan_weight := 0.0
 
 func _init() -> void:
-	_regular.font_names = ["Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "WenQuanYi Micro Hei"]
-	_bold.font_names = _regular.font_names
+	var cjk_stack := PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei"])
+	_regular.font_names = cjk_stack
+	_regular.font_weight = 500
+	_regular.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+	_regular.hinting = TextServer.HINTING_LIGHT
+	_bold.font_names = cjk_stack
 	_bold.font_weight = 700
-	_display.font_names = ["Lato", "Arial"]
+	_bold.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+	_bold.hinting = TextServer.HINTING_LIGHT
+	_display.font_names = PackedStringArray(["Bahnschrift", "Segoe UI", "Lato", "Arial"])
 	_display.font_weight = 900
 	_display.font_italic = true
-	_mono.font_names = ["JetBrains Mono", "DejaVu Sans Mono", "Consolas"]
+	_display.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+	_mono.font_names = PackedStringArray(["Consolas", "JetBrains Mono", "DejaVu Sans Mono"])
+	_mono.font_weight = 600
+	_mono.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
 
 func _icon(path: String, px := 20) -> Texture2D:
 	var key := path + str(px)
@@ -208,8 +218,8 @@ func build_lobby(host: Node) -> void:
 	_field_footer()
 	var panel := _column(_root, 0)
 	_dock(panel, Vector2(0, 0.5), Vector2(62, -288))
-	panel.size.x = 378
-	_label(panel, "对战大厅", 40, PAPER, _bold)
+	panel.size.x = 396
+	_label(panel, "对战大厅", 42, PAPER, _bold)
 	_space(panel, 24)
 	var modes := _row(panel, 8)
 	var group := ButtonGroup.new()
@@ -257,8 +267,8 @@ func build_lobby(host: Node) -> void:
 	join.pressed.connect(host._on_join_lan)
 	_label(_network, "局域网端口  19826", 14, MUTED)
 	host.status_lbl = _label(_root, "", 15, MUTED)
-	_dock(host.status_lbl, Vector2(0, 1), Vector2(62, -129))
-	host.status_lbl.size = Vector2(383, 62)
+	_dock(host.status_lbl, Vector2(0, 1), Vector2(62, -121))
+	host.status_lbl.size = Vector2(442, 48)
 	host.status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lan_tab.toggled.connect(func(lan: bool) -> void:
 		_local.visible = not lan
@@ -423,8 +433,8 @@ func build_settings(host: Node) -> void:
 	_space(col, 4)
 	_label(col, "算法模块", 16, MINT, _bold)
 	var modules := _row(col)
-	host.chk_rl = _check(modules, "RL 哨兵  v8.0")
-	host.chk_aim = _check(modules, "视觉自瞄")
+	host.chk_rl = _check(modules, "RL 协同决策  v15.1")
+	host.chk_aim = _check(modules, "外置视觉自瞄")
 	host.lbl_hit_rate = _label(col, "", 16)
 	host.slider_hit_rate = _slider(col, 0.20, 0.85, 0.01)
 	host.slider_hit_rate.value_changed.connect(func(v: float) -> void:
@@ -436,9 +446,12 @@ func build_settings(host: Node) -> void:
 	var flex := Control.new()
 	flex.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(flex)
-	var buttons := _row(col, 14)
+	var buttons := _row(col, 12)
 	_back = _button(buttons, "返回大厅", "", "subtle")
 	_back.pressed.connect(host._return_to_lobby)
+	_rematch = _button(buttons, "重新开局 (F5)", "", "")
+	_rematch.custom_minimum_size.x = 136
+	_rematch.pressed.connect(host._restart_current_match)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	buttons.add_child(spacer)
@@ -447,8 +460,10 @@ func build_settings(host: Node) -> void:
 	apply.custom_minimum_size.x = 154
 	apply.pressed.connect(host._apply_and_close_settings)
 	host.settings_layer.visibility_changed.connect(func() -> void:
-		_back.visible = not host.lobby_layer.visible
-		_root.visible = not host.settings_layer.visible
+		var in_match: bool = not bool(host.lobby_layer.visible)
+		_back.visible = in_match
+		_rematch.visible = in_match and not NetworkManager.is_lan_active
+		_root.visible = not bool(host.settings_layer.visible)
 	)
 
 func _check(parent: Node, txt: String) -> CheckBox:

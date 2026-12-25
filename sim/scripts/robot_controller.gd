@@ -120,6 +120,13 @@ var tunnel_fold_alpha: float = 0.0
 var _gimbal_base_y: float = 0.18
 var _landing_jump_lock: float = 0.0
 var _was_on_floor_prev: bool = true
+var _jump_buffer_timer: float = 0.0
+var _coyote_timer: float = 0.0
+var _prev_horiz_vel: Vector3 = Vector3.ZERO
+var _susp_pitch: float = 0.0
+var _susp_roll: float = 0.0
+var _muzzle_flash_timer: float = 0.0
+var _recoil_offset: float = 0.0
 var _player_builtin_aim_locked: bool = false
 var _player_locked_target_id: String = ""
 var _player_aim_fire_window_ok: bool = true
@@ -139,11 +146,24 @@ var net_target_gimbal_yaw: float = 0.0
 var net_target_gimbal_pitch: float = 0.0
 
 # Scene child references
+static var _label_3d_font: SystemFont = null
+const STANCE_CN := {
+	"mobile": "机动",
+	"attack": "进攻",
+	"defense": "防御",
+	"enh_mobile": "强机动",
+	"enh_attack": "强进攻",
+	"enh_defense": "强防御",
+}
 var chassis_visual: Node3D
 var leg_struts: Array = []
+var wheel_nodes: Array = []
 var gimbal_yaw_node: Node3D
 var gimbal_pitch_node: Node3D
+var barrel_visual: Node3D
 var muzzle_node: Node3D
+var muzzle_flash: MeshInstance3D
+var lidar_rotor: Node3D
 var aim_cam_anchor: Node3D
 var cam_fpv: Camera3D
 var cam_tpv: Camera3D
@@ -218,10 +238,14 @@ func _build_visual_and_collision() -> void:
 	var built: Dictionary = MESH_BUILDER.build_robot_visuals(self, archetype, team, spec)
 	chassis_visual = built["chassis_visual"]
 	leg_struts = built["leg_struts"]
+	wheel_nodes = built.get("wheel_nodes", [])
 	armor_plates = built["armor_plates"]
 	gimbal_yaw_node = built["gimbal_yaw_node"]
 	gimbal_pitch_node = built["gimbal_pitch_node"]
+	barrel_visual = built.get("barrel_visual", null)
 	muzzle_node = built["muzzle_node"]
+	muzzle_flash = built.get("muzzle_flash", null)
+	lidar_rotor = built.get("lidar_rotor", null)
 	_gimbal_base_y = gimbal_yaw_node.position.y
 	if bool(spec["can_crawl_tunnel"]):
 		# Upright combat turret height; rolls & folds down cleanly before entering <260mm tunnels!
@@ -234,30 +258,38 @@ func _build_visual_and_collision() -> void:
 	aim_cam_anchor.position = Vector3(0.0, 0.045, 0.0)
 	gimbal_pitch_node.add_child(aim_cam_anchor)
 
-	# First-Person Operator Camera (immersive cockpit view with barrel sightline)
+	# First-Person Operator Camera (positioned cleanly ahead of coaxial housing for sleek, glare-free barrel sightline!)
 	cam_fpv = Camera3D.new()
-	cam_fpv.position = Vector3(0.0, 0.095, -0.02)
-	cam_fpv.fov = 68.0
+	cam_fpv.position = Vector3(0.0, 0.092, -0.175)
+	cam_fpv.fov = 72.0
+	cam_fpv.near = 0.05
 	cam_fpv.current = false
 	gimbal_pitch_node.add_child(cam_fpv)
 
 	# Third-Person Chase Camera (mounted under gimbal_pitch_node so vertical mouse look works in TPV too!)
 	cam_tpv = Camera3D.new()
-	cam_tpv.position = Vector3(0.0, 0.72, 1.75)
-	cam_tpv.rotation.x = deg_to_rad(-14.0)
-	cam_tpv.fov = 74.0
+	cam_tpv.position = Vector3(0.0, 0.68, 1.68)
+	cam_tpv.rotation.x = deg_to_rad(-13.0)
+	cam_tpv.fov = 72.0
 	cam_tpv.current = false
 	gimbal_pitch_node.add_child(cam_tpv)
 
-	# Floating 3D Status Label (layer 2 -> visible to player/OB cameras, invisible to industrial AimCamera!)
+	# Floating 3D Tactical Callsign Plate (layer 2 -> visible to player/OB cameras, invisible to AimCamera!)
+	if _label_3d_font == null:
+		_label_3d_font = SystemFont.new()
+		_label_3d_font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"])
+		_label_3d_font.font_weight = 700
 	hp_label_3d = Label3D.new()
 	hp_label_3d.layers = 2
 	hp_label_3d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	hp_label_3d.position = Vector3(0.0, h + 0.28, 0.0)
+	hp_label_3d.position = Vector3(0.0, h + 0.30, 0.0)
 	hp_label_3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	hp_label_3d.font_size = 24
-	hp_label_3d.pixel_size = 0.004
-	hp_label_3d.modulate = accent_col
+	hp_label_3d.font = _label_3d_font
+	hp_label_3d.font_size = 22
+	hp_label_3d.pixel_size = 0.0034
+	hp_label_3d.outline_size = 9
+	hp_label_3d.outline_modulate = Color(0.03, 0.05, 0.08, 0.94)
+	hp_label_3d.modulate = Color(1.0, 0.44, 0.48) if team == "red" else Color(0.42, 0.76, 1.0)
 	add_child(hp_label_3d)
 
 	# NavigationAgent3D (Layer 1 = wheeled/tunnel paths; Layer 2 = wheel-leg step/vantage jump-links!)
@@ -370,11 +402,17 @@ func _physics_process(delta: float) -> void:
 	visible = true
 
 	var on_floor_now := is_on_floor()
-	if on_floor_now and not _was_on_floor_prev:
-		_landing_jump_lock = 0.15
+	if on_floor_now:
+		_coyote_timer = 0.08
+		if not _was_on_floor_prev:
+			_landing_jump_lock = 0.14
+	else:
+		_coyote_timer = maxf(0.0, _coyote_timer - delta)
 	_was_on_floor_prev = on_floor_now
 	if _landing_jump_lock > 0.0:
 		_landing_jump_lock = maxf(0.0, _landing_jump_lock - delta)
+	if _jump_buffer_timer > 0.0:
+		_jump_buffer_timer = maxf(0.0, _jump_buffer_timer - delta)
 
 	_update_tunnel_fold(delta)
 
@@ -399,11 +437,65 @@ func _physics_process(delta: float) -> void:
 	if archetype == "leg_infantry":
 		var target_scale := 1.0
 		if not is_on_floor():
-			target_scale = 1.24 if velocity.y > 0.4 else 0.86 # Tuck legs near apex/descent for realistic step clearing
+			target_scale = 1.24 if velocity.y > 0.4 else 0.86
 		elif _landing_jump_lock > 0.08:
-			target_scale = 0.78 # Crisp landing shock-absorber compression
+			target_scale = 0.78
 		for strut in leg_struts:
 			strut.scale.y = lerpf(strut.scale.y, target_scale, minf(1.0, delta * 16.0))
+
+	_update_visual_physics_fx(delta)
+
+func _update_visual_physics_fx(delta: float) -> void:
+	## Zero-overhead visual physics dynamics: wheel roll, suspension pitch/roll, Sentry LiDAR spin, muzzle flash & barrel recoil!
+	if DisplayServer.get_name() == "headless":
+		return
+	var horiz_vel := Vector3(velocity.x, 0.0, velocity.z)
+	var dt := maxf(delta, 0.001)
+	var horiz_acc := (horiz_vel - _prev_horiz_vel) / dt
+	_prev_horiz_vel = horiz_vel
+
+	if is_instance_valid(chassis_visual):
+		var c_basis := chassis_visual.global_transform.basis
+		var c_fwd := Vector3(-c_basis.z.x, 0.0, -c_basis.z.z).normalized()
+		var c_right := Vector3(c_basis.x.x, 0.0, c_basis.x.z).normalized()
+
+		# 1. Subtle spring-damped chassis suspension pitch (accel squat / brake dive) & cornering roll
+		var max_tilt := deg_to_rad(3.6 if archetype == "leg_infantry" else 1.8)
+		var fwd_acc := clampf(horiz_acc.dot(c_fwd), -12.0, 12.0)
+		var lat_acc := clampf(horiz_acc.dot(c_right), -12.0, 12.0)
+		var tgt_pitch := clampf(fwd_acc * 0.0045, -max_tilt, max_tilt) if not spin_top_enabled else 0.0
+		var tgt_roll := clampf(-lat_acc * 0.0040, -max_tilt, max_tilt) if not spin_top_enabled else 0.0
+		_susp_pitch = lerpf(_susp_pitch, tgt_pitch, minf(1.0, delta * 14.0))
+		_susp_roll = lerpf(_susp_roll, tgt_roll, minf(1.0, delta * 14.0))
+		chassis_visual.rotation.x = _susp_pitch
+		chassis_visual.rotation.z = _susp_roll
+
+		# 2. Physical wheel rotation matching linear travel + spin-top tangential speed
+		var linear_fwd := horiz_vel.dot(c_fwd)
+		var spin_tangential := (float(spec["spin_speed"]) * 0.22) if spin_top_enabled else 0.0
+		for i in range(wheel_nodes.size()):
+			var wn: Node3D = wheel_nodes[i]
+			if is_instance_valid(wn):
+				var wr := maxf(0.04, float(wn.get_meta("wheel_r", 0.065)))
+				var side_sign := 1.0 if wn.position.x >= 0.0 else -1.0
+				var wheel_v := linear_fwd + side_sign * spin_tangential
+				wn.rotate_x(-(wheel_v / wr) * delta)
+
+	# 3. Sentry Livox MID-360 optical scanner spin
+	if is_instance_valid(lidar_rotor):
+		lidar_rotor.rotate_y(16.0 * delta)
+
+	# 4. Muzzle flash & barrel recoil recovery
+	if _muzzle_flash_timer > 0.0:
+		_muzzle_flash_timer = maxf(0.0, _muzzle_flash_timer - delta)
+		if _muzzle_flash_timer <= 0.0 and is_instance_valid(muzzle_flash):
+			muzzle_flash.visible = false
+	if _recoil_offset > 0.0002:
+		_recoil_offset = lerpf(_recoil_offset, 0.0, minf(1.0, delta * 26.0))
+		if is_instance_valid(barrel_visual):
+			barrel_visual.position.z = _recoil_offset
+	elif is_instance_valid(barrel_visual) and barrel_visual.position.z != 0.0:
+		barrel_visual.position.z = 0.0
 
 func _update_timers_and_heat(delta: float) -> void:
 	if invuln_timer > 0.0:
@@ -514,6 +606,8 @@ func _step_player(delta: float) -> void:
 
 	var want_move := move_in.length_squared() > 0.001
 	var want_jump := Input.is_key_pressed(KEY_SPACE)
+	if want_jump:
+		_jump_buffer_timer = 0.12
 	# Official wheel-leg physics: 2-wheel-leg robots CANNOT translate or jump while spinning in place,
 	# and leaving spin triggers a 1.20s mechanical spin-down / re-stabilization lockout!
 	if archetype == "leg_infantry":
@@ -546,18 +640,33 @@ func _step_player(delta: float) -> void:
 		var right := Vector3(cos(gimbal_yaw), 0.0, -sin(gimbal_yaw))
 		move_dir = (right * move_in.x - fwd * move_in.y).normalized()
 
-	var accel_rate := 8.0 if is_on_floor() else ((2.6 if want_move else 0.4) if bool(spec["can_jump"]) else 0.6)
-	velocity.x = lerpf(velocity.x, move_dir.x * speed, minf(1.0, delta * accel_rate))
-	velocity.z = lerpf(velocity.z, move_dir.z * speed, minf(1.0, delta * accel_rate))
+	# Responsive esports chassis feel: crisp motor acceleration (11.5/s), counter-strafe snap (15.5/s), and tight regenerative braking (16.5/s)!
+	var target_vx := move_dir.x * speed
+	var target_vz := move_dir.z * speed
+	var accel_rate := 0.6
+	if is_on_floor():
+		if not want_move or leg_spin_locked:
+			accel_rate = 16.5
+		else:
+			var cur_h := Vector2(velocity.x, velocity.z)
+			var tgt_h := Vector2(target_vx, target_vz)
+			accel_rate = 15.5 if (cur_h.length_squared() > 0.15 and cur_h.dot(tgt_h) < 0.0) else 11.5
+	elif bool(spec["can_jump"]):
+		accel_rate = 3.2 if want_move else 0.45
+	velocity.x = lerpf(velocity.x, target_vx, minf(1.0, delta * accel_rate))
+	velocity.z = lerpf(velocity.z, target_vz, minf(1.0, delta * accel_rate))
 
 	var standing_on_robot := _is_standing_on_robot()
 	var leg_jump_locked := leg_spin_locked or (archetype == "leg_infantry" and leg_spin_down_timer > 0.0) or _landing_jump_lock > 0.0 or standing_on_robot
-	if not is_on_floor():
+	var can_takeoff := is_on_floor() or _coyote_timer > 0.0
+	if not leg_jump_locked and bool(spec["can_jump"]) and (want_jump or _jump_buffer_timer > 0.0) and can_takeoff and jump_cd <= 0.0:
+		velocity.y = float(spec["jump_velocity"])
+		jump_cd = 0.52
+		_jump_buffer_timer = 0.0
+		_coyote_timer = 0.0
+	elif not is_on_floor():
 		var grav := 14.5 if velocity.y > 0.0 else 18.0
 		velocity.y -= grav * delta
-	elif not leg_jump_locked and bool(spec["can_jump"]) and want_jump and jump_cd <= 0.0:
-		velocity.y = float(spec["jump_velocity"])
-		jump_cd = 0.55
 
 	move_and_slide()
 	_resolve_realistic_collisions()
@@ -1868,6 +1977,14 @@ func spawn_projectile(spawn_pos: Vector3, vel: Vector3, is_auth: bool) -> void:
 	p.authoritative = is_auth
 	get_tree().current_scene.add_child(p)
 	p.global_position = spawn_pos
+	if DisplayServer.get_name() != "headless":
+		_recoil_offset = 0.025
+		if is_instance_valid(barrel_visual):
+			barrel_visual.position.z = _recoil_offset
+		if is_instance_valid(muzzle_flash):
+			muzzle_flash.visible = true
+			muzzle_flash.rotation.z = randf() * TAU
+			_muzzle_flash_timer = 0.036
 
 func is_stance_decayed() -> bool:
 	return archetype == "tunnel_sentry" and normal_stance_used.has(stance) and float(normal_stance_used[stance]) >= 180.0
@@ -2235,15 +2352,37 @@ func _check_tunnel_buff_crossing() -> void:
 			active_crossing_types["highland"] = true
 			crossing_def_timer = maxf(crossing_def_timer, 30.0)
 
+func _friendly_callsign() -> String:
+	var side_cn := "红" if team == "red" else "蓝"
+	match archetype:
+		"leg_infantry":
+			return "%s3·轮腿" % side_cn
+		"tunnel_infantry":
+			return "%s4·步兵" % side_cn
+		"tunnel_sentry":
+			return "%s7·哨兵" % side_cn
+		_:
+			return robot_id
+
 func _update_hp_label() -> void:
 	if not is_instance_valid(hp_label_3d):
 		return
-	var wk_tag := " [虚弱]" if weakened else (" [买活无敌]" if buyback_gun_lock_timer > 0.1 else "")
-	var lv_tag := (" [Lv.%d]" % level) if archetype != "tunnel_sentry" else ""
-	var st_tag := (" [" + stance + "]") if archetype == "tunnel_sentry" else ""
-	var fold_tag := " [倒云台过洞]" if tunnel_fold_state != "normal" else ""
-	var tgt_tag := (" -> " + rl_target_node_name) if (control_mode == "rl_ai" and rl_target_node_name != "") else ""
-	var next_txt := "%s%s%s%s%s%s\nHP %d/%d" % [robot_id, lv_tag, wk_tag, st_tag, fold_tag, tgt_tag, int(hp), int(max_hp)]
+	# Hide floating 3D plate on the locally driven robot so it never blocks TPV/FPV crosshair!
+	var hide_self: bool = (control_mode == "player") and (is_instance_valid(cam_fpv) and (cam_fpv.current or (is_instance_valid(cam_tpv) and cam_tpv.current)))
+	hp_label_3d.visible = not hide_self
+	if hide_self:
+		return
+	var wk_tag := " · 虚弱" if weakened else (" · 买活无敌" if buyback_gun_lock_timer > 0.1 else "")
+	var lv_tag := (" Lv.%d" % level) if archetype != "tunnel_sentry" else ""
+	var st_cn: String = STANCE_CN.get(stance, stance)
+	var st_tag := (" [%s]" % st_cn) if archetype == "tunnel_sentry" else ""
+	var fold_tag := " [过洞]" if tunnel_fold_state != "normal" else ""
+	var show_dbg: bool = false
+	var arena: Node = get_tree().current_scene.get_node_or_null("Arena") if is_instance_valid(get_tree().current_scene) else null
+	if is_instance_valid(arena) and "show_node_debug" in arena:
+		show_dbg = bool(arena.show_node_debug)
+	var tgt_tag := (" -> " + rl_target_node_name) if (show_dbg and control_mode == "rl_ai" and rl_target_node_name != "") else ""
+	var next_txt := "%s%s%s%s%s%s\n%d / %d HP" % [_friendly_callsign(), lv_tag, st_tag, wk_tag, fold_tag, tgt_tag, int(hp), int(max_hp)]
 	if next_txt != _last_hp_label_text:
 		_last_hp_label_text = next_txt
 		hp_label_3d.text = next_txt

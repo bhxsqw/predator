@@ -59,39 +59,50 @@ func _setup_environment() -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.06, 0.09, 0.15)
-	sky_mat.sky_horizon_color = Color(0.14, 0.18, 0.25)
-	sky_mat.ground_bottom_color = Color(0.04, 0.05, 0.07)
-	sky_mat.ground_horizon_color = Color(0.10, 0.12, 0.16)
+	sky_mat.sky_top_color = Color(0.10, 0.16, 0.26)
+	sky_mat.sky_horizon_color = Color(0.24, 0.32, 0.44)
+	sky_mat.ground_bottom_color = Color(0.08, 0.10, 0.14)
+	sky_mat.ground_horizon_color = Color(0.18, 0.22, 0.30)
 	sky.sky_material = sky_mat
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_white = 1.15
 	env.glow_enabled = false
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("b1c1d5")
-	env.ambient_light_energy = 0.31
+	# Sky-based ambient + reflection prevents dark PBR metals from crushing to pure black in gl_compatibility!
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_sky_contribution = 0.75
+	env.ambient_light_color = Color("c8d8ec")
+	env.ambient_light_energy = 0.56
 	world_env.environment = env
 	add_child(world_env)
 
-	# Stadium overhead key light (2-split shadow cascade covers the 28x15m field crisply at 2x speed!)
+	# Stadium overhead key light (2-split shadow cascade covers the 28x15m field crisply)
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-58.0, 32.0, 0.0)
+	sun.rotation_degrees = Vector3(-56.0, 34.0, 0.0)
 	sun.light_color = Color(1.0, 0.98, 0.95)
-	sun.light_energy = 1.02
+	sun.light_energy = 1.08
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 48.0
-	sun.shadow_blur = 1.4
+	sun.shadow_blur = 1.3
 	sun.shadow_enabled = true
 	add_child(sun)
 
-	# Cool fill rim light so shadows are crisp, never muddy black
+	# Cool stadium rim/fill light so shadows and dark alloy panels stay crisp & three-dimensional
 	var fill := DirectionalLight3D.new()
-	fill.rotation_degrees = Vector3(-35.0, -145.0, 0.0)
-	fill.light_color = Color(0.65, 0.80, 1.0)
-	fill.light_energy = 0.20
+	fill.rotation_degrees = Vector3(-38.0, -146.0, 0.0)
+	fill.light_color = Color(0.72, 0.86, 1.0)
+	fill.light_energy = 0.44
 	fill.shadow_enabled = false
 	add_child(fill)
+
+	# Subtle upward floor-bounce fill so wheel-leg linkages & under-chassis details are clearly legible
+	var bounce := DirectionalLight3D.new()
+	bounce.rotation_degrees = Vector3(24.0, 118.0, 0.0)
+	bounce.light_color = Color(0.76, 0.82, 0.92)
+	bounce.light_energy = 0.20
+	bounce.shadow_enabled = false
+	add_child(bounce)
 
 func _setup_subsystems() -> void:
 	arena_node = Node3D.new()
@@ -202,9 +213,9 @@ func _return_to_lobby() -> void:
 func _refresh_lobby_status() -> void:
 	if not is_instance_valid(status_lbl):
 		return
-	var rl_txt := "开" if AppSettings.enable_rl_bridge else "关"
-	var aim_txt := "开" if AppSettings.enable_auto_aim else "关"
-	status_lbl.text = "%s     /     RL 决策(哨兵+步兵)  %s     /     视觉自瞄  %s" % [
+	var rl_txt := "开启" if AppSettings.enable_rl_bridge else "关闭"
+	var aim_txt := "开启" if AppSettings.enable_auto_aim else "关闭"
+	status_lbl.text = "视角: %s   ·   RL协同决策: %s   ·   外置自瞄: %s" % [
 		"第一人称" if AppSettings.default_fpv else "第三人称", rl_txt, aim_txt
 	]
 
@@ -217,6 +228,12 @@ func _selected_archetype() -> String:
 		1: return "tunnel_infantry"
 		2: return "tunnel_sentry"
 		_: return "ob"
+
+func _restart_current_match() -> void:
+	if lobby_layer.visible or NetworkManager.is_lan_active:
+		return
+	settings_layer.visible = false
+	_on_start_singleplayer()
 
 func _on_start_singleplayer() -> void:
 	NetworkManager.shutdown()
@@ -465,6 +482,9 @@ func _input(event: InputEvent) -> void:
 				hud_node.toggle_help()
 			KEY_F4:
 				arena_node.toggle_node_debug()
+			KEY_F5:
+				if not NetworkManager.is_lan_active:
+					_restart_current_match()
 			KEY_F3:
 				if is_ob_mode and not is_instance_valid(controlled_robot):
 					if local_test_robots.is_empty():

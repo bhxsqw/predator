@@ -48,6 +48,7 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
 		"outpost_hp": 1000.0, "outpost_owner": team_name, "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
+		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": cap_lv,
 		"tech_core_time_mult": time_mult, "tech_core_fail_scale": fail_scale,
 		"tech_core_attempt_jitter": randf_range(0.85, 1.18),
@@ -77,6 +78,7 @@ var team_state := {
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
 		"outpost_hp": 1000.0, "outpost_owner": "red", "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
+		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": 2,
 		"tech_core_time_mult": 1.0, "tech_core_fail_scale": 1.0,
 		"tech_core_attempt_jitter": 1.0,
@@ -103,6 +105,7 @@ var team_state := {
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
 		"outpost_hp": 1000.0, "outpost_owner": "blue", "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
+		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": 2,
 		"tech_core_time_mult": 1.0, "tech_core_fail_scale": 1.0,
 		"tech_core_attempt_jitter": 1.0,
@@ -336,15 +339,17 @@ func _step_radar_vuln_and_darts(delta: float) -> void:
 							var ots: Dictionary = team_state[opp_key]
 							var opp_def_mult: float = 1.0 - get_tech_core_def_bonus(opp_key)
 							if float(ots.get("outpost_hp", 0.0)) > 0.0:
-								var d_dmg := 350.0 * opp_def_mult
+								var d_dmg := minf(float(ots["outpost_hp"]), 350.0 * opp_def_mult)
 								ots["outpost_hp"] = maxf(0.0, float(ots["outpost_hp"]) - d_dmg)
+								ts["total_damage"] = float(ts.get("total_damage", 0.0)) + d_dmg
 								ots["outpost_buff_disabled_s"] = 30.0
 								if float(ots["outpost_hp"]) <= 0.0:
 									ots["outpost_ever_destroyed"] = true
 								emit_signal("econ_notice", "", "%s飞镖命中%s前哨站! (-%.0f HP, 增益禁用30s, 剩余 %.0f)" % [t_lbl, o_lbl, d_dmg, float(ots["outpost_hp"])], true)
 							else:
-								var b_dmg := 500.0 * opp_def_mult
+								var b_dmg := minf(float(ots["base_hp"]), 500.0 * opp_def_mult)
 								ots["base_hp"] = maxf(0.0, float(ots["base_hp"]) - b_dmg)
+								ts["total_damage"] = float(ts.get("total_damage", 0.0)) + b_dmg
 								ots["base_min_hp"] = minf(float(ots.get("base_min_hp", 10000.0)), float(ots["base_hp"]))
 								ots["base_buff_disabled_s"] = 30.0
 								ots["base_armor_temp_open_s"] = 30.0
@@ -832,6 +837,13 @@ func _finish_match_by_ko(win_team: String, reason: String) -> void:
 	var w_lbl := "红方胜利" if win_team == "red" else "蓝方胜利"
 	emit_signal("econ_notice", "", "比赛结束！%s (%s)" % [w_lbl, reason], true)
 
+func _get_team_alive_robot_hp(t_key: String) -> float:
+	var s := 0.0
+	for r in robots.values():
+		if is_instance_valid(r) and r.team == t_key and r.is_alive:
+			s += float(r.hp)
+	return s
+
 func _finish_match_by_timeout() -> void:
 	if match_finished:
 		return
@@ -843,20 +855,30 @@ func _finish_match_by_timeout() -> void:
 	var b_ctrl := float(team_state["blue"].get("control", 0.0))
 	var r_out := float(team_state["red"].get("outpost_hp", 0.0))
 	var b_out := float(team_state["blue"].get("outpost_hp", 0.0))
-	# Official RMUC 2027 Timeout Victory Order (matches C++ RL engine):
-	# 1) Control Points (占点积分) -> 2) Remaining Base HP -> 3) Remaining Outpost HP -> Draw
+	var r_dmg := float(team_state["red"].get("total_damage", 0.0))
+	var b_dmg := float(team_state["blue"].get("total_damage", 0.0))
+	var r_rhp := _get_team_alive_robot_hp("red")
+	var b_rhp := _get_team_alive_robot_hp("blue")
+	# Official RMUC 2027 Timeout Victory & Tie-Breaker Hierarchy:
+	# 1) Control Points -> 2) Remaining Base HP -> 3) Remaining Outpost HP -> 4) Total Team Attack Damage -> 5) Remaining Robot HP -> Draw
 	if absf(r_ctrl - b_ctrl) > 1.0:
 		winner_team = "red" if r_ctrl > b_ctrl else "blue"
-		end_reason = "时间到 · 控制区占点积分判定 (%d vs %d)" % [int(r_ctrl), int(b_ctrl)]
+		end_reason = "时间到 · 控制区占点积分领先 (%d vs %d)" % [int(round(r_ctrl)), int(round(b_ctrl))]
 	elif absf(r_base - b_base) > 0.5:
 		winner_team = "red" if r_base > b_base else "blue"
-		end_reason = "时间到 · 基地剩余血量判定 (%d vs %d)" % [int(r_base), int(b_base)]
+		end_reason = "时间到 · 基地剩余血量领先 (%d vs %d)" % [int(round(r_base)), int(round(b_base))]
 	elif absf(r_out - b_out) > 0.5:
 		winner_team = "red" if r_out > b_out else "blue"
-		end_reason = "时间到 · 前哨站血量判定 (%d vs %d)" % [int(r_out), int(b_out)]
+		end_reason = "时间到 · 前哨站剩余血量领先 (%d vs %d)" % [int(round(r_out)), int(round(b_out))]
+	elif absf(r_dmg - b_dmg) > 0.5:
+		winner_team = "red" if r_dmg > b_dmg else "blue"
+		end_reason = "时间到 · 全队累计总伤害领先 (%d vs %d)" % [int(round(r_dmg)), int(round(b_dmg))]
+	elif absf(r_rhp - b_rhp) > 0.5:
+		winner_team = "red" if r_rhp > b_rhp else "blue"
+		end_reason = "时间到 · 场上存活总血量领先 (%d vs %d)" % [int(round(r_rhp)), int(round(b_rhp))]
 	else:
 		winner_team = "draw"
-		end_reason = "时间到 · 各项数据持平 (平局)"
+		end_reason = "时间到 · 全部赛事指标完全持平 (平局)"
 	var w_lbl := "红方胜利" if winner_team == "red" else ("蓝方胜利" if winner_team == "blue" else "平局")
 	emit_signal("econ_notice", "", "比赛结束！%s (%s)" % [w_lbl, end_reason], true)
 
@@ -864,6 +886,11 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 	if not is_authority() or match_finished:
 		return
 	var attacker: Node = robots.get(attacker_id, null)
+	var atk_team := ""
+	if is_instance_valid(attacker):
+		atk_team = str(attacker.team)
+	elif target_team in ["red", "blue"]:
+		atk_team = "blue" if target_team == "red" else "red"
 	var dealt_dmg: float = 0.0
 	match target_type:
 		"robot":
@@ -874,6 +901,10 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 				tgt_r.apply_damage(raw_damage)
 				var actual_dmg: float = maxf(0.0, hp_before - tgt_r.hp)
 				dealt_dmg = actual_dmg
+				if atk_team in ["red", "blue"] and actual_dmg > 0.0:
+					team_state[atk_team]["robot_damage"] = float(team_state[atk_team].get("robot_damage", 0.0)) + actual_dmg
+				if was_alive and not tgt_r.is_alive and atk_team in ["red", "blue"]:
+					team_state[atk_team]["kills"] = int(team_state[atk_team].get("kills", 0)) + 1
 				if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp"):
 					if actual_dmg > 0.0:
 						attacker.grant_xp(actual_dmg * 4.0)
@@ -920,6 +951,8 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 				var lose_lbl := "红方" if target_team == "red" else "蓝方"
 				_finish_match_by_ko(win_t, "击毁%s基地" % lose_lbl)
 	if dealt_dmg > 0.0:
+		if atk_team in ["red", "blue"]:
+			team_state[atk_team]["total_damage"] = float(team_state[atk_team].get("total_damage", 0.0)) + dealt_dmg
 		emit_signal("hit_event", target_owner, attacker_id, dealt_dmg, target_type)
 
 func serialize_match_state() -> Dictionary:

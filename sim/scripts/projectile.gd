@@ -1,6 +1,6 @@
 extends Node3D
-## High-precision 17mm ballistic projectile modeled after Daedalus Simulator + RK2 sub-stepped air drag
-## & authoritative front-facing planar armor hit validation (preventing body-collider swallow & rear-plate leaks).
+## High-precision 17mm ballistic projectile modeled after Daedalus Simulator + RK2 sub-stepped air drag,
+## authoritative front-facing planar armor hit validation, luminous tracer streak & zero-GC impact spark VFX!
 
 const DIAMETER_M := 0.017
 const RADIUS_M := 0.0085
@@ -19,29 +19,121 @@ var lifetime: float = 4.0
 var authoritative: bool = true
 var consumed: bool = false
 
-static var _shared_mesh: SphereMesh = null
+static var _tracer_mesh: ArrayMesh = null
 static var _shared_mat_red: StandardMaterial3D = null
 static var _shared_mat_blue: StandardMaterial3D = null
+static var _spark_armor_mesh: ArrayMesh = null
+static var _spark_world_mesh: ArrayMesh = null
+static var _spark_mat_armor: StandardMaterial3D = null
+static var _spark_mat_world: StandardMaterial3D = null
 
-func _ready() -> void:
-	if _shared_mesh == null:
-		_shared_mesh = SphereMesh.new()
-		_shared_mesh.radius = 0.014
-		_shared_mesh.height = 0.028
-		_shared_mesh.radial_segments = 8
-		_shared_mesh.rings = 4
+var _visual_node: MeshInstance3D = null
+
+class ImpactSparkVFX extends MeshInstance3D:
+	var ttl: float = 0.11
+	var max_ttl: float = 0.11
+
+	func _process(delta: float) -> void:
+		ttl -= delta
+		if ttl <= 0.0:
+			queue_free()
+			return
+		var p := 1.0 - (ttl / maxf(0.01, max_ttl))
+		var s := lerpf(0.55, 1.55, p) * lerpf(1.0, 0.25, p * p)
+		scale = Vector3(s, s, s)
+
+static func _ensure_shared_vfx() -> void:
+	if _tracer_mesh == null:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var core := SphereMesh.new()
+		core.radius = 0.014
+		core.height = 0.028
+		core.radial_segments = 8
+		core.rings = 4
+		st.append_from(core, 0, Transform3D.IDENTITY)
+		var tail := CylinderMesh.new()
+		tail.radial_segments = 6
+		tail.top_radius = 0.003
+		tail.bottom_radius = 0.011
+		tail.height = 0.24
+		st.append_from(tail, 0, Transform3D(Basis.from_euler(Vector3(PI * 0.5, 0.0, 0.0)), Vector3(0.0, 0.0, 0.12)))
+		_tracer_mesh = st.commit()
+
 	if _shared_mat_red == null:
 		_shared_mat_red = StandardMaterial3D.new()
 		_shared_mat_red.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_shared_mat_red.albedo_color = Color(0.25, 1.0, 0.35)
+		_shared_mat_red.albedo_color = Color(1.0, 0.56, 0.22)
 		_shared_mat_blue = StandardMaterial3D.new()
 		_shared_mat_blue.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_shared_mat_blue.albedo_color = Color(0.28, 0.92, 1.0)
-	var mi := MeshInstance3D.new()
-	mi.mesh = _shared_mesh
-	mi.material_override = _shared_mat_red if team == "red" else _shared_mat_blue
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
+		_shared_mat_blue.albedo_color = Color(0.24, 0.90, 1.0)
+
+	if _spark_armor_mesh == null:
+		var st_a := SurfaceTool.new()
+		st_a.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for rot_v in [Vector3.ZERO, Vector3(0.0, PI / 3.0, 0.25), Vector3(0.35, -PI / 3.0, -0.25)]:
+			var bar := BoxMesh.new()
+			bar.size = Vector3(0.20, 0.014, 0.014)
+			st_a.append_from(bar, 0, Transform3D(Basis.from_euler(rot_v), Vector3.ZERO))
+		var flash_s := SphereMesh.new()
+		flash_s.radius = 0.036
+		flash_s.height = 0.072
+		flash_s.radial_segments = 8
+		flash_s.rings = 4
+		st_a.append_from(flash_s, 0, Transform3D.IDENTITY)
+		_spark_armor_mesh = st_a.commit()
+
+		var st_w := SurfaceTool.new()
+		st_w.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for rot_w in [Vector3(0.2, 0.0, 0.3), Vector3(-0.3, PI * 0.5, -0.2)]:
+			var wbar := BoxMesh.new()
+			wbar.size = Vector3(0.11, 0.010, 0.010)
+			st_w.append_from(wbar, 0, Transform3D(Basis.from_euler(rot_w), Vector3.ZERO))
+		_spark_world_mesh = st_w.commit()
+
+		_spark_mat_armor = StandardMaterial3D.new()
+		_spark_mat_armor.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_spark_mat_armor.albedo_color = Color(1.0, 0.86, 0.32)
+
+		_spark_mat_world = StandardMaterial3D.new()
+		_spark_mat_world.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_spark_mat_world.albedo_color = Color(0.82, 0.90, 1.0)
+
+func _spawn_spark(hit_pos: Vector3, is_armor: bool) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var scene := get_tree().current_scene
+	if not is_instance_valid(scene):
+		return
+	_ensure_shared_vfx()
+	var fx := ImpactSparkVFX.new()
+	fx.mesh = _spark_armor_mesh if is_armor else _spark_world_mesh
+	fx.material_override = _spark_mat_armor if is_armor else _spark_mat_world
+	fx.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fx.max_ttl = 0.11 if is_armor else 0.065
+	fx.ttl = fx.max_ttl
+	fx.layers = 2 # Layer 2: visible to player/OB cameras, strictly invisible to industrial AimCamera (Layer 1)!
+	scene.add_child(fx)
+	fx.global_position = hit_pos
+	fx.rotation = Vector3(randf() * TAU, randf() * TAU, randf() * TAU)
+
+func _ready() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	_ensure_shared_vfx()
+	_visual_node = MeshInstance3D.new()
+	_visual_node.mesh = _tracer_mesh
+	_visual_node.material_override = _shared_mat_red if team == "red" else _shared_mat_blue
+	_visual_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_visual_node.layers = 2 # Keep bright tracers out of industrial AimCamera vision segmentation!
+	add_child(_visual_node)
+	_orient_tracer()
+
+func _orient_tracer() -> void:
+	if is_instance_valid(_visual_node) and velocity.length_squared() > 0.25:
+		var fwd := velocity.normalized()
+		var up := Vector3.UP if absf(fwd.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
+		_visual_node.global_transform = Transform3D(Basis.looking_at(fwd, up), global_position)
 
 func _accel(v: Vector3) -> Vector3:
 	var area := PI * RADIUS_M * RADIUS_M
@@ -80,6 +172,7 @@ func _physics_process(delta: float) -> void:
 		velocity = next_vel
 
 	global_position = pos
+	_orient_tracer()
 
 func _check_segment_hit(space: PhysicsDirectSpaceState3D, p0: Vector3, p1: Vector3, v_dir: Vector3) -> bool:
 	# 1. Check authoritative armor plates first (Layer 4)
@@ -92,6 +185,7 @@ func _check_segment_hit(space: PhysicsDirectSpaceState3D, p0: Vector3, p1: Vecto
 	if not hit_armor.is_empty():
 		var col: Object = hit_armor["collider"]
 		if col is Area3D and _validate_and_score_armor(col, hit_armor["position"], v_dir):
+			_spawn_spark(hit_armor["position"], true)
 			return true
 
 	# 2. Check solid world & robot chassis bodies (Layer 1 + Layer 2)
@@ -103,6 +197,7 @@ func _check_segment_hit(space: PhysicsDirectSpaceState3D, p0: Vector3, p1: Vecto
 		var body: Object = hit_world["collider"]
 		if body is Node and body.name == shooter_id:
 			return false
+		var scored_proj := false
 		# Daedalus-inspired projection window: if hitting a robot chassis body, project 0.16m forward
 		# to test if the shot cleanly enters a front-facing armor plate near the hull edge.
 		if body is CharacterBody3D and body.has_method("apply_damage"):
@@ -117,7 +212,8 @@ func _check_segment_hit(space: PhysicsDirectSpaceState3D, p0: Vector3, p1: Vecto
 			if not hit_proj.is_empty():
 				var pcol: Object = hit_proj["collider"]
 				if pcol is Area3D and str(pcol.get_meta("owner_id", "")) == body.name:
-					_validate_and_score_armor(pcol, hit_proj["position"], v_dir)
+					scored_proj = _validate_and_score_armor(pcol, hit_proj["position"], v_dir)
+		_spawn_spark(hit_world["position"], scored_proj)
 		return true
 
 	return false
@@ -136,13 +232,12 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 		if outward.length_squared() > 1e-4:
 			var v_horiz := Vector3(v_dir.x, 0.0, v_dir.z).normalized()
 			if v_horiz.dot(outward.normalized()) > 0.15:
-				return false # Reject rear-plate pass-through shots
+				return false
 	elif target_type == "outpost" or target_type == "base":
 		var plate_n := plate.global_transform.basis.z.normalized()
 		if v_dir.length_squared() > 1e-4 and v_dir.normalized().dot(plate_n) > 0.15:
-			return false # Reject shots striking back side of building armor plate
+			return false
 
-	# Planar rectangle bounds check (exact plate width/height + projectile radius)
 	var local_hit := plate.to_local(hit_pos)
 	var half_w := float(plate.get_meta("plate_w", 0.135)) * 0.5 + RADIUS_M * 1.5
 	var half_h := float(plate.get_meta("plate_h", 0.110)) * 0.5 + RADIUS_M * 1.5
