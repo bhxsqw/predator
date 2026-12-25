@@ -2071,12 +2071,12 @@ def serve(
     sentry_dir: Path,
     infantry_dir: Path,
     commit_window_s: float = 4.5,
-    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v14_5_opt",
+    v10_dir: Path = SENTRY_RL_ROOT / "pretrained" / "v15_rmuc2027_real",
     v10_temp: float = 0.22,
 ) -> None:
     v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(v10_dir)
-    if not v10_onnx_files and v10_dir.name in ("v14_5_opt", "v14_3_predator_league"):
-        for cand_name in ("v14_3_predator_league", "v14_predator_league", "v13_0_predator_league", "v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
+    if not v10_onnx_files and v10_dir.name in ("v15_rmuc2027_real", "v14_5_opt", "v14_3_predator_league"):
+        for cand_name in ("v14_5_opt", "v14_3_predator_league", "v14_predator_league", "v13_0_predator_league", "v12_1_spatial_league", "v11_5_spatial_league", "v11_4_spatial_league", "v11_3_spatial_league", "v11_2_spatial_league", "v11_1_spatial_league", "v11_0_spatial_league", "v10_3_spatial_league"):
             fb_dir = SENTRY_RL_ROOT / "pretrained" / cand_name
             v10_onnx_files = SpatialV10PolicyBackend.find_onnx_models(fb_dir)
             if v10_onnx_files:
@@ -2308,7 +2308,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=19827)
-    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v14_5_opt")
+    ap.add_argument("--v10-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v15_rmuc2027_real")
     ap.add_argument("--v10-temp", type=float, default=0.10)
     ap.add_argument("--model-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_sentry")
     ap.add_argument("--infantry-dir", type=Path, default=SENTRY_RL_ROOT / "pretrained" / "v9_2_demo_infantry")

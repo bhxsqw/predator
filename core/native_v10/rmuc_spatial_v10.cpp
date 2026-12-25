@@ -33,7 +33,7 @@ constexpr int   kLevelCapByTc[5] = {5, 5, 7, 10, 10};
 constexpr float kInfPowerHp[10] = {150.0f, 175.0f, 200.0f, 225.0f, 250.0f, 275.0f, 300.0f, 325.0f, 350.0f, 400.0f};
 constexpr float kInfPowerW[10] = {60.0f, 65.0f, 70.0f, 75.0f, 80.0f, 85.0f, 90.0f, 95.0f, 100.0f, 100.0f};
 constexpr float kInfBurstCool[10] = {5.0f, 7.0f, 9.0f, 11.0f, 12.0f, 13.0f, 14.0f, 16.0f, 18.0f, 20.0f};
-constexpr float kInfBurstHeatLim[10] = {200.0f, 225.0f, 250.0f, 275.0f, 300.0f, 325.0f, 350.0f, 375.0f, 400.0f, 400.0f};
+constexpr float kInfBurstHeatLim[10] = {170.0f, 180.0f, 190.0f, 200.0f, 210.0f, 220.0f, 230.0f, 240.0f, 250.0f, 260.0f};
 constexpr float kTcUnlock[4] = {0.0f, 60.0f, 120.0f, 180.0f};
 constexpr float kTcBaseTime[4] = {14.0f, 22.0f, 32.0f, 42.0f};
 constexpr float kTcBaseFail[4] = {0.08f, 0.16f, 0.28f, 0.42f};
@@ -258,6 +258,7 @@ struct Robot {
 
 struct TeamState {
   float gold = 800.0f;
+  float ammo_17mm_bought = 0.0f; // Official RMUC 2027: 1,000-rd team-wide 17mm gold buy cap
   float control = 0.0f;
   float outpost_hp = 1000.0f;
   float base_hp = 10000.0f;
@@ -1849,15 +1850,17 @@ struct MatchEnv {
         if (r.team == 0) ep_low_hp_heals_r += 1;
       }
 
-      // Infantry automatic legal-zone gold ammo buy (1:1 with Godot rl_bridge.gd; Option A: Sentry NEVER buys ammo with gold!)
+      // Infantry automatic legal-zone gold ammo buy (1:1 with Godot rl_bridge.gd; official 1000-rd team cap; Sentry NEVER buys with gold!)
       if (mode == 1 && r.slot > 0 && is_at_legal_ammo_zone(r)) {
+        float cap_rem = std::max(0.0f, 1000.0f - team[r.team].ammo_17mm_bought);
         bool rich_gold = (team[r.team].gold >= 380.0f);
         float thresh = (t < 8.0f) ? 100.0f : (rich_gold ? 120.0f : 60.0f);
-        if (r.ammo < thresh) {
+        if (r.ammo < thresh && cap_rem >= 10.0f) {
           float want = (t < 8.0f || rich_gold) ? 140.0f : 100.0f;
-          float buy = std::min({want, r.ammo_max - r.ammo, team[r.team].gold});
+          float buy = std::min({want, r.ammo_max - r.ammo, team[r.team].gold, cap_rem});
           if (buy >= 10.0f) {
             team[r.team].gold -= buy;
+            team[r.team].ammo_17mm_bought += buy;
             r.ammo += buy;
           }
         }
@@ -2055,12 +2058,27 @@ struct MatchEnv {
         }
       }
 
-      // Combat-first arbitration (identical to Godot robot_controller.gd!)
-      bool out_finish = can_out && (team[opp].outpost_hp <= 150.0f);
+      // v15 Role-aware RMUC 2027 Outpost/Robot/Base arbitration (1:1 with Godot robot_controller.gd!):
+      // - Sentry (free ammo + Attack 3x cooling) is the PRIMARY Outpost breaker!
+      // - Infantry (gold-bought ammo + slow 5/s cooling) only shoots Outpost as a last resort!
+      bool out_finish = can_out && (team[opp].outpost_hp <= 250.0f);
+      bool allow_out_fire = false;
+      if (can_out) {
+        if (r.slot == 0 || out_finish) {
+          allow_out_fire = true;
+        } else if (r.fire_intent == 1 && best_e < 0 && r.ammo >= 40.0f) {
+          const Robot& own_sen = rob[r.team * 3];
+          float ox = (opp == 0) ? 10.976f : 17.024f;
+          float oy = (opp == 0) ? 3.600f : 11.400f;
+          bool sen_ready = own_sen.alive && !own_sen.weakened && (std::hypot(own_sen.x - ox, own_sen.y - oy) <= 9.0f);
+          if (!sen_ready) allow_out_fire = true;
+        }
+      }
+      float close_def_d = (r.slot == 0) ? 5.0f : 5.8f;
       if (r.fire_intent == 1) { // siege
-        if (best_e >= 0 && best_edist <= 5.5f && !out_finish) {
+        if (best_e >= 0 && best_edist <= close_def_d && !out_finish) {
           eng_kind[i] = 1; eng_tgt[i] = best_e; eng_dist[i] = best_edist;
-        } else if (can_out) {
+        } else if (allow_out_fire) {
           eng_kind[i] = 2; eng_tgt[i] = opp; eng_dist[i] = d_out;
         } else if (can_base) {
           eng_kind[i] = 3; eng_tgt[i] = opp; eng_dist[i] = d_base;
@@ -2068,10 +2086,14 @@ struct MatchEnv {
           eng_kind[i] = 1; eng_tgt[i] = best_e; eng_dist[i] = best_edist;
         }
       } else { // combat
-        if (best_e >= 0) {
-          eng_kind[i] = 1; eng_tgt[i] = best_e; eng_dist[i] = best_edist;
-        } else if (can_out) {
+        if (r.slot == 0 && allow_out_fire && best_e < 0) {
           eng_kind[i] = 2; eng_tgt[i] = opp; eng_dist[i] = d_out;
+        } else if (best_e >= 0) {
+          eng_kind[i] = 1; eng_tgt[i] = best_e; eng_dist[i] = best_edist;
+        } else if (allow_out_fire) {
+          eng_kind[i] = 2; eng_tgt[i] = opp; eng_dist[i] = d_out;
+        } else if (can_base) {
+          eng_kind[i] = 3; eng_tgt[i] = opp; eng_dist[i] = d_base;
         }
       }
 
@@ -2264,8 +2286,8 @@ struct MatchEnv {
         float hit_prob = std::clamp(
             base_hit * team[r.team].aim_skill * r.aim_settle * rf * elev_m * bb_mult * xf_mult,
             0.05f, 0.98f);
-        // Official RMUC 2027 17mm bullet damage = 20 HP per hit on robot armor (unified Sentry + Infantry)!
-        float dmg = shots * 20.0f * hit_prob * defense_mult(e);
+        // Official RMUC 2027 17mm bullet damage = 10 HP per hit on robot armor (1:1 with Godot game_config.gd!)
+        float dmg = shots * 10.0f * hit_prob * defense_mult(e);
         e.hp = std::max(0.0f, e.hp - dmg);
         e.time_since_combat = 0.0f;
         r.dmg_dealt_robots += dmg;
@@ -2323,8 +2345,9 @@ struct MatchEnv {
         int opp = eng_tgt[i];
         if (team[opp].base_armor_open) {
           float hit_s = std::clamp(0.78f * team[r.team].aim_skill * rf, 0.15f, 0.96f);
-          // Official RMUC 2027 open Base lower armor: 20 HP * 1.25 vuln = 25 HP/hit (1:1 with Godot match_rules.gd!)
-          float dmg = shots * 25.0f * hit_s;
+          // Official RMUC 2027 open Base lower armor: 10 HP * 1.25 vuln * (1 - tc_def) (1:1 with Godot match_rules.gd!)
+          float tc_def_b = kTcDefBonus[std::clamp(team[opp].tech_core_level, 0, 4)];
+          float dmg = shots * std::max(2.5f, 12.5f * (1.0f - tc_def_b)) * hit_s;
           team[opp].base_hp = std::max(0.0f, team[opp].base_hp - dmg);
           if (r.slot > 0) grant_infantry_xp(r, dmg * 0.5f); // Official +0.5 XP/base dmg!
           team[opp].base_min_hp = std::min(team[opp].base_min_hp, team[opp].base_hp);
@@ -3142,6 +3165,7 @@ struct MatchEnv {
     bool prev_wk[3];
     float prev_sen_ammo = rob[0].ammo;
     float prev_sen_bank = rob[0].free_ammo_bank;
+    float prev_struct_dmg[3] = {rob[0].dmg_dealt_struct, rob[1].dmg_dealt_struct, rob[2].dmg_dealt_struct};
     for (int i = 0; i < 6; ++i) { prev_k[i] = rob[i].kills; prev_d[i] = rob[i].deaths; }
     for (int k = 0; k < 3; ++k) {
       prev_dd[k] = rob[k].dmg_dealt_robots;
@@ -3218,9 +3242,9 @@ struct MatchEnv {
       if (prev_base_own0 == 0 && team[0].base_owner != 0) team_r -= 0.80f;
       if (prev_base_own1 != 0 && team[1].base_owner == 0) team_r += 0.80f;
       if (prev_base_own1 == 0 && team[1].base_owner != 0) team_r -= 0.80f;
-      if (prev_out_hp1 > 0.0f && team[1].outpost_hp <= 0.0f) team_r += 0.80f;
-      if (prev_out_hp0 > 0.0f && team[0].outpost_hp <= 0.0f) team_r -= 0.80f;
-      if (prev_out_hp0 <= 0.0f && team[0].outpost_hp > 0.0f) team_r += 0.80f;
+      if (prev_out_hp1 > 0.0f && team[1].outpost_hp <= 0.0f) team_r += 2.20f;
+      if (prev_out_hp0 > 0.0f && team[0].outpost_hp <= 0.0f) team_r -= 1.20f;
+      if (prev_out_hp0 <= 0.0f && team[0].outpost_hp > 0.0f) team_r += 0.90f;
       // v14.3 Comeback Objective Shaping: reward breaking Blue Outpost, flipping territory & recovering deficit while behind!
       if (prev_ctrl_diff <= -35.0f && t >= 120.0f) {
         float dmg_blue_out = std::max(0.0f, prev_out_hp1 - team[1].outpost_hp);
@@ -3292,22 +3316,29 @@ struct MatchEnv {
       float push_sync_r = 0.0f;
       if (mode == 1 && rob[k].alive && !rob[k].weakened) {
         bool in_own_sup = (g_map.zone_bits[rob[k].cell] & Z_RED_SUP) != 0;
-        bool need_ammo_k = (k > 0) ? (rob[k].ammo < 45.0f && team[0].gold >= 100.0f)
-                                   : (rob[k].ammo < 80.0f && rob[k].free_ammo_bank >= 40.0f);
-        if (in_own_sup && (rob[k].hp >= rob[k].max_hp * 0.85f) && !need_ammo_k && rob[k].time_since_combat >= 1.5f) {
+        bool need_ammo_k = (k > 0) ? (rob[k].ammo < 45.0f && team[0].gold >= 100.0f && team[0].ammo_17mm_bought < 990.0f)
+                                   : (rob[k].ammo < 60.0f && rob[k].free_ammo_bank >= 40.0f);
+        if (in_own_sup && (rob[k].hp >= rob[k].max_hp * 0.80f) && !need_ammo_k && rob[k].time_since_combat >= 1.2f) {
+          // v15.1: crisp exit out of OwnSup once healed & supplied (prevents Sentry squatting at (2,1) waiting for ammo!)
+          sup_afk_pen = (k == 0) ? -0.35f : -0.22f;
+        } else if (k > 0 && rob[k].ammo <= 8.0f && team[0].gold >= 80.0f && team[0].ammo_17mm_bought < 990.0f && !on_opp_fort_obj) {
           sup_afk_pen = -0.18f;
-        } else if (k > 0 && rob[k].ammo <= 5.0f && team[0].gold >= 80.0f && !on_opp_fort_obj) {
-          // v14.5: stronger anti-starvation shaping for Tunnel/Leg Infantry
-          sup_afk_pen = -0.16f;
-        } else if (k == 0 && rob[0].ammo <= 15.0f && rob[0].free_ammo_bank >= 50.0f && !on_opp_fort_obj) {
-          // v14.5: stronger anti-dry-gun shaping so Sentry promptly dips to OwnSup for +100/min free ammo!
-          sup_afk_pen = -0.26f;
+        } else if (k == 0 && rob[0].ammo <= 12.0f && rob[0].free_ammo_bank >= 50.0f && !on_opp_fort_obj) {
+          sup_afk_pen = -0.22f;
         }
-        if (k == 0 && prev_sen_ammo < 140.0f) {
+        if (k == 0 && prev_sen_ammo < 120.0f) {
           float claimed_free = std::max(0.0f, prev_sen_bank - rob[0].free_ammo_bank);
           if (claimed_free >= 30.0f) {
-            sup_afk_pen += 0.55f * std::min(1.0f, claimed_free / 100.0f);
+            sup_afk_pen += 0.45f * std::min(1.0f, claimed_free / 100.0f);
           }
+        }
+        // v15: Role-aligned Outpost siege shaping (Sentry actively breaks Blue Outpost with free ammo + 3x cooling!)
+        float d_struct_k = std::max(0.0f, rob[k].dmg_dealt_struct - prev_struct_dmg[k]);
+        if (k == 0 && d_struct_k > 0.5f && prev_out_hp1 > 0.0f) {
+          sup_afk_pen += 0.012f * d_struct_k;
+        }
+        if (k == 0 && prev_out_hp1 > 0.0f && team[1].outpost_hp <= 0.0f && d_struct_k > 0.5f) {
+          sup_afk_pen += 1.80f;
         }
         if ((any_ally_opp_fort || (own_active_cnt - opp_field_active_cnt >= 2)) &&
             rob[k].hp >= rob[k].max_hp * 0.65f && !need_ammo_k && rob[k].x >= 14.0f) {
@@ -3354,13 +3385,14 @@ struct MatchEnv {
           else if (rob[0].stance == 1 && s_vis_7m >= 1 && !under_pressure) stance_r += 0.10f;
         }
       }
-      // v14.5: Physics-grounded team geometry shaping (penalize body-blocking ally firing lane, reward >=45 deg crossfire!)
+      // v15: Physics-grounded team geometry shaping (penalize body-blocking ally firing lane, reward >=45 deg crossfire!)
       float geom_r = 0.0f;
       if (step_multi_shots_r > 0.05f) {
-        geom_r += 0.12f * std::min(1.0f, step_crossfire_shots_r / 1.5f);
-        geom_r -= 0.14f * std::min(1.0f, step_bodyblock_shots_r / 1.5f);
+        geom_r += 0.14f * std::min(1.0f, step_crossfire_shots_r / 1.5f);
+        geom_r -= 0.16f * std::min(1.0f, step_bodyblock_shots_r / 1.5f);
       }
-      float indiv = 0.55f * (dk - dd) + 0.0052f * (ddr - ddt) + cured + br + sw_pen + ram_pen + fort_prog_r + sup_afk_pen + push_sync_r + stance_r + geom_r;
+      // Re-scaled damage delta (0.0085 vs 0.0052) compensates for 10 HP vs 20 HP real RMUC 2027 17mm damage!
+      float indiv = 0.60f * (dk - dd) + 0.0085f * (ddr - ddt) + cured + br + sw_pen + ram_pen + fort_prog_r + sup_afk_pen + push_sync_r + stance_r + geom_r;
       red_rewards_out[k] = team_r + indiv;
     }
   }

@@ -89,6 +89,7 @@ class SpatialTrainConfig:
     stance_lr_mult: float = 1.0
     pfsp_beta: float = 1.5
     endgame_curriculum_prob: float = 0.0
+    mixed_human_ally_prob: float = 0.0 # v15: Red Infantry replaced by diverse scripted human-like teammates so Sentry RL generalizes to real operators!
     # Optional warm-start checkpoint
     resume_ckpt: Optional[str] = None
     reset_econ_head: bool = False  # Re-init econ_head unbiased when entering full match (pure +-1 trade-off learning!)
@@ -552,6 +553,11 @@ class SpatialSquadTrainer:
         # Assign Blue opponent per env: -1=scripted, 0..F-1=fixed_opp, F..=sp_pool
         opp_source = np.full(E, -1, dtype=np.int32)
         fixed_opp_win_ema = np.full(max(1, len(self.fixed_opp_models)), 0.50, dtype=np.float64)
+        # v15: Mixed human-like teammate mode (env e has Red Infantry controlled by scripted style 0..3; PPO PG masked to Sentry!)
+        red_human_ally_env = np.zeros(E, dtype=bool)
+        red_ally_styles = self.rng.integers(0, 4, size=E, dtype=np.int32)
+        if cfg.mixed_human_ally_prob > 0.0:
+            red_human_ally_env[:] = self.rng.random(E) < cfg.mixed_human_ally_prob
 
         def _assign_opp(e_idx: int, global_step: int) -> None:
             n_fix = len(self.fixed_opp_models)
@@ -597,6 +603,7 @@ class SpatialSquadTrainer:
         buf_val = np.zeros((T, A), dtype=np.float32)
         buf_rew = np.zeros((T, A), dtype=np.float32)
         buf_done = np.zeros((T, A), dtype=np.float32)
+        buf_rl_mask = np.ones((T, A), dtype=np.float32)
         K_exp = int(self.model.num_experts)
         buf_prev_rw = np.zeros((T, A, K_exp), dtype=np.float32)
         buf_has_prev_rw = np.zeros((T, A), dtype=np.float32)
@@ -636,6 +643,13 @@ class SpatialSquadTrainer:
                 red_acts, pol_acts, lp_np, val_np, red_h = _act_squad_sequential(
                     self.model, sp, vc, cm, sm, em, self.device, cv=cv, h_state=red_h, deterministic=False, temperature=1.0
                 )
+                step_rl_mask = np.ones((E, 3), dtype=np.float32)
+                if cfg.mixed_human_ally_prob > 0.0 and np.any(red_human_ally_env):
+                    h_ids = np.flatnonzero(red_human_ally_env)
+                    sc_red = self.env.get_scripted_acts(0, red_ally_styles)
+                    red_acts[h_ids, 1:3, :] = sc_red[h_ids, 1:3, :]
+                    step_rl_mask[h_ids, 1:3] = 0.0
+                buf_rl_mask[step_t] = step_rl_mask.reshape(A)
                 buf_prev_rw[step_t] = prev_rw_state
                 buf_has_prev_rw[step_t] = has_prev_rw_state
                 if K_exp > 1 and self.model._last_router_weights is not None:
@@ -709,6 +723,9 @@ class SpatialSquadTrainer:
                         win_gate = 1.0 if w == 0 else (0.25 if w < 0 else 0.0)
                         rew_mod[e] += float(cfg.novelty_coef * win_gate * min_jsd)
                     _assign_opp(int(e), global_step)
+                    if cfg.mixed_human_ally_prob > 0.0:
+                        red_human_ally_env[e] = bool(self.rng.random() < cfg.mixed_human_ally_prob)
+                        red_ally_styles[e] = int(self.rng.integers(0, 4))
 
                 buf_rew[step_t] = rew_mod.reshape(A)
                 buf_done[step_t] = np.repeat(dones.astype(np.float32), 3)
@@ -767,6 +784,7 @@ class SpatialSquadTrainer:
             b_val = buf_val.reshape(B)
             b_prev_rw = buf_prev_rw.reshape(B, K_exp)
             b_has_prev_rw = buf_has_prev_rw.reshape(B)
+            b_rl_mask = buf_rl_mask.reshape(B)
 
             b_adv = (b_adv - b_adv.mean()) / (b_adv.std() + 1e-8)
 
@@ -801,11 +819,13 @@ class SpatialSquadTrainer:
                         ratio = torch.exp(torch.clamp(new_lp.float() - old_lp.float(), -10.0, 10.0))
                         pg1 = -mb_adv * ratio
                         pg2 = -mb_adv * torch.clamp(ratio, 1.0 - cfg.clip_coef, 1.0 + cfg.clip_coef)
-                        pg_loss = torch.max(pg1, pg2).mean()
+                        mb_rl_m = torch.from_numpy(b_rl_mask[mb]).to(self.device, non_blocking=True)
+                        rl_denom = torch.clamp(mb_rl_m.sum(), min=1.0)
+                        pg_loss = (torch.max(pg1, pg2) * mb_rl_m).sum() / rl_denom
 
                         v_clip = old_v + torch.clamp(new_v.float() - old_v, -cfg.clip_coef, cfg.clip_coef)
                         v_loss = 0.5 * torch.max((new_v.float() - mb_ret) ** 2, (v_clip - mb_ret) ** 2).mean()
-                        ent_mean = ent.float().mean()
+                        ent_mean = (ent.float() * mb_rl_m).sum() / rl_denom
                         loss = pg_loss + cfg.vf_coef * v_loss - ent_now * ent_mean
                         mb_sm_t = torch.from_numpy(b_sm[mb]).to(self.device, non_blocking=True)
                         st_active = (mb_sm_t.sum(dim=-1) > 1.5)
