@@ -737,11 +737,11 @@ def _pick_onnx(model_dir: Path, candidates: Tuple[str, ...]) -> Path:
 
 def _clean_v10_tag(onnx_path: Path) -> str:
     stem = onnx_path.stem
-    for prefix in ("spatial_actor_v10_3_", "spatial_actor_v10_", "spatial_v10_3_", "spatial_v10_", "v10_3_", "v10_"):
+    for prefix in ("predator_", "spatial_actor_v10_3_", "spatial_actor_v10_", "spatial_v10_3_", "spatial_v10_", "v10_3_", "v10_"):
         if stem.startswith(prefix) and len(stem) > len(prefix):
             stem = stem[len(prefix):]
             break
-    return stem[:16]
+    return stem[:20]
 
 
 def _archetype_to_slot_idx(arch: str) -> int:
@@ -810,6 +810,7 @@ class SpatialV10PolicyBackend:
         so.intra_op_num_threads = 2
         so.inter_op_num_threads = 1
         self.models: List[Tuple[str, Any, Path, Dict[str, Any]]] = []
+        self.models_by_style: Dict[str, Tuple[str, Any, Path, Dict[str, Any]]] = {}
         used_tags: Dict[str, int] = {}
         for p in onnx_paths:
             base_tag = _clean_v10_tag(p)
@@ -824,12 +825,26 @@ class SpatialV10PolicyBackend:
             has_gru = "h_in" in in_map
             gru_dim = int(in_map["h_in"][1]) if has_gru and isinstance(in_map["h_in"][1], int) else V11_GRU_DIM
             has_fine = "fine_logits" in out_names
-            spec = {"m_ch": m_ch, "m_vc": m_vc, "has_gru": has_gru, "gru_dim": gru_dim, "has_fine": has_fine, "out_names": out_names}
-            self.models.append((tag, sess, p, spec))
+            low_name = p.stem.lower()
+            if any(k in low_name for k in ("blitz", "rush", "aggro")):
+                style_key = "blitz"
+            elif any(k in low_name for k in ("fortress", "def", "turtle", "control")):
+                style_key = "fortress"
+            elif any(k in low_name for k in ("balanced", "main", "real", "v15_2")):
+                style_key = "balanced"
+            else:
+                style_key = tag.lower()
+            spec = {"m_ch": m_ch, "m_vc": m_vc, "has_gru": has_gru, "gru_dim": gru_dim, "has_fine": has_fine, "out_names": out_names, "style": style_key}
+            entry = (tag, sess, p, spec)
+            self.models.append(entry)
+            if style_key not in self.models_by_style:
+                self.models_by_style[style_key] = entry
             ver = "v11 GRU+1m" if (has_gru and has_fine) else "v10"
-            print(f"[RLBridge] Loaded {ver} Spatial ONNX [{tag}]: {p.name} ({m_ch}ch/{m_vc}D)", flush=True)
+            print(f"[RLBridge] Loaded {ver} Spatial ONNX [{tag} | style={style_key}]: {p.name} ({m_ch}ch/{m_vc}D)", flush=True)
 
         self.team_models: Dict[str, Tuple[str, Any, Path, Dict[str, Any]]] = {}
+        self.team_requested_mode: Dict[str, str] = {"red": "auto", "blue": "auto"}
+        self.team_active_style: Dict[str, str] = {"red": "balanced", "blue": "balanced"}
         self.rngs: Dict[str, np.random.Generator] = {}
         self.private_mem: Dict[str, Dict[str, Any]] = {}
         self.last_target_cell: Dict[str, int] = {}
@@ -870,15 +885,48 @@ class SpatialV10PolicyBackend:
         else:
             m_red = m_blue = self.models[0]
         self.team_models = {"red": m_red, "blue": m_blue}
+        self.team_auto_models = {"red": m_red, "blue": m_blue}
+        self.team_requested_mode = {"red": "auto", "blue": "auto"}
+        self.team_active_style = {
+            "red": str(m_red[3].get("style", "balanced")),
+            "blue": str(m_blue[3].get("style", "balanced")),
+        }
         now_ns = time.time_ns()
         self.rngs = {
             "red": np.random.default_rng(int(now_ns & 0xFFFFFFFF)),
             "blue": np.random.default_rng(int((now_ns ^ 0x9E3779B9) & 0xFFFFFFFF)),
         }
         print(
-            f"[RLBridge] v10 Spatial League Matchup: RED={m_red[0]} vs BLUE={m_blue[0]}",
+            f"[RLBridge] v10 Spatial League Matchup: RED={m_red[0]}({self.team_active_style['red']}) vs BLUE={m_blue[0]}({self.team_active_style['blue']})",
             flush=True,
         )
+
+    def set_team_tactical_mode(self, team: str, mode: str) -> str:
+        """Hot-swap a team's active tactical policy mid-match or pre-match ('auto' | 'balanced' | 'blitz' | 'fortress')."""
+        req = str(mode or "auto").strip().lower()
+        if req not in ("auto", "balanced", "blitz", "fortress"):
+            req = "auto"
+        prev_req = self.team_requested_mode.get(team, "auto")
+        if req == "auto":
+            target_entry = self.team_auto_models.get(team, self.models[0])
+            eff_style = str(target_entry[3].get("style", "balanced"))
+        else:
+            target_entry = self.models_by_style.get(req, self.models_by_style.get("balanced", self.models[0]))
+            eff_style = req
+        prev_entry = self.team_models.get(team)
+        self.team_requested_mode[team] = req
+        self.team_models[team] = target_entry
+        self.team_active_style[team] = eff_style
+        if prev_req != req or (prev_entry is not None and prev_entry[0] != target_entry[0]):
+            # Gently damp stale GRU hidden states for this team so the new tactical doctrine takes effect cleanly
+            for rid in list(self.gru_h.keys()):
+                if rid.startswith(f"{team}_"):
+                    self.gru_h[rid] = (self.gru_h[rid] * 0.35).astype(np.float32)
+            print(
+                f"[RLBridge] Tactical Switch: {team.upper()} mode={req} -> style={eff_style} ({target_entry[0]})",
+                flush=True,
+            )
+        return eff_style
 
     def _pos_to_world_cell(self, x: float, y: float, z: float, is_leg: bool) -> int:
         walk = self.walk_leg if is_leg else self.walk_tun
@@ -1948,9 +1996,16 @@ class SpatialV10PolicyBackend:
         opp_dbl_s = float(opp_t.get("radar_dbl_active_s", 0.0))
         own_dbl_s = float(own_t.get("radar_dbl_active_s", 0.0))
         taking_fire = (r_recent_dmg_2s >= 16.0)
+        active_style = str(meta.get("active_style", "balanced")).lower()
+        retreat_hp = 0.38 if active_style == "blitz" else (0.50 if active_style == "fortress" else 0.45)
+        clutch_hp = 0.44 if active_style == "blitz" else (0.58 if active_style == "fortress" else 0.52)
+        enh_def_hp = 0.55 if active_style == "blitz" else (0.68 if active_style == "fortress" else 0.62)
+        siege_hp = 0.56 if active_style == "blitz" else (0.74 if active_style == "fortress" else 0.68)
+        duel_hp = 0.48 if active_style == "blitz" else (0.64 if active_style == "fortress" else 0.56)
+        enh_atk_heat = 0.30 if active_style == "blitz" else (0.50 if active_style == "fortress" else 0.42)
 
         # 1. Low-HP Retreat
-        if hp_frac < 0.45 and retreating_vec >= 2.0 and dist_tgt_n >= 2.5:
+        if hp_frac < retreat_hp and retreating_vec >= 2.0 and dist_tgt_n >= 2.5:
             if los_threats_7_5m >= 1 or taking_fire:
                 return 5 if r_enh[2] > 0.5 else 2
             if enemies_11m >= 1 and r_enh[0] > 0.5:
@@ -1964,32 +2019,32 @@ class SpatialV10PolicyBackend:
         # 3. Clutch / High-Pressure Survival (strictly gated on real LOS threats or active incoming fire!)
         if (
             (los_threats_7_5m >= 2)
-            or (hp_frac < 0.52 and (los_threats_8_5m >= 1 or taking_fire))
+            or (hp_frac < clutch_hp and (los_threats_8_5m >= 1 or taking_fire))
             or (opp_dbl_s > 0.0 and (los_threats_8_5m >= 1 or taking_fire))
             or (on_key_obj and los_threats_7_5m >= 1 and allies_near_8m == 0 and (not in_siege))
         ):
-            if r_enh[2] > 0.5 and (hp_frac < 0.62 or los_threats_7_5m >= 2 or opp_dbl_s > 0.0 or taking_fire):
+            if r_enh[2] > 0.5 and (hp_frac < enh_def_hp or los_threats_7_5m >= 2 or opp_dbl_s > 0.0 or taking_fire):
                 return 5
             return 2
         # 4. Physics-Optimal Outpost Siege & 1v1 Advantage Firepower (3x cooling Attack / 0-heat Enh_Attack!)
         if in_siege and los_threats_7_5m == 0 and (not taking_fire):
-            if r_enh[1] > 0.5 and (heat_frac >= 0.25 or opp_out_hp <= 650.0):
+            if r_enh[1] > 0.5 and (heat_frac >= (0.18 if active_style == "blitz" else 0.25) or opp_out_hp <= (780.0 if active_style == "blitz" else 650.0)):
                 return 4
             return 1
-        if in_siege and los_threats_7_5m <= 1 and hp_frac >= 0.68 and r_recent_dmg_2s < 22.0 and opp_dbl_s <= 0.0:
-            if r_enh[1] > 0.5 and heat_frac >= 0.35:
+        if in_siege and los_threats_7_5m <= 1 and hp_frac >= siege_hp and r_recent_dmg_2s < 22.0 and opp_dbl_s <= 0.0:
+            if r_enh[1] > 0.5 and heat_frac >= (0.25 if active_style == "blitz" else 0.35):
                 return 4
             return 1
         if (
             vis_now_cnt >= 1
             and los_threats_7_5m <= 1
             and opp_dbl_s <= 0.0
-            and hp_frac >= 0.56
+            and hp_frac >= duel_hp
             and (allies_near_8m >= 1 or r_recent_dmg_2s < 32.0)
         ):
-            if r_enh[1] > 0.5 and (heat_frac >= 0.42 or own_dbl_s > 0.0 or any_vis_low_hp_st):
+            if r_enh[1] > 0.5 and (heat_frac >= enh_atk_heat or own_dbl_s > 0.0 or any_vis_low_hp_st):
                 return 4
-            if heat_frac >= 0.48:
+            if heat_frac >= (0.38 if active_style == "blitz" else 0.48):
                 return 1
         # 5. Combat / Objective Default
         if los_threats_8_5m >= 1 or taking_fire or (on_key_obj and enemies_8_5m >= 1):
@@ -2006,6 +2061,9 @@ class SpatialV10PolicyBackend:
         is_leg = bool(meta["is_leg"])
         flip = bool(meta["flip"])
 
+        req_mode = str(payload.get("tactical_mode", "auto"))
+        active_style = self.set_team_tactical_mode(team, req_mode)
+        meta["active_style"] = active_style
         model_tag, sess, _, spec = self.team_models.get(team, self.models[0])
         m_ch = int(spec["m_ch"])
         m_vc = int(spec["m_vc"])
@@ -2118,6 +2176,9 @@ class SpatialV10PolicyBackend:
         act: Dict[str, Any] = {
             "robot_id": robot_id,
             "policy_tag": f"{ptag_prefix}[{model_tag}]",
+            "tactical_style": active_style,
+            "tactical_mode": self.team_requested_mode.get(team, "auto"),
+            "available_styles": sorted(self.models_by_style.keys()),
             "target_rm_pos": rm_xyz,
             "target_node_id": f"S({wx},{wy})",
             "fire_intent": INTENT_NAMES[intent_idx],

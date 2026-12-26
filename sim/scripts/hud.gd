@@ -27,6 +27,12 @@ const STANCE_LABELS := {
 	"enh_attack": "强进攻",
 	"enh_defense": "强防御",
 }
+const TACTICAL_LABELS := {
+	"auto": "自动",
+	"balanced": "均衡",
+	"blitz": "速攻",
+	"fortress": "铁壁",
+}
 const HELP_ROWS := [
 	["WASD", "全向移动", "鼠标/方向", "云台瞄准"],
 	["左键", "开火射击", "按住右键", "自瞄锁定"],
@@ -35,6 +41,7 @@ const HELP_ROWS := [
 	["G", "远程回血", "V", "切换视角"],
 	["1–6", "哨兵姿态", "Tab", "单机换车"],
 	["F3 / F4", "观战 / 节点", "F5", "再来一局"],
+	["F6 / F7", "己/敌战术", "H", "帮助开关"],
 	["Esc", "释放鼠标", "F2 / F11", "设置 / 全屏"],
 ]
 
@@ -48,6 +55,7 @@ var toast_timer: float = 0.0
 
 var score: Control
 var perf_ctrl: Control
+var tactic_ctrl: Control
 var status: Control
 var reticle_ctrl: Control
 var death_ctrl: Control
@@ -66,6 +74,7 @@ var _previous_score: Array = []
 var _previous_stats: Array = []
 var _perf_accum: float = 0.0
 var _perf_text: String = ""
+var _tactic_sig: String = ""
 
 func _ready() -> void:
 	var cjk_names := PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"])
@@ -105,9 +114,10 @@ func _ready() -> void:
 	_key_style.set_corner_radius_all(4)
 
 	score = _control("Score", Vector2(0.5, 0), Rect2(-416, 14, 832, 92), _draw_score)
-	perf_ctrl = _control("Perf", Vector2(0, 0), Rect2(20, 14, 244, 34), _draw_perf)
+	perf_ctrl = _control("Perf", Vector2(0, 0), Rect2(20, 14, 204, 32), _draw_perf)
+	tactic_ctrl = _control("Tactics", Vector2(0, 0), Rect2(20, 52, 204, 36), _draw_tactics)
 	status = _control("Status", Vector2(0, 1), Rect2(20, -220, 444, 200), _draw_status)
-	help_panel = _control("Help", Vector2.ONE, Rect2(-374, -276, 354, 256), _draw_help)
+	help_panel = _control("Help", Vector2.ONE, Rect2(-374, -298, 354, 278), _draw_help)
 	map_background = _control("Field", Vector2(1, 0), Rect2(-296, 14, 276, 158), _draw_field)
 	minimap_ctrl = _control("Markers", Vector2(1, 0), Rect2(Vector2(-286, 24), MAP_SIZE), _draw_minimap)
 	reticle_ctrl = _control("Reticle", Vector2.ZERO, Rect2(), _draw_reticle)
@@ -230,10 +240,21 @@ func _process(delta: float) -> void:
 		var fps := int(round(Engine.get_frames_per_second()))
 		var phys_hz := Engine.physics_ticks_per_second
 		var rl_tag := "RL·ON" if AppSettings.enable_rl_bridge else "AI·LOCAL"
-		var next_perf := "%d FPS  ·  %d Hz  ·  %s" % [fps, phys_hz, rl_tag]
+		var next_perf := "%d FPS · %dHz · %s" % [fps, phys_hz, rl_tag]
 		if next_perf != _perf_text:
 			_perf_text = next_perf
 			perf_ctrl.queue_redraw()
+		var rlb := get_parent().get_node_or_null("RLBridge")
+		if is_instance_valid(rlb):
+			var sig := "%s|%s|%s|%s" % [
+				str(rlb.team_tactical_mode.get("red", "auto")),
+				str(rlb.team_active_style.get("red", "balanced")),
+				str(rlb.team_tactical_mode.get("blue", "auto")),
+				str(rlb.team_active_style.get("blue", "balanced")),
+			]
+			if sig != _tactic_sig:
+				_tactic_sig = sig
+				tactic_ctrl.queue_redraw()
 
 func _text(ctrl: Control, x: float, y: float, value: String, px: int, color: Color = TEXT,
 		strong: bool = false, width: float = -1, align: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT,
@@ -257,7 +278,23 @@ func _draw_perf() -> void:
 	if _perf_text == "":
 		return
 	perf_ctrl.draw_style_box(_panel_style, Rect2(Vector2.ZERO, perf_ctrl.size))
-	_center(perf_ctrl, 0, 23, perf_ctrl.size.x, _perf_text, 14, MINT, true, true)
+	_center(perf_ctrl, 0, 22, perf_ctrl.size.x, _perf_text, 13, MINT, true, true)
+
+func _draw_tactics() -> void:
+	var rlb := get_parent().get_node_or_null("RLBridge")
+	if not is_instance_valid(rlb):
+		return
+	tactic_ctrl.draw_style_box(_panel_style, Rect2(Vector2.ZERO, tactic_ctrl.size))
+	var rm: String = str(rlb.team_tactical_mode.get("red", "auto"))
+	var rs: String = str(rlb.team_active_style.get("red", "balanced"))
+	var bm: String = str(rlb.team_tactical_mode.get("blue", "auto"))
+	var bs: String = str(rlb.team_active_style.get("blue", "balanced"))
+	var r_lbl: String = str(TACTICAL_LABELS.get(rs, rs)) + ("*" if rm == "auto" else "")
+	var b_lbl: String = str(TACTICAL_LABELS.get(bs, bs)) + ("*" if bm == "auto" else "")
+	_draw_pill(tactic_ctrl, Rect2(6, 5, 92, 26), Color(RED, 0.16), Color(RED, 0.50), 5)
+	_center(tactic_ctrl, 6, 23, 92, "红:" + r_lbl, 13, RED, true)
+	_draw_pill(tactic_ctrl, Rect2(106, 5, 92, 26), Color(BLUE, 0.16), Color(BLUE, 0.50), 5)
+	_center(tactic_ctrl, 106, 23, 92, "蓝:" + b_lbl, 13, BLUE, true)
 
 func _draw_score() -> void:
 	if _previous_score.is_empty():
@@ -474,7 +511,7 @@ func _draw_help() -> void:
 			var x := 16 if col == 0 else 176
 			var width := 58 if col == 0 else 76
 			help_panel.draw_style_box(_key_style, Rect2(x, y, width, 20))
-			_center(help_panel, x, y + 15, width, row[col * 2], 12, MINT if row[col * 2] == "F5" else TEXT, true)
+			_center(help_panel, x, y + 15, width, row[col * 2], 12, MINT if (row[col * 2] == "F5" or row[col * 2] == "F6 / F7") else TEXT, true)
 			_text(help_panel, x + width + 8, y + 15, row[col * 2 + 1], 13, MUTED)
 
 func _draw_field() -> void:

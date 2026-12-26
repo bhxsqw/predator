@@ -25,6 +25,37 @@ var _prev_robot_snap: Dictionary = {}
 var _prev_radar_contacts: Dictionary = {"red": 0, "blue": 0}
 var _prev_iw_fresh: Dictionary = {"red": false, "blue": false}
 
+const TACTICAL_MODES := ["auto", "balanced", "blitz", "fortress"]
+const TACTICAL_MODE_CN := {
+	"auto": "自动联盟",
+	"balanced": "均衡全能",
+	"blitz": "激进速攻",
+	"fortress": "铁壁控区",
+}
+var team_tactical_mode: Dictionary = {"red": "auto", "blue": "auto"}
+var team_active_style: Dictionary = {"red": "balanced", "blue": "balanced"}
+
+func set_team_tactical_mode(team: String, mode: String, notify: bool = true) -> String:
+	var m := mode.to_lower()
+	if not TACTICAL_MODES.has(m):
+		m = "auto"
+	team_tactical_mode[team] = m
+	if m != "auto":
+		team_active_style[team] = m
+	urgent_pending = true
+	step_accum = decision_interval_s
+	if notify:
+		var side_cn := "红方" if team == "red" else "蓝方"
+		var mode_cn: String = str(TACTICAL_MODE_CN.get(m, m))
+		MatchRules.econ_notice.emit("", "%s战术切换 → %s [%s]" % [side_cn, mode_cn, m.to_upper()], true)
+	return m
+
+func cycle_team_tactical_mode(team: String) -> String:
+	var cur: String = str(team_tactical_mode.get(team, "auto"))
+	var idx := TACTICAL_MODES.find(cur)
+	var nxt: String = TACTICAL_MODES[(idx + 1) % TACTICAL_MODES.size()]
+	return set_team_tactical_mode(team, nxt, true)
+
 const SENTRY_FALLBACK_RED := ["R_CENTRAL_BUFF", "B_CENTRAL_BUFF", "B_PILLAR_SOUTH", "R_FORTRESS"]
 const SENTRY_FALLBACK_BLUE := ["B_CENTRAL_BUFF", "R_CENTRAL_BUFF", "R_PILLAR_NORTH", "B_FORTRESS"]
 const TUNNEL_INFANTRY_RED := ["R_TUNNEL_SOUTH", "R_TUNNEL_AMBUSH", "R_CENTRAL_BUFF", "B_OUTPOST_SNIPE_W", "R_OUTPOST"]
@@ -299,6 +330,7 @@ func _build_state_payload(robot: Node) -> Dictionary:
 		"team": robot.team,
 		"archetype": robot.archetype,
 		"slot": _robot_slot(robot),
+		"tactical_mode": str(team_tactical_mode.get(robot.team, "auto")),
 		"elapsed_s": MatchRules.elapsed_s,
 		"self": {
 			"x": s_rm.x,
@@ -365,6 +397,8 @@ func _apply_rl_action(act: Dictionary) -> void:
 	if r.archetype != "tunnel_sentry":
 		infantry_decisions_received += 1
 	var ptag: String = str(act.get("policy_tag", "RL"))
+	if act.has("tactical_style"):
+		team_active_style[r.team] = str(act["tactical_style"])
 	if act.has("target_rm_pos") and typeof(act["target_rm_pos"]) == TYPE_ARRAY and act["target_rm_pos"].size() >= 3:
 		var rm_p: Array = act["target_rm_pos"]
 		var godot_pos := GameConfig.rm_to_godot(float(rm_p[0]), float(rm_p[1]), float(rm_p[2]))

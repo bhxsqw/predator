@@ -79,6 +79,8 @@ class SpatialTrainConfig:
     # Win-gated JSD behavioral diversity for Exploiters (0.0 for normal Main Squad)
     novelty_refs: List[str] = field(default_factory=list)
     novelty_coef: float = 0.0
+    # Tactical doctrine specialization ('balanced' | 'blitz' | 'fortress') for multi-style strategy pool!
+    tactical_style: str = "balanced"
     # v13.0 PredatorMoE: End-to-end GRU-driven soft tactical formation router & PFSP PSRO opponent weighting
     num_experts: int = 1
     per_expert_bias: bool = False
@@ -696,10 +698,42 @@ class SpatialSquadTrainer:
                         opp_h[e_ids] = bh_new
 
                 next_modes, next_bstyles = self._sample_modes_and_styles()
+                prev_own_out = vc[:, 0, 32].copy()
+                prev_opp_out = vc[:, 0, 33].copy()
                 rews, dones, ep_stats, ep_visit = self.env.step(red_acts, blue_acts, use_blue_rl, next_modes, next_bstyles)
 
-                # Win-gated JSD Behavioral Novelty bonus for Exploiters (rewards WINNING via genuinely new routes!)
+                # Win-gated JSD Behavioral Novelty + Tactical Style Specialization (balanced | blitz | fortress)
                 rew_mod = rews.copy()
+                style_name = str(cfg.tactical_style or "balanced").lower()
+                if style_name in ("blitz", "fortress"):
+                    is_full = (vc[:, 0, 29] > 0.5)
+                    alive_m = (vc[:, :, 3] > 0.5) & (vc[:, :, 4] < 0.5)
+                    hp_m = vc[:, :, 0]
+                    pos_ec = np.argmax(sp[:, :, 3, :, :].reshape(E, 3, N_CELLS), axis=-1)
+                    pos_x = (pos_ec // H).astype(np.float32) + 0.5
+                    tgt_x = (np.clip(red_acts[:, :, 0], 0, N_CELLS - 1) // H).astype(np.float32) + 0.5
+                    t_frac = vc[:, 0, 28]
+                    own_out_ow = vc[:, 0, 34]
+                    sp_next_peek, vc_next_peek, _, _, _, _ = self.env.get_red_obs()
+                    not_done_full = is_full & (dones == 0)
+                    if style_name == "blitz":
+                        # Aggressive tempo: forward Outpost/Highland siege pressure & rapid Outpost breaking
+                        d_opp_out = np.where(not_done_full, np.maximum(0.0, prev_opp_out - vc_next_peek[:, 0, 33]), 0.0)
+                        rew_mod += (2.8 * d_opp_out)[:, None]
+                        fwd_push = is_full[:, None] & alive_m & (hp_m >= 0.52) & (prev_opp_out[:, None] > 0.01) & (tgt_x >= 16.0)
+                        rew_mod += np.where(fwd_push, np.array([0.030, 0.018, 0.018], dtype=np.float32)[None, :], 0.0)
+                        siege_on = is_full[:, None] & alive_m & (prev_opp_out[:, None] > 0.01) & (pos_x >= 14.0) & (red_acts[:, :, 2] == 1)
+                        rew_mod += np.where(siege_on, 0.022, 0.0)
+                    elif style_name == "fortress":
+                        # Disciplined counter-punch & control: hold mid/own highland, protect Own Outpost, punish reckless low-HP dives
+                        mid_hold = is_full[:, None] & alive_m & (hp_m >= 0.48) & (pos_x >= 9.0) & (pos_x <= 16.5) & (prev_own_out[:, None] > 0.25)
+                        rew_mod += np.where(mid_hold, 0.022, 0.0)
+                        out_safe = is_full & (t_frac >= 0.22) & (prev_own_out > 0.45) & (own_out_ow > 0.0)
+                        rew_mod += np.where(out_safe, 0.018, 0.0)[:, None]
+                        reckless_dive = is_full[:, None] & alive_m & (hp_m < 0.48) & (pos_x >= 16.5)
+                        rew_mod -= np.where(reckless_dive, 0.038, 0.0)
+                        home_def_pen = is_full[:, None] & alive_m & (own_out_ow[:, None] < 0.0) & (tgt_x >= 18.0)
+                        rew_mod -= np.where(home_def_pen, 0.025, 0.0)
                 for e in np.flatnonzero(dones):
                     red_h[e] = 0.0
                     opp_h[e] = 0.0
@@ -716,12 +750,30 @@ class SpatialSquadTrainer:
                     recent_heals.append(float(st[8]))
                     recent_pks.append(float(st[10]) if len(st) > 10 else 0.0)
                     recent_sdds.append(float(st[11]) if len(st) > 11 else 0.0)
+                    win_gate = 1.0 if w == 0 else (0.25 if w < 0 else 0.0)
                     if self.novelty_ref_visits and cfg.novelty_coef > 0.0:
                         min_jsd = min(js_divergence(ep_visit[e], rv) for rv in self.novelty_ref_visits)
                         recent_jsds.append(min_jsd)
                         # Win-gated: full novelty bonus when winning, 0.25x on draw, 0.0 on loss (never throw games!)
-                        win_gate = 1.0 if w == 0 else (0.25 if w < 0 else 0.0)
                         rew_mod[e] += float(cfg.novelty_coef * win_gate * min_jsd)
+                    if win_gate > 0.5:
+                        ep_kr = float(st[3])
+                        ep_kb = max(0.5, float(st[4]))
+                        ep_outk = float(st[15]) if len(st) > 15 else 0.0
+                        ep_dd = float(st[16]) if len(st) > 16 else 0.0
+                        ep_dt = max(1.0, float(st[17]) if len(st) > 17 else 1.0)
+                        if style_name == "blitz":
+                            rew_mod[e] += 2.2 * ep_outk + 1.2 * float(np.clip((ep_kr - 5.0) / 5.0, 0.0, 1.0))
+                        elif style_name == "fortress":
+                            kd_ep = ep_kr / ep_kb
+                            tr_ep = ep_dd / ep_dt
+                            own_out_alive = 1.0 if float(prev_own_out[e]) > 0.05 else 0.0
+                            rew_mod[e] += (
+                                1.8 * float(np.clip((kd_ep - 1.15) / 1.4, 0.0, 1.0))
+                                + 1.4 * float(np.clip((tr_ep - 1.05) / 0.8, 0.0, 1.0))
+                                + 1.1 * float(np.clip(float(st[2]) / 400.0, 0.0, 1.0))
+                                + 1.0 * own_out_alive
+                            )
                     _assign_opp(int(e), global_step)
                     if cfg.mixed_human_ally_prob > 0.0:
                         red_human_ally_env[e] = bool(self.rng.random() < cfg.mixed_human_ally_prob)
@@ -979,7 +1031,13 @@ class SpatialSquadTrainer:
                     cheese_pen += 0.25 * (0.85 - float(ev["kd_ratio"]))
                 if float(ev["dmg_trade_ratio"]) < 0.85:
                     cheese_pen += 0.25 * (0.85 - float(ev["dmg_trade_ratio"]))
-                sel_score = float(ev["winrate"]) + kd_bon - cheese_pen + (0.35 * min_jsd if (self.novelty_ref_visits and float(ev["winrate"]) >= 0.48) else 0.0)
+                style_bon = 0.0
+                if float(ev["winrate"]) >= 0.48:
+                    if str(cfg.tactical_style).lower() == "blitz":
+                        style_bon = 0.20 * float(ev["outpost_kills_r"])
+                    elif str(cfg.tactical_style).lower() == "fortress":
+                        style_bon = 0.14 * min(1.0, max(0.0, float(ev["kd_ratio"]) - 1.0)) + 0.10 * min(1.0, max(0.0, float(ev["dmg_trade_ratio"]) - 1.0))
+                sel_score = float(ev["winrate"]) + kd_bon + style_bon - cheese_pen + (0.45 * min_jsd if (self.novelty_ref_visits and float(ev["winrate"]) >= 0.48) else 0.0)
                 if self._train_exp_indices and cfg.endgame_curriculum_prob > 0.0:
                     ev_cb = evaluate_squad(
                         self.model, self.device, mode=1, num_episodes=16,

@@ -485,6 +485,15 @@ func _input(event: InputEvent) -> void:
 			KEY_F5:
 				if not NetworkManager.is_lan_active:
 					_restart_current_match()
+			KEY_F6:
+				if is_instance_valid(rl_bridge) and MatchRules.is_authority():
+					var own_t: String = controlled_robot.team if (not is_ob_mode and is_instance_valid(controlled_robot)) else "red"
+					rl_bridge.cycle_team_tactical_mode(own_t)
+			KEY_F7:
+				if is_instance_valid(rl_bridge) and MatchRules.is_authority():
+					var own_t2: String = controlled_robot.team if (not is_ob_mode and is_instance_valid(controlled_robot)) else "red"
+					var opp_t2: String = "blue" if own_t2 == "red" else "red"
+					rl_bridge.cycle_team_tactical_mode(opp_t2)
 			KEY_F3:
 				if is_ob_mode and not is_instance_valid(controlled_robot):
 					if local_test_robots.is_empty():

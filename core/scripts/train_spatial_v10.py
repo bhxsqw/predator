@@ -35,6 +35,7 @@ def main() -> None:
     p.add_argument("--fixed-opponent-prob", type=float, default=0.0)
     p.add_argument("--novelty-refs", type=str, default="")
     p.add_argument("--novelty-coef", type=float, default=0.0)
+    p.add_argument("--tactical-style", type=str, default="balanced", choices=["balanced", "blitz", "fortress"])
     p.add_argument("--num-experts", type=int, default=1)
     p.add_argument("--per-expert-bias", action="store_true")
     p.add_argument("--router-mi-coef", type=float, default=0.015)
@@ -77,6 +78,7 @@ def main() -> None:
         fixed_opponent_prob=args.fixed_opponent_prob,
         novelty_refs=nov_refs,
         novelty_coef=args.novelty_coef,
+        tactical_style=args.tactical_style,
         num_experts=args.num_experts,
         per_expert_bias=args.per_expert_bias,
         router_mi_coef=args.router_mi_coef,
