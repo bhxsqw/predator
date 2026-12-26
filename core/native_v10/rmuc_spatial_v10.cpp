@@ -1151,80 +1151,98 @@ struct MatchEnv {
     int enemies_7_5m = 0;
     int enemies_8_5m = 0;
     int enemies_11m = 0;
+    int los_threats_7_5m = 0;
+    int los_threats_8_5m = 0;
     float min_enemy_dist = 99.0f;
     const int opp_base = opp_t * 3;
     const bool iw_ok = is_info_wave_fresh(own_t);
     for (int ek = 0; ek < 3; ++ek) {
       float ex = -1.0f, ey = -1.0f;
+      int e_cell = -1;
       bool has_pos = false;
+      bool direct_vis = false;
       if (r.vis_now[ek]) {
-        ex = r.mem_x[ek]; ey = r.mem_y[ek]; has_pos = true;
+        ex = r.mem_x[ek]; ey = r.mem_y[ek]; e_cell = r.mem_cell[ek];
+        has_pos = true; direct_vis = true;
         vis_now_cnt += 1;
         if (r.mem_hp[ek] < 0.50f) any_vis_low_hp = true;
       } else if (r.mem_age[ek] <= 3.0f && r.mem_cell[ek] >= 0) {
-        ex = r.mem_x[ek]; ey = r.mem_y[ek]; has_pos = true;
+        ex = r.mem_x[ek]; ey = r.mem_y[ek]; e_cell = r.mem_cell[ek]; has_pos = true;
       } else if (team[own_t].radar_on && team[own_t].radar_own_half_age[ek] <= 2.5f && team[own_t].radar_own_half_cell[ek] >= 0) {
         int rc = team[own_t].radar_own_half_cell[ek];
-        ex = g_map.snapped[rc][0]; ey = g_map.snapped[rc][1]; has_pos = true;
+        ex = g_map.snapped[rc][0]; ey = g_map.snapped[rc][1]; e_cell = rc; has_pos = true;
       } else if (iw_ok && rob[opp_base + ek].alive && !rob[opp_base + ek].weakened) {
-        ex = rob[opp_base + ek].x; ey = rob[opp_base + ek].y; has_pos = true;
+        ex = rob[opp_base + ek].x; ey = rob[opp_base + ek].y; e_cell = rob[opp_base + ek].cell; has_pos = true;
       }
       if (has_pos) {
         float d = std::hypot(ex - r.x, ey - r.y);
+        bool has_line = direct_vis || (e_cell >= 0 && e_cell < N && g_map.has_los(r.cell, e_cell));
         if (d < min_enemy_dist) min_enemy_dist = d;
-        if (d <= 7.5f) enemies_7_5m += 1;
-        if (d <= 8.5f) enemies_8_5m += 1;
+        if (d <= 7.5f) {
+          enemies_7_5m += 1;
+          if (has_line) los_threats_7_5m += 1;
+        }
+        if (d <= 8.5f) {
+          enemies_8_5m += 1;
+          if (has_line) los_threats_8_5m += 1;
+        }
         if (d <= 11.0f) enemies_11m += 1;
       }
     }
 
-    const float opp_ox = flip ? 11.0f : 17.0f;
-    const float opp_oy = flip ? 3.5f : 11.5f;
+    const float opp_ox = flip ? 10.976f : 17.024f;
+    const float opp_oy = flip ? 3.600f : 11.400f;
     const bool opp_out_los = flip ? (g_map.los_red_out[r.cell] != 0) : (g_map.los_blue_out[r.cell] != 0);
-    const bool in_siege = (team[opp_t].outpost_hp > 0.0f) && opp_out_los &&
-                          (std::hypot(opp_ox - r.x, opp_oy - r.y) <= 8.5f);
+    const float opp_out_d = std::hypot(opp_ox - r.x, opp_oy - r.y);
+    const bool in_siege = (team[opp_t].outpost_hp > 0.0f) && opp_out_los && (opp_out_d >= 1.8f && opp_out_d <= 7.2f);
     const float ctrl_deficit = team[opp_t].control - team[own_t].control;
+    const bool taking_fire = (r.recent_dmg_2s >= 16.0f);
 
-    // 1. Low-HP Retreat
-    if (hp_frac < 0.45f && retreating_vec >= 2.5f && dist_tgt >= 3.0f) {
-      if (enemies_7_5m >= 1) return (r.enh_budget[2] > 0.5f) ? 5 : 2;
+    // 1. Low-HP Retreat (shield up if under active LOS fire, else sprint home in enh_mobile / mobile!)
+    if (hp_frac < 0.45f && retreating_vec >= 2.0f && dist_tgt >= 2.5f) {
+      if (los_threats_7_5m >= 1 || taking_fire) return (r.enh_budget[2] > 0.5f) ? 5 : 2;
       if (enemies_11m >= 1 && r.enh_budget[0] > 0.5f) return 3;
       return 0;
     }
-    // 2. Pre-Emptive Safe Transit / Opening Sprint
-    if (enemies_8_5m == 0 && r.time_since_combat >= 1.5f && dist_tgt >= 3.0f && !on_key_obj) {
-      if (((t < 16.0f && dist_tgt >= 6.5f) || (dist_tgt >= 7.5f && ctrl_deficit > 35.0f)) && r.enh_budget[0] > 0.5f) {
+    // 2. Pre-Emptive Safe Transit / Opening Sprint (never crawl in defense when marching >3m with zero LOS threats!)
+    if (los_threats_8_5m == 0 && !taking_fire && (vis_now_cnt == 0) && dist_tgt >= 2.8f && (!on_key_obj || dist_tgt >= 3.6f)) {
+      if (((t < 16.0f && dist_tgt >= 6.0f) || (dist_tgt >= 7.0f && ctrl_deficit > 30.0f)) && r.enh_budget[0] > 0.5f) {
         return 3;
       }
       return 0;
     }
-    // 3. Pre-Emptive Clutch / High-Pressure Survival
-    const bool clutch_pressure = (enemies_7_5m >= 2) || (hp_frac < 0.52f && enemies_8_5m >= 1) ||
-                                 (team[opp_t].radar_dbl_active_s > 0.0f && enemies_11m >= 1) ||
-                                 (on_key_obj && enemies_7_5m >= 1 && allies_near_8m == 0);
+    // 3. Pre-Emptive Clutch / High-Pressure Survival (strictly gated on REAL LOS threats or active incoming fire!)
+    const bool clutch_pressure = (los_threats_7_5m >= 2) ||
+                                 (hp_frac < 0.52f && (los_threats_8_5m >= 1 || taking_fire)) ||
+                                 (team[opp_t].radar_dbl_active_s > 0.0f && (los_threats_8_5m >= 1 || taking_fire)) ||
+                                 (on_key_obj && los_threats_7_5m >= 1 && allies_near_8m == 0 && !in_siege);
     if (clutch_pressure) {
-      if (r.enh_budget[2] > 0.5f && (hp_frac < 0.62f || enemies_7_5m >= 2 ||
-          team[opp_t].radar_dbl_active_s > 0.0f || (on_key_obj && enemies_7_5m >= 1))) {
+      if (r.enh_budget[2] > 0.5f && (hp_frac < 0.62f || los_threats_7_5m >= 2 ||
+          team[opp_t].radar_dbl_active_s > 0.0f || taking_fire)) {
         return 5;
       }
       return 2;
     }
-    // 4. Physics-Optimal Firepower (attack / enh_attack ONLY when cooling/0-heat actually boosts DPS without 2.5x return-fire melt)
-    if (in_siege && enemies_8_5m == 0) {
+    // 4. Physics-Optimal Outpost Siege & 1v1 Advantage Firepower (3x cooling Attack / 0-heat Enh_Attack!)
+    if (in_siege && los_threats_7_5m == 0 && !taking_fire) {
+      if (r.enh_budget[1] > 0.5f && (heat_frac >= 0.25f || team[opp_t].outpost_hp <= 650.0f)) return 4;
+      return 1;
+    }
+    if (in_siege && los_threats_7_5m <= 1 && hp_frac >= 0.68f && r.recent_dmg_2s < 22.0f && team[opp_t].radar_dbl_active_s <= 0.0f) {
       if (r.enh_budget[1] > 0.5f && heat_frac >= 0.35f) return 4;
       return 1;
     }
-    if (vis_now_cnt >= 1 && enemies_7_5m <= 1 && team[opp_t].radar_dbl_active_s <= 0.0f &&
-        hp_frac >= 0.55f && (allies_near_8m >= 1 || r.recent_dmg_2s < 35.0f)) {
-      if (r.enh_budget[1] > 0.5f && (heat_frac >= 0.50f || team[own_t].radar_dbl_active_s > 0.0f || any_vis_low_hp)) {
+    if (vis_now_cnt >= 1 && los_threats_7_5m <= 1 && team[opp_t].radar_dbl_active_s <= 0.0f &&
+        hp_frac >= 0.56f && (allies_near_8m >= 1 || r.recent_dmg_2s < 32.0f)) {
+      if (r.enh_budget[1] > 0.5f && (heat_frac >= 0.42f || team[own_t].radar_dbl_active_s > 0.0f || any_vis_low_hp)) {
         return 4;
       }
-      if (heat_frac >= 0.65f) return 1;
+      if (heat_frac >= 0.48f) return 1;
     }
     // 5. Pre-Emptive Combat / Objective Default
-    if (enemies_8_5m >= 1 || on_key_obj || min_enemy_dist <= 10.5f) return 2;
-    if (dist_tgt >= 2.5f) return 0;
-    return 2;
+    if (los_threats_8_5m >= 1 || taking_fire || (on_key_obj && enemies_8_5m >= 1)) return 2;
+    if (dist_tgt >= 2.2f) return 0;
+    return on_key_obj ? 2 : 0;
   }
 
   void apply_robot_action(int idx, int ego_cell, int stance_cmd, int intent_cmd, int econ_cmd, bool is_scripted = false) {
@@ -1854,7 +1872,7 @@ struct MatchEnv {
       if (mode == 1 && r.slot > 0 && is_at_legal_ammo_zone(r)) {
         float cap_rem = std::max(0.0f, 1000.0f - team[r.team].ammo_17mm_bought);
         bool rich_gold = (team[r.team].gold >= 380.0f);
-        float thresh = (t < 8.0f) ? 100.0f : (rich_gold ? 120.0f : 60.0f);
+        float thresh = (t < 8.0f) ? 110.0f : (rich_gold ? 140.0f : 80.0f);
         if (r.ammo < thresh && cap_rem >= 10.0f) {
           float want = (t < 8.0f || rich_gold) ? 140.0f : 100.0f;
           float buy = std::min({want, r.ammo_max - r.ammo, team[r.team].gold, cap_rem});
@@ -1901,8 +1919,9 @@ struct MatchEnv {
 
       float spin_spd_mult = 1.0f;
       if (r.can_move_spin) {
-        // 4-wheel vehicles (tunnel_sentry / tunnel_infantry): spin-top freely WHILE moving & shooting!
-        r.is_spinning = (!r.weakened) && (in_duel || (r.slot == 0 && (r.stance == 1 || r.stance == 2 || r.stance == 4 || r.stance == 5)));
+        // 4-wheel vehicles: spin during active robot duels/incoming fire or when stationary holding an objective in defense!
+        bool in_robot_duel = has_near_vis || (r.recent_dmg_2s > 0.5f);
+        r.is_spinning = (!r.weakened) && (in_robot_duel || (!want_move && r.slot == 0 && (r.stance == 2 || r.stance == 5)));
         r.spin_down_timer = 0.0f;
       } else {
         // 2-wheel-leg infantry: CANNOT move while spinning; exiting spin triggers 1.20s static spin-down lockout!
@@ -2029,7 +2048,9 @@ struct MatchEnv {
         if (!e.alive || e.invuln_timer > 0.0f || !r.vis_now[k]) continue;
         float d = std::hypot(e.x - r.x, e.y - r.y);
         if (d > 7.0f) continue;
-        float sc = -d + (1.0f - e.hp / e.max_hp) * 4.0f + ((r.locked_enemy == ei) ? 0.6f : 0.0f);
+        // Anti-tank-bait target scoring: never dump ammo into a 99%-shielded enh_defense Sentry when unshielded Infantry/Outpost exist!
+        float tank_pen = (e.slot == 0 && e.stance == 5) ? -12.0f : ((e.slot == 0 && e.stance == 2 && e.is_spinning) ? -2.2f : 0.0f);
+        float sc = -d + (1.0f - e.hp / e.max_hp) * 4.0f + ((r.locked_enemy == ei) ? 0.6f : 0.0f) + tank_pen;
         if (sc > best_escore) { best_escore = sc; best_e = ei; best_edist = d; }
       }
 
@@ -2074,9 +2095,13 @@ struct MatchEnv {
           if (!sen_ready) allow_out_fire = true;
         }
       }
-      float close_def_d = (r.slot == 0) ? 5.0f : 5.8f;
+      float close_def_d = (r.slot == 0) ? 4.8f : 5.8f;
+      bool best_e_is_tank_bait = (best_e >= 0 && rob[best_e].slot == 0 &&
+                                  (rob[best_e].stance == 5 || (rob[best_e].stance == 2 && rob[best_e].is_spinning)) &&
+                                  best_edist >= 2.2f && r.hp >= r.max_hp * 0.50f);
+      bool best_e_close_threat = (best_e >= 0 && ((best_edist <= 4.5f && !best_e_is_tank_bait) || (rob[best_e].hp / rob[best_e].max_hp < 0.45f)));
       if (r.fire_intent == 1) { // siege
-        if (best_e >= 0 && best_edist <= close_def_d && !out_finish) {
+        if (best_e >= 0 && best_edist <= close_def_d && !out_finish && !(r.slot == 0 && allow_out_fire && best_e_is_tank_bait)) {
           eng_kind[i] = 1; eng_tgt[i] = best_e; eng_dist[i] = best_edist;
         } else if (allow_out_fire) {
           eng_kind[i] = 2; eng_tgt[i] = opp; eng_dist[i] = d_out;
@@ -2086,7 +2111,7 @@ struct MatchEnv {
           eng_kind[i] = 1; eng_tgt[i] = best_e; eng_dist[i] = best_edist;
         }
       } else { // combat
-        if (r.slot == 0 && allow_out_fire && best_e < 0) {
+        if (r.slot == 0 && allow_out_fire && ((d_out <= 5.8f && r.hp >= r.max_hp * 0.50f && !best_e_close_threat) || best_e < 0 || (best_e_is_tank_bait && rob[best_e].stance == 5))) {
           eng_kind[i] = 2; eng_tgt[i] = opp; eng_dist[i] = d_out;
         } else if (best_e >= 0) {
           eng_kind[i] = 1; eng_tgt[i] = best_e; eng_dist[i] = best_edist;
@@ -2329,9 +2354,10 @@ struct MatchEnv {
         }
       } else if (eng_kind[i] == 2) {
         int opp = eng_tgt[i];
-        // Official RMUC 2027 Outpost: 3 rotating armor plates at 0.8*pi rad/s (matches Godot physical hitrate, NOT a static wall!)
-        float hit_s = std::clamp(0.48f * team[r.team].aim_skill * rf, 0.12f, 0.88f);
-        float dmg = shots * 10.0f * hit_s;
+        // Official RMUC 2027 Outpost: 3 rotating armor plates at 0.8*pi rad/s + Tech Core Lv.3/4 building defense (1:1 with Godot!)
+        float hit_s = std::clamp(0.58f * team[r.team].aim_skill * rf, 0.15f, 0.90f);
+        float tc_def_o = kTcDefBonus[std::clamp(team[opp].tech_core_level, 0, 4)];
+        float dmg = shots * 10.0f * (1.0f - tc_def_o) * hit_s;
         if (team[opp].outpost_hp > 0.0f) {
           team[opp].outpost_hp = std::max(0.0f, team[opp].outpost_hp - dmg);
           r.dmg_dealt_struct += dmg;
@@ -2612,6 +2638,35 @@ struct MatchEnv {
           mode == 1 && team[opp].outpost_hp <= 0.0f && team[opp].out_owner == for_team &&
           (team[opp].base_owner != for_team || (t >= 180.0f && !team[opp].base_armor_open)));
 
+      // Strictly legal own-robot rearm & full-HP Supply exit guards (1:1 with rl_sentry_bridge.py!)
+      const uint16_t r_cur_zb = g_map.zone_bits[r.cell];
+      const bool on_capturing_obj = (mode == 1) && (
+          ((r_cur_zb & (opp_out_b | opp_cb_b)) != 0 && team[opp].out_owner != for_team) ||
+          ((r_cur_zb & (own_out_b | own_cb_b)) != 0 && (team[for_team].out_owner != for_team || team[for_team].outpost_hp <= 0.0f)) ||
+          ((r_cur_zb & opp_fort_b) != 0 && opp_fort_breachable));
+      const bool sen_dry_rearm = (mode == 1 && r.alive && !r.weakened && r.slot == 0 && !on_capturing_obj &&
+                                  ((r.ammo <= 8.0f && r.free_ammo_bank >= 40.0f) || (r.ammo <= 20.0f && r.free_ammo_bank >= 80.0f)));
+      const bool inf_dry_rearm = (mode == 1 && r.alive && !r.weakened && r.slot > 0 && !on_capturing_obj &&
+                                  r.ammo <= 12.0f && team[for_team].gold >= 80.0f && team[for_team].ammo_17mm_bought < 990.0f);
+      const float own_sup_wx = flip ? 25.5f : 2.5f;
+      const float own_sup_wy = flip ? 13.5f : 1.5f;
+      bool enemy_near_sup = false;
+      for (int ek = 0; ek < 3; ++ek) {
+        if (r.vis_now[ek] && std::hypot(r.mem_x[ek] - own_sup_wx, r.mem_y[ek] - own_sup_wy) <= 8.0f) {
+          enemy_near_sup = true; break;
+        }
+        if (team[for_team].radar_on && team[for_team].radar_own_half_age[ek] < 3.5f && team[for_team].radar_own_half_cell[ek] >= 0) {
+          int rc_s = team[for_team].radar_own_half_cell[ek];
+          if (std::hypot(g_map.snapped[rc_s][0] - own_sup_wx, g_map.snapped[rc_s][1] - own_sup_wy) <= 8.0f) {
+            enemy_near_sup = true; break;
+          }
+        }
+      }
+      const bool need_sup_stay = (r.hp < r.max_hp * 0.88f) ||
+                                 ((r.slot > 0) ? (r.ammo < 45.0f && team[for_team].gold >= 100.0f && team[for_team].ammo_17mm_bought < 990.0f)
+                                               : (r.ammo < 80.0f && r.free_ammo_bank >= 40.0f));
+      const bool leave_sup_ready = (mode == 1 && r.alive && !r.weakened && !need_sup_stay && !enemy_near_sup);
+
       // Fill per-cell spatial channels [18, N] & legal cell action mask [N]
       int legal_cnt = 0;
       for (int ec = 0; ec < N; ++ec) {
@@ -2623,7 +2678,15 @@ struct MatchEnv {
         if (r.alive && r.weakened) {
           bool ok_cure = ((zb & (own_sup_b | own_base_b)) != 0) || ((zb & own_out_b) != 0 && team[for_team].outpost_hp > 0.0f);
           if (ok_cell && ok_cure) { cm[ec] = 1.0f; ++legal_cnt; }
+        } else if (sen_dry_rearm) {
+          if (ok_cell && ((zb & own_sup_b) != 0)) { cm[ec] = 1.0f; ++legal_cnt; }
+        } else if (inf_dry_rearm) {
+          bool ok_ammo_z = ((zb & (own_sup_b | own_base_b | own_vant_b)) != 0) || ((zb & own_out_b) != 0 && team[for_team].outpost_hp > 0.0f);
+          if (ok_cell && ok_ammo_z) { cm[ec] = 1.0f; ++legal_cnt; }
         } else if (ok_cell) {
+          float ego_cx = flip ? (28.0f - g_map.snapped[wc][0]) : g_map.snapped[wc][0];
+          float ego_cy = flip ? (15.0f - g_map.snapped[wc][1]) : g_map.snapped[wc][1];
+          bool in_sup_apron = leave_sup_ready && (((zb & own_sup_b) != 0) || (ego_cx < 4.5f && ego_cy < 5.0f));
           // Legal onboard-camera anti-ramming exclusion: never pick a cell <1.60m on top of a currently visible enemy!
           bool ram_overlap = false;
           for (int ek = 0; ek < 3; ++ek) {
@@ -2637,7 +2700,7 @@ struct MatchEnv {
               }
             }
           }
-          if (!ram_overlap) { cm[ec] = 1.0f; ++legal_cnt; }
+          if (!ram_overlap && !in_sup_apron) { cm[ec] = 1.0f; ++legal_cnt; }
         }
 
         sp[0 * N + ec] = ok_cell ? 1.0f : 0.0f;
@@ -2986,10 +3049,10 @@ struct MatchEnv {
       vc[vi++] = static_cast<float>(team[opp].radar_dbl_charges) * 0.5f;
       vc[vi++] = team[for_team].dart_enabled ? 1.0f : 0.0f;
       vc[vi++] = dart_hatch_signal(for_team);
-      vc[vi++] = static_cast<float>(team[for_team].dart_ammo_rem) / 8.0f;
+      vc[vi++] = std::min(1.0f, static_cast<float>(team[for_team].dart_ammo_rem) / 4.0f);
       vc[vi++] = (team[opp].outpost_hp <= 0.0f) ? 1.0f : 0.0f;
       vc[vi++] = dart_hatch_signal(opp);
-      vc[vi++] = static_cast<float>(team[opp].dart_ammo_rem) / 8.0f;
+      vc[vi++] = std::min(1.0f, static_cast<float>(team[opp].dart_ammo_rem) / 4.0f);
       vc[vi++] = std::clamp(team[for_team].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
       vc[vi++] = std::clamp(team[opp].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
       vc[vi++] = 0.5f * ((team[for_team].radar_vuln_enabled ? 1.0f : 0.0f) + (team[for_team].dart_enabled ? 1.0f : 0.0f));
@@ -3143,8 +3206,8 @@ struct MatchEnv {
     out[idx++] = team[opp].dart_enabled ? 1.0f : 0.0f;
     out[idx++] = team[for_team].dart_accuracy;
     out[idx++] = team[opp].dart_accuracy;
-    out[idx++] = static_cast<float>(team[for_team].dart_ammo_rem) / 8.0f;
-    out[idx++] = static_cast<float>(team[opp].dart_ammo_rem) / 8.0f;
+    out[idx++] = std::min(1.0f, static_cast<float>(team[for_team].dart_ammo_rem) / 4.0f);
+    out[idx++] = std::min(1.0f, static_cast<float>(team[opp].dart_ammo_rem) / 4.0f);
     out[idx++] = std::clamp(team[for_team].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
     out[idx++] = std::clamp(team[opp].recent_dart_hit_s / 12.0f, 0.0f, 1.0f);
   }
@@ -3291,6 +3354,15 @@ struct MatchEnv {
       float ddr = rob[k].dmg_dealt_robots - prev_dd[k];
       float ddt = rob[k].dmg_taken_robots - prev_dt[k];
       float cured = (prev_wk[k] && !rob[k].weakened && rob[k].alive) ? 0.50f : 0.0f;
+      // v15.2: Reward completing low-HP tactical retreats (<40% -> >=78% HP at OwnSup/OwnOut) instead of dying & draining buyback gold!
+      float healed_low = static_cast<float>(std::max(0, rob[k].low_hp_retreats_healed - prev_heal[k]));
+      if (mode == 1 && healed_low > 0.0f) {
+        cured += ((k == 0) ? 1.15f : 0.75f) * healed_low;
+      }
+      if (mode == 1 && dd > 0.0f) {
+        // Extra full-match death cost reflecting 180-340 buyback gold drain & enemy XP feed!
+        cured -= ((k == 0) ? 0.45f : 0.30f) * dd;
+      }
       float br = static_cast<float>(rob[k].fortress_breaches - prev_br[k]) * 1.20f;
       // Strictly zero-sum combat trade (no heal-farming bonus, no pacifist negative-EV penalty!)
       float sw_pen = healthy_switched[k] ? -0.025f : 0.0f;
@@ -3332,13 +3404,22 @@ struct MatchEnv {
             sup_afk_pen += 0.45f * std::min(1.0f, claimed_free / 100.0f);
           }
         }
-        // v15: Role-aligned Outpost siege shaping (Sentry actively breaks Blue Outpost with free ammo + 3x cooling!)
+        // v15.2: Role-aligned Outpost siege & low-HP peel-back shaping
         float d_struct_k = std::max(0.0f, rob[k].dmg_dealt_struct - prev_struct_dmg[k]);
         if (k == 0 && d_struct_k > 0.5f && prev_out_hp1 > 0.0f) {
-          sup_afk_pen += 0.012f * d_struct_k;
+          sup_afk_pen += 0.016f * d_struct_k;
         }
         if (k == 0 && prev_out_hp1 > 0.0f && team[1].outpost_hp <= 0.0f && d_struct_k > 0.5f) {
-          sup_afk_pen += 1.80f;
+          sup_afk_pen += 2.20f;
+        }
+        // Tactical peel-back incentive when Sentry is critically low (<32% HP) under active fire far from Supply
+        if (k == 0 && rob[0].hp < rob[0].max_hp * 0.32f && rob[0].recent_dmg_2s >= 18.0f && rob[0].x >= 11.5f) {
+          float s_tx_p = g_map.snapped[rob[0].target_cell][0];
+          if (s_tx_p <= 4.5f) {
+            sup_afk_pen += 0.16f;
+          } else if (s_tx_p >= 14.5f) {
+            sup_afk_pen -= 0.14f;
+          }
         }
         if ((any_ally_opp_fort || (own_active_cnt - opp_field_active_cnt >= 2)) &&
             rob[k].hp >= rob[k].max_hp * 0.65f && !need_ammo_k && rob[k].x >= 14.0f) {

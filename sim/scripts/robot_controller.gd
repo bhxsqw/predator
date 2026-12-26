@@ -949,9 +949,12 @@ func _step_rl_ai(delta: float) -> void:
 		ai_stuck_timer = 0.0
 		ai_last_pos = global_position
 
-	# 4-wheel vehicles (tunnel_sentry / tunnel_infantry) keep spinning WHILE moving, EXCEPT when folding/crawling through tunnels!
+	# 4-wheel vehicles (tunnel_sentry / tunnel_infantry): spin during active robot duels/incoming fire or when stationary holding defense!
+	# Never waste 48% linear speed spinning out of combat or shake chassis while sniping an unmanned Outpost!
 	if archetype != "leg_infantry":
-		var want_spin := (tunnel_fold_state == "normal") and (in_active_duel or (archetype == "tunnel_sentry" and stance in ["defense", "enh_defense", "attack", "enh_attack"]))
+		var in_robot_duel := (not _ai_visible_enemies.is_empty() and _ai_closest_enemy_dist <= 7.2) or (recent_dmg_taken_2s > 0.5)
+		var hold_def_spin := (archetype == "tunnel_sentry" and truly_arrived and stance in ["defense", "enh_defense"] and _ai_active_target_kind != "outpost")
+		var want_spin := (tunnel_fold_state == "normal") and (in_robot_duel or hold_def_spin)
 		spin_top_enabled = want_spin
 		_sync_wheel_spin_exit_state()
 		if want_spin:
@@ -1356,12 +1359,23 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 							best_op_dot = fd_o
 							best_op_pt = pp_o
 					if best_op_dot > 0.20 and (space == null or space.intersect_ray(PhysicsRayQueryParameters3D.create(cam_origin, best_op_pt, 1)).is_empty()):
-						# Track Outpost rotor front plane smoothly (zero whip) and gate fire when a plate sweeps center!
+						# Track Outpost rotor front plane smoothly and predict plate rotation over bullet TOF!
 						var to_me_h := Vector3(cam_origin.x - o_ctr.x, 0.0, cam_origin.z - o_ctr.z).normalized()
 						var tof_o: float = clampf(dist_o / bullet_spd, 0.0, 0.70)
+						var o_owner: String = str(MatchRules.team_state.get(opp, {}).get("outpost_owner", opp))
+						var rot_dir_o := -1.0 if o_owner == "red" else 1.0
+						var lead_angle_o := rot_dir_o * 0.8 * PI * tof_o
+						var best_fut_dot_o := -1.0
+						for op_f in o_plates:
+							if not is_instance_valid(op_f):
+								continue
+							var pnf: Vector3 = op_f.global_transform.basis.z.normalized().rotated(Vector3.UP, lead_angle_o)
+							var fdf: float = pnf.dot(to_me_h)
+							if fdf > best_fut_dot_o:
+								best_fut_dot_o = fdf
 						best_pt = o_ctr + to_me_h * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_o)
 						best_id = "outpost:" + opp
-						best_fire_window = (best_op_dot >= 0.72)
+						best_fire_window = (best_fut_dot_o >= 0.82)
 						found = true
 		if not found and MatchRules.is_base_vulnerable(opp) and MatchRules.bases.has(opp):
 			var b_plates: Array = MatchRules.bases[opp].get("plates", [])
@@ -1526,11 +1540,13 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 				_ai_visible_enemies.append(r)
 				if d < _ai_closest_enemy_dist:
 					_ai_closest_enemy_dist = d
-		# Focus-fire sorting: prioritize low-HP & closer enemies within 7.0m!
+		# Focus-fire & anti-tank-bait sorting: prioritize low-HP & unshielded targets; never dump ammo into 99%-shielded enh_defense Sentry!
 		if _ai_visible_enemies.size() > 1:
 			_ai_visible_enemies.sort_custom(func(a: Node3D, b: Node3D) -> bool:
-				var sa: float = global_position.distance_to(a.global_position) + (a.hp / maxf(1.0, a.max_hp)) * 3.5
-				var sb: float = global_position.distance_to(b.global_position) + (b.hp / maxf(1.0, b.max_hp)) * 3.5
+				var pa: float = 12.0 if (a.archetype == "tunnel_sentry" and a.stance == "enh_defense") else (2.2 if (a.archetype == "tunnel_sentry" and a.stance == "defense" and a.spin_top_enabled) else 0.0)
+				var pb: float = 12.0 if (b.archetype == "tunnel_sentry" and b.stance == "enh_defense") else (2.2 if (b.archetype == "tunnel_sentry" and b.stance == "defense" and b.spin_top_enabled) else 0.0)
+				var sa: float = global_position.distance_to(a.global_position) + (a.hp / maxf(1.0, a.max_hp)) * 3.5 + pa
+				var sb: float = global_position.distance_to(b.global_position) + (b.hp / maxf(1.0, b.max_hp)) * 3.5 + pb
 				return sa < sb
 			)
 
@@ -1608,9 +1624,17 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			if not sen_available:
 				allow_outpost_fire = true
 
-	if _ai_visible_enemies.is_empty() or outpost_low_finish:
+	var primary_e_check: Node3D = _ai_visible_enemies[0] if not _ai_visible_enemies.is_empty() else null
+	var primary_is_tank_bait: bool = (
+		is_instance_valid(primary_e_check)
+		and primary_e_check.archetype == "tunnel_sentry"
+		and (primary_e_check.stance == "enh_defense" or (primary_e_check.stance == "defense" and bool(primary_e_check.spin_top_enabled)))
+		and _ai_closest_enemy_dist >= 2.2
+		and hp >= max_hp * 0.50
+	)
+	if _ai_visible_enemies.is_empty() or outpost_low_finish or (archetype == "tunnel_sentry" and allow_outpost_fire and primary_is_tank_bait):
 		_ai_close_defense_latch = false
-	elif _ai_closest_enemy_dist <= (5.0 if archetype == "tunnel_sentry" else 5.8):
+	elif _ai_closest_enemy_dist <= (4.8 if archetype == "tunnel_sentry" else 5.8):
 		_ai_close_defense_latch = true
 	elif _ai_closest_enemy_dist > 6.3:
 		_ai_close_defense_latch = false
@@ -1626,7 +1650,22 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		elif not _ai_visible_enemies.is_empty():
 			want_kind = "robot"
 	else:
-		if archetype == "tunnel_sentry" and allow_outpost_fire and (not _ai_close_defense_latch) and _ai_visible_enemies.is_empty():
+		var only_enh_def_bait: bool = (
+			is_instance_valid(primary_e_check)
+			and primary_e_check.archetype == "tunnel_sentry"
+			and primary_e_check.stance == "enh_defense"
+			and _ai_closest_enemy_dist >= 2.2
+		)
+		var primary_e_low_hp: bool = is_instance_valid(primary_e_check) and (float(primary_e_check.hp) / maxf(1.0, float(primary_e_check.max_hp)) < 0.45)
+		var primary_close_threat: bool = is_instance_valid(primary_e_check) and ((_ai_closest_enemy_dist <= 4.5 and not primary_is_tank_bait) or primary_e_low_hp)
+		var sentry_outpost_focus: bool = (
+			archetype == "tunnel_sentry"
+			and allow_outpost_fire
+			and global_position.distance_to(_ai_outpost_pt) <= 5.8
+			and hp >= max_hp * 0.50
+			and not primary_close_threat
+		)
+		if archetype == "tunnel_sentry" and allow_outpost_fire and (sentry_outpost_focus or ((not _ai_close_defense_latch) and (_ai_visible_enemies.is_empty() or only_enh_def_bait))):
 			want_kind = "outpost"
 		elif not _ai_visible_enemies.is_empty():
 			want_kind = "robot"
@@ -1693,24 +1732,28 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 	elif _ai_active_target_kind == "outpost" and _ai_has_outpost_los:
 		ref_pt = _ai_outpost_pt
 		if native_accel == null and _ai_outpost_site != "" and MatchRules.outposts.has(_ai_outpost_site):
-			# Aim directly at Outpost front rotor plane (r=0.2765m) and gate firing on rotating plate window!
+			# Aim smoothly at Outpost front rotor meridian (r=0.2765m) and predict rotating plate arrival over bullet TOF!
 			var o_info: Dictionary = MatchRules.outposts[_ai_outpost_site]
 			var o_plates: Array = o_info.get("plates", [])
 			var cam_op: Vector3 = aim_cam_anchor.global_position if is_instance_valid(aim_cam_anchor) else muzzle_node.global_position
 			var to_me_op := Vector3(cam_op.x - _ai_outpost_pt.x, 0.0, cam_op.z - _ai_outpost_pt.z)
+			var to_me_op_n := to_me_op.normalized() if to_me_op.length_squared() > 1e-4 else Vector3.BACK
+			var dist_op := (cam_op - _ai_outpost_pt).length()
+			var tof_op := clampf(dist_op / maxf(10.0, float(spec["bullet_speed"])), 0.0, 0.65)
 			if to_me_op.length_squared() > 1e-4:
-				var dist_op := to_me_op.length()
-				var tof_op := clampf(dist_op / maxf(10.0, float(spec["bullet_speed"])), 0.0, 0.65)
-				ref_pt = _ai_outpost_pt + to_me_op.normalized() * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.65 * tof_op)
-			var best_op_dot := -1.0
+				ref_pt = _ai_outpost_pt + to_me_op_n * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.65 * tof_op)
+			var site_owner: String = str(MatchRules.team_state.get(_ai_outpost_site, {}).get("outpost_owner", _ai_outpost_site))
+			var rot_dir := -1.0 if site_owner == "red" else 1.0
+			var lead_ang := rot_dir * 0.8 * PI * tof_op
+			var best_op_fut_dot := -1.0
 			for opl in o_plates:
 				if not is_instance_valid(opl):
 					continue
-				var pn_op: Vector3 = opl.global_transform.basis.z.normalized()
-				var fd_op: float = pn_op.dot((cam_op - opl.global_position).normalized())
-				if fd_op > best_op_dot:
-					best_op_dot = fd_op
-			outpost_plate_ready = (best_op_dot >= 0.62)
+				var pn_fut: Vector3 = opl.global_transform.basis.z.normalized().rotated(Vector3.UP, lead_ang)
+				var fd_op: float = pn_fut.dot(to_me_op_n)
+				if fd_op > best_op_fut_dot:
+					best_op_fut_dot = fd_op
+			outpost_plate_ready = (best_op_fut_dot >= 0.82)
 		has_ref = true
 	elif _ai_active_target_kind == "base" and _ai_has_base_los:
 		ref_pt = _ai_base_pt

@@ -170,9 +170,9 @@ func _tick_all_ai_robots() -> void:
 			if r.archetype != "tunnel_sentry" and MatchRules.is_at_legal_ammo_exchange_zone(r):
 				var team_gold := float(MatchRules.team_state[r.team]["gold"])
 				var rich_gold := team_gold >= 380.0
-				var thresh := 120 if rich_gold else 60
-				if r.ammo < thresh and team_gold >= 100.0:
-					var want := 140 if (r.ammo == 0 or rich_gold) else 100
+				var thresh := 140 if rich_gold else 80
+				if r.ammo < thresh and team_gold >= 80.0:
+					var want := 140 if (r.ammo <= 12 or rich_gold) else 100
 					MatchRules.try_buy_ammo(r, want)
 		else:
 			# Dead AI robot only needs RL decision after 2.5s death pause & if team can afford instant buyback

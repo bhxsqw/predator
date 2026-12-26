@@ -790,6 +790,8 @@ class SpatialV10PolicyBackend:
         self.zone_bits = d["zone_bits"].astype(np.uint16)            # [420]
         self.cover_density = d["cover_density"].astype(np.float32)   # [420]
         self.los = d["los"].astype(np.uint8)                         # [420, 420]
+        self.los_red_out = d["los_red_outpost"].astype(np.uint8)     # [420]
+        self.los_blue_out = d["los_blue_outpost"].astype(np.uint8)   # [420]
         self.dist_tun = d["dist_tunnel"].astype(np.float32)          # [420, 420]
         self.dist_leg = d["dist_leg"].astype(np.float32)             # [420, 420]
         self.valid_tun_cells = np.flatnonzero(self.walk_tun != 0).astype(np.int32)
@@ -1307,8 +1309,8 @@ class SpatialV10PolicyBackend:
         if r_alive and r_weak:
             ok_cure = ((zb_ego & (own_sup_b | own_base_b)) != 0) | (((zb_ego & own_out_b) != 0) & (own_out_hp > 0.0))
             cm = (ok_cell & ok_cure).astype(np.float32)
-        elif r_alive and slot_idx > 0 and r_ammo <= 0.5 and own_gold >= 100.0 and (not is_capturing_obj):
-            # Infantry with literally 0 bullets & gold>=100: route to a legal ammo exchange zone instead of wandering gun-locked!
+        elif r_alive and slot_idx > 0 and r_ammo <= 12.0 and own_gold >= 80.0 and float(own_t.get("ammo_17mm_bought", 0.0)) < 990.0 and (not is_capturing_obj):
+            # Infantry near-empty (<=12 rds) with gold>=80: route to a legal ammo exchange zone before running gun-locked!
             own_vant_b = Z_BLUE_VANT if flip else Z_RED_VANT
             ok_rearm = ((zb_ego & (own_sup_b | own_base_b | own_vant_b)) != 0) | (((zb_ego & own_out_b) != 0) & (own_out_hp > 0.0))
             cm = (ok_cell & ok_rearm).astype(np.float32)
@@ -1724,7 +1726,7 @@ class SpatialV10PolicyBackend:
         vc[vi] = float(opp_t.get("radar_dbl_charges", 0)) * 0.5; vi += 1
         vc[vi] = 1.0 if bool(own_t.get("dart_enabled", False)) else 0.0; vi += 1
         vc[vi] = _dart_hatch_sig(own_t); vi += 1
-        vc[vi] = float(own_t.get("dart_ammo_rem", 0)) / 8.0; vi += 1
+        vc[vi] = min(1.0, float(own_t.get("dart_ammo_rem", 0)) / 4.0); vi += 1
         vc[vi] = 1.0 if float(opp_t.get("outpost_hp", 1000.0)) <= 0.0 else 0.0; vi += 1
         vc[vi] = _dart_hatch_sig(opp_t); vi += 1
         vc[vi] = min(1.0, float(opp_t.get("dart_ammo_rem", 0)) / 4.0); vi += 1
@@ -1794,124 +1796,6 @@ class SpatialV10PolicyBackend:
         cm_b = cm.reshape(1, V10_N)
         sm_b = sm.reshape(1, 6)
         em_b = em.reshape(1, 3)
-        # v14.3: Physics-Optimal Legal Position-Aware Sentry 6-Stance Controller (1:1 with C++ choose_legal_position_stance!)
-        pos_stance_idx = r_stance_idx
-        if slot_idx == 0 and r_alive and (not r_weak) and r_stance_cd <= 0.05:
-            tx_n, ty_n = float(self.snapped[prev_tgt_wc, 0]), float(self.snapped[prev_tgt_wc, 1])
-            dist_tgt_n = math.hypot(tx_n - rx, ty_n - ry)
-            ego_rx_n = (28.0 - rx) if flip else rx
-            ego_tx_n = (28.0 - tx_n) if flip else tx_n
-            retreating_vec = ego_rx_n - ego_tx_n
-            hp_frac = r_hp / max(1.0, r_max_hp)
-            heat_frac = r_heat / max(1.0, r_heat_lim)
-
-            opp_fort_b = (1 << 5) if team == "red" else (1 << 4)
-            opp_out_b = (1 << 7) if team == "red" else (1 << 6)
-            cb_b = (1 << 8) | (1 << 9)
-            key_mask_b = opp_fort_b | cb_b | opp_out_b
-            on_key_obj = ((int(self.zone_bits[r_cell]) & key_mask_b) != 0) or (
-                (int(self.zone_bits[prev_tgt_wc]) & key_mask_b) != 0 and dist_tgt_n <= 3.5
-            )
-
-            allies_near_8m = 0
-            for al in allies:
-                if al["alive"] and (not al["weakened"]):
-                    if math.hypot(float(al["x"]) - rx, float(al["y"]) - ry) <= 8.5:
-                        allies_near_8m += 1
-
-            vis_now_cnt = 0
-            any_vis_low_hp_st = False
-            enemies_7_5m = 0
-            enemies_8_5m = 0
-            enemies_11m = 0
-            min_enemy_dist = 99.0
-            iw_opp_list = iw_snap.get("opp_robots", []) if (iw_fresh and isinstance(iw_snap, dict)) else []
-            for ek in range(3):
-                ex_p, ey_p = -1.0, -1.0
-                has_p = False
-                mc = int(mem["cell"][ek])
-                if bool(mem["vis_now"][ek]) and mc >= 0:
-                    ex_p, ey_p = float(self.snapped[mc, 0]), float(self.snapped[mc, 1])
-                    has_p = True
-                    vis_now_cnt += 1
-                    if float(mem["hp"][ek]) < 0.50:
-                        any_vis_low_hp_st = True
-                elif mc >= 0 and float(mem["age"][ek]) <= 3.0:
-                    ex_p, ey_p = float(self.snapped[mc, 0]), float(self.snapped[mc, 1])
-                    has_p = True
-                elif radar_on and ek < len(iw_opp_list):
-                    # Own-half radar / fresh info wave legal enemy coordinates
-                    er = iw_opp_list[ek]
-                    if isinstance(er, dict):
-                        ex_p, ey_p = float(er.get("x", -1.0)), float(er.get("y", -1.0))
-                        has_p = (ex_p >= 0.0)
-                elif iw_fresh and ek < len(iw_opp_list):
-                    er = iw_opp_list[ek]
-                    if isinstance(er, dict) and not bool(er.get("weakened", False)):
-                        ex_p, ey_p = float(er.get("x", -1.0)), float(er.get("y", -1.0))
-                        has_p = (ex_p >= 0.0)
-                if has_p:
-                    d_e = math.hypot(ex_p - rx, ey_p - ry)
-                    if d_e < min_enemy_dist:
-                        min_enemy_dist = d_e
-                    if d_e <= 7.5:
-                        enemies_7_5m += 1
-                    if d_e <= 8.5:
-                        enemies_8_5m += 1
-                    if d_e <= 11.0:
-                        enemies_11m += 1
-
-            opp_ox, opp_oy = (11.0, 3.5) if flip else (17.0, 11.5)
-            in_siege = (float(opp_t.get("outpost_hp", 0.0)) > 0.0) and (math.hypot(opp_ox - rx, opp_oy - ry) <= 8.5)
-            ctrl_deficit = opp_ctrl - own_ctrl
-            opp_dbl_s = float(opp_t.get("radar_dbl_active_s", 0.0))
-            own_dbl_s = float(own_t.get("radar_dbl_active_s", 0.0))
-
-            if hp_frac < 0.45 and retreating_vec >= 2.5 and dist_tgt_n >= 3.0:
-                if enemies_7_5m >= 1:
-                    pos_stance_idx = 5 if r_enh[2] > 0.5 else 2
-                elif enemies_11m >= 1 and r_enh[0] > 0.5:
-                    pos_stance_idx = 3
-                else:
-                    pos_stance_idx = 0
-            elif enemies_8_5m == 0 and r_tsc >= 1.5 and dist_tgt_n >= 3.0 and (not on_key_obj):
-                if ((elapsed_s < 16.0 and dist_tgt_n >= 6.5) or (dist_tgt_n >= 7.5 and ctrl_deficit > 35.0)) and r_enh[0] > 0.5:
-                    pos_stance_idx = 3
-                else:
-                    pos_stance_idx = 0
-            elif (
-                (enemies_7_5m >= 2)
-                or (hp_frac < 0.52 and enemies_8_5m >= 1)
-                or (opp_dbl_s > 0.0 and enemies_11m >= 1)
-                or (on_key_obj and enemies_7_5m >= 1 and allies_near_8m == 0)
-            ):
-                if r_enh[2] > 0.5 and (
-                    hp_frac < 0.62 or enemies_7_5m >= 2 or opp_dbl_s > 0.0 or (on_key_obj and enemies_7_5m >= 1)
-                ):
-                    pos_stance_idx = 5
-                else:
-                    pos_stance_idx = 2
-            elif in_siege and enemies_8_5m == 0:
-                pos_stance_idx = 4 if (r_enh[1] > 0.5 and heat_frac >= 0.35) else 1
-            elif (
-                vis_now_cnt >= 1
-                and enemies_7_5m <= 1
-                and opp_dbl_s <= 0.0
-                and hp_frac >= 0.55
-                and (allies_near_8m >= 1 or r_recent_dmg_2s < 35.0)
-            ):
-                if r_enh[1] > 0.5 and (heat_frac >= 0.50 or own_dbl_s > 0.0 or any_vis_low_hp_st):
-                    pos_stance_idx = 4
-                elif heat_frac >= 0.65:
-                    pos_stance_idx = 1
-                else:
-                    pos_stance_idx = 2
-            elif enemies_8_5m >= 1 or on_key_obj or min_enemy_dist <= 10.5:
-                pos_stance_idx = 2
-            elif dist_tgt_n >= 2.5:
-                pos_stance_idx = 0
-            else:
-                pos_stance_idx = 2
 
         meta = {
             "robot_id": robot_id,
@@ -1922,17 +1806,197 @@ class SpatialV10PolicyBackend:
             "r_cell": r_cell,
             "r_alive": r_alive,
             "r_weak": r_weak,
+            "r_hp": r_hp,
+            "r_max_hp": r_max_hp,
+            "r_heat": r_heat,
+            "r_heat_lim": r_heat_lim,
             "r_ammo": r_ammo,
             "r_free_bank": r_sen_free_bank,
+            "r_stance_idx": r_stance_idx,
+            "r_stance_cd": r_stance_cd,
+            "r_enh": r_enh,
+            "r_recent_dmg_2s": r_recent_dmg_2s,
+            "elapsed_s": elapsed_s,
+            "own_ctrl": own_ctrl,
+            "opp_ctrl": opp_ctrl,
+            "own_t": own_t,
+            "opp_t": opp_t,
+            "allies": allies,
+            "mem": mem,
+            "radar_on": radar_on,
+            "iw_fresh": iw_fresh,
+            "iw_snap": iw_snap,
             "dt": dt,
             "stale_idle_break": stale_idle_break,
             "rx": rx,
             "ry": ry,
             "any_vis_now": any_vis_now,
             "r_tsc": r_tsc,
-            "pos_stance_idx": pos_stance_idx,
         }
         return sp, vc_b, cm_b, sm_b, em_b, meta
+
+    def _choose_legal_position_stance(self, target_world_cell: int, meta: Dict[str, Any]) -> int:
+        """LOS-aware 6-stance controller evaluated AFTER current-tick target_world_cell is chosen (1:1 with C++ v15.2!)."""
+        r_stance_idx = int(meta.get("r_stance_idx", 0))
+        if (not bool(meta.get("r_alive", False))) or bool(meta.get("r_weak", False)) or float(meta.get("r_stance_cd", 0.0)) > 0.05:
+            return r_stance_idx
+
+        team = str(meta["team"])
+        flip = bool(meta["flip"])
+        r_cell = int(meta["r_cell"])
+        rx, ry = float(meta["rx"]), float(meta["ry"])
+        tx_n, ty_n = float(self.snapped[target_world_cell, 0]), float(self.snapped[target_world_cell, 1])
+        dist_tgt_n = math.hypot(tx_n - rx, ty_n - ry)
+        ego_rx_n = (28.0 - rx) if flip else rx
+        ego_tx_n = (28.0 - tx_n) if flip else tx_n
+        retreating_vec = ego_rx_n - ego_tx_n
+        r_hp = float(meta.get("r_hp", 400.0))
+        r_max_hp = max(1.0, float(meta.get("r_max_hp", 400.0)))
+        hp_frac = r_hp / r_max_hp
+        heat_frac = float(meta.get("r_heat", 0.0)) / max(1.0, float(meta.get("r_heat_lim", 260.0)))
+        r_enh = meta.get("r_enh", [15.0, 15.0, 15.0])
+        r_recent_dmg_2s = float(meta.get("r_recent_dmg_2s", 0.0))
+        elapsed_s = float(meta.get("elapsed_s", 0.0))
+        own_t = meta.get("own_t", {})
+        opp_t = meta.get("opp_t", {})
+        allies = meta.get("allies", [])
+        mem = meta.get("mem", {})
+        radar_on = bool(meta.get("radar_on", False))
+        iw_fresh = bool(meta.get("iw_fresh", False))
+        iw_snap = meta.get("iw_snap", {})
+
+        opp_fort_b = (1 << 5) if team == "red" else (1 << 4)
+        opp_out_b = (1 << 7) if team == "red" else (1 << 6)
+        cb_b = (1 << 8) | (1 << 9)
+        key_mask_b = opp_fort_b | cb_b | opp_out_b
+        on_key_obj = ((int(self.zone_bits[r_cell]) & key_mask_b) != 0) or (
+            (int(self.zone_bits[target_world_cell]) & key_mask_b) != 0 and dist_tgt_n <= 3.5
+        )
+
+        allies_near_8m = 0
+        for al in allies:
+            if al.get("alive", False) and (not al.get("weakened", False)):
+                if math.hypot(float(al["x"]) - rx, float(al["y"]) - ry) <= 8.5:
+                    allies_near_8m += 1
+
+        vis_now_cnt = 0
+        any_vis_low_hp_st = False
+        enemies_8_5m = 0
+        enemies_11m = 0
+        los_threats_7_5m = 0
+        los_threats_8_5m = 0
+
+        iw_by_slot: Dict[int, Dict[str, Any]] = {}
+        if iw_fresh and isinstance(iw_snap, dict):
+            for er in iw_snap.get("opp_robots", []):
+                if isinstance(er, dict) and bool(er.get("alive", False)) and (not bool(er.get("weakened", False))):
+                    iw_by_slot[_archetype_to_slot_idx(str(er.get("archetype", "tunnel_infantry")))] = er
+        rad_by_slot: Dict[int, Dict[str, Any]] = {}
+        if radar_on:
+            for rc_d in own_t.get("radar_own_half_contacts", []):
+                if isinstance(rc_d, dict) and float(rc_d.get("age", 99.0)) <= 2.5:
+                    rad_by_slot[_archetype_to_slot_idx(str(rc_d.get("archetype", "tunnel_infantry")))] = rc_d
+
+        for ek in range(3):
+            ex_p, ey_p = -1.0, -1.0
+            e_cell = -1
+            has_p = False
+            direct_vis = False
+            mc = int(mem["cell"][ek])
+            if bool(mem["vis_now"][ek]) and mc >= 0:
+                ex_p, ey_p = float(mem["x"][ek]), float(mem["y"][ek])
+                e_cell = mc
+                has_p = True
+                direct_vis = True
+                vis_now_cnt += 1
+                if float(mem["hp"][ek]) < 0.50:
+                    any_vis_low_hp_st = True
+            elif mc >= 0 and float(mem["age"][ek]) <= 3.0:
+                ex_p, ey_p = float(mem["x"][ek]), float(mem["y"][ek])
+                e_cell = mc
+                has_p = True
+            elif ek in rad_by_slot:
+                rc_d = rad_by_slot[ek]
+                ex_p, ey_p = float(rc_d.get("x", -1.0)), float(rc_d.get("y", -1.0))
+                if ex_p >= 0.0:
+                    e_cell = self._pos_to_world_cell(ex_p, ey_p, 0.0, is_leg=(ek == 1))
+                    has_p = True
+            elif ek in iw_by_slot:
+                er = iw_by_slot[ek]
+                ex_p, ey_p = float(er.get("x", -1.0)), float(er.get("y", -1.0))
+                if ex_p >= 0.0:
+                    e_cell = self._pos_to_world_cell(ex_p, ey_p, float(er.get("z", 0.0)), is_leg=(ek == 1))
+                    has_p = True
+            if has_p:
+                d_e = math.hypot(ex_p - rx, ey_p - ry)
+                has_line = direct_vis or (0 <= e_cell < V10_N and int(self.los[r_cell, e_cell]) != 0)
+                if d_e <= 7.5 and has_line:
+                    los_threats_7_5m += 1
+                if d_e <= 8.5:
+                    enemies_8_5m += 1
+                    if has_line:
+                        los_threats_8_5m += 1
+                if d_e <= 11.0:
+                    enemies_11m += 1
+
+        opp_ox, opp_oy = (10.976, 3.600) if flip else (17.024, 11.400)
+        opp_out_hp = float(opp_t.get("outpost_hp", 0.0))
+        opp_out_los = (int(self.los_red_out[r_cell]) != 0) if flip else (int(self.los_blue_out[r_cell]) != 0)
+        opp_out_d = math.hypot(opp_ox - rx, opp_oy - ry)
+        in_siege = (opp_out_hp > 0.0) and opp_out_los and (1.8 <= opp_out_d <= 7.2)
+        ctrl_deficit = float(meta.get("opp_ctrl", 0.0)) - float(meta.get("own_ctrl", 0.0))
+        opp_dbl_s = float(opp_t.get("radar_dbl_active_s", 0.0))
+        own_dbl_s = float(own_t.get("radar_dbl_active_s", 0.0))
+        taking_fire = (r_recent_dmg_2s >= 16.0)
+
+        # 1. Low-HP Retreat
+        if hp_frac < 0.45 and retreating_vec >= 2.0 and dist_tgt_n >= 2.5:
+            if los_threats_7_5m >= 1 or taking_fire:
+                return 5 if r_enh[2] > 0.5 else 2
+            if enemies_11m >= 1 and r_enh[0] > 0.5:
+                return 3
+            return 0
+        # 2. Safe Transit / Opening Sprint (evaluated against CURRENT-TICK target_world_cell!)
+        if los_threats_8_5m == 0 and (not taking_fire) and vis_now_cnt == 0 and dist_tgt_n >= 2.8 and ((not on_key_obj) or dist_tgt_n >= 3.6):
+            if ((elapsed_s < 16.0 and dist_tgt_n >= 6.0) or (dist_tgt_n >= 7.0 and ctrl_deficit > 30.0)) and r_enh[0] > 0.5:
+                return 3
+            return 0
+        # 3. Clutch / High-Pressure Survival (strictly gated on real LOS threats or active incoming fire!)
+        if (
+            (los_threats_7_5m >= 2)
+            or (hp_frac < 0.52 and (los_threats_8_5m >= 1 or taking_fire))
+            or (opp_dbl_s > 0.0 and (los_threats_8_5m >= 1 or taking_fire))
+            or (on_key_obj and los_threats_7_5m >= 1 and allies_near_8m == 0 and (not in_siege))
+        ):
+            if r_enh[2] > 0.5 and (hp_frac < 0.62 or los_threats_7_5m >= 2 or opp_dbl_s > 0.0 or taking_fire):
+                return 5
+            return 2
+        # 4. Physics-Optimal Outpost Siege & 1v1 Advantage Firepower (3x cooling Attack / 0-heat Enh_Attack!)
+        if in_siege and los_threats_7_5m == 0 and (not taking_fire):
+            if r_enh[1] > 0.5 and (heat_frac >= 0.25 or opp_out_hp <= 650.0):
+                return 4
+            return 1
+        if in_siege and los_threats_7_5m <= 1 and hp_frac >= 0.68 and r_recent_dmg_2s < 22.0 and opp_dbl_s <= 0.0:
+            if r_enh[1] > 0.5 and heat_frac >= 0.35:
+                return 4
+            return 1
+        if (
+            vis_now_cnt >= 1
+            and los_threats_7_5m <= 1
+            and opp_dbl_s <= 0.0
+            and hp_frac >= 0.56
+            and (allies_near_8m >= 1 or r_recent_dmg_2s < 32.0)
+        ):
+            if r_enh[1] > 0.5 and (heat_frac >= 0.42 or own_dbl_s > 0.0 or any_vis_low_hp_st):
+                return 4
+            if heat_frac >= 0.48:
+                return 1
+        # 5. Combat / Objective Default
+        if los_threats_8_5m >= 1 or taking_fire or (on_key_obj and enemies_8_5m >= 1):
+            return 2
+        if dist_tgt_n >= 2.2:
+            return 0
+        return 2 if on_key_obj else 0
 
     def infer_from_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         sp, vc, cm, sm, em, meta = self.build_obs(payload)
@@ -2022,7 +2086,7 @@ class SpatialV10PolicyBackend:
             r_cell_cur = int(meta.get("r_cell", world_cell))
             opp_fort_bit = Z_BLUE_FORT if team == "red" else Z_RED_FORT
             on_opp_fort_now = (int(self.zone_bits[r_cell_cur]) & opp_fort_bit) != 0
-            if (not on_opp_fort_now) and ((s_ammo <= 20.0 and s_bank >= 80.0) or (s_ammo <= 5.0 and s_bank >= 40.0)):
+            if (not on_opp_fort_now) and ((s_ammo <= 20.0 and s_bank >= 80.0) or (s_ammo <= 8.0 and s_bank >= 40.0)):
                 own_sup_bit = Z_RED_SUP if team == "red" else Z_BLUE_SUP
                 sup_cells = np.flatnonzero((self.zone_bits & own_sup_bit) != 0)
                 if len(sup_cells) > 0:
@@ -2060,7 +2124,7 @@ class SpatialV10PolicyBackend:
             "econ_cmd": ECON_NAMES[econ_idx],
         }
         if slot_idx == 0:
-            st_final = 0 if forced_rearm else int(meta.get("pos_stance_idx", int(np.argmax(masked_st))))
+            st_final = 0 if forced_rearm else self._choose_legal_position_stance(world_cell, meta)
             act["stance"] = STANCE_NAMES[st_final]
         return act
 
