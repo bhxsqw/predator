@@ -115,6 +115,14 @@ func _physics_process(delta: float) -> void:
 	if _check_urgent_tactical_events():
 		urgent_pending = true
 
+	# Instant legal-zone auto-rearm for any RL AI Infantry with <=12 rounds (zero 1.2s wait on spawn/Tab/F3/F5!)
+	for r_ai in MatchRules.get_all_robots():
+		if is_instance_valid(r_ai) and r_ai.control_mode == "rl_ai" and r_ai.is_alive and r_ai.archetype != "tunnel_sentry":
+			if int(r_ai.ammo) <= 12 and MatchRules.is_at_legal_ammo_exchange_zone(r_ai):
+				var tg_now := float(MatchRules.team_state[r_ai.team]["gold"])
+				if tg_now >= 80.0 and int(MatchRules.team_state[r_ai.team].get("ammo_17mm_bought", 0)) <= 990:
+					MatchRules.try_buy_ammo(r_ai, 140 if tg_now >= 380.0 else 100)
+
 	step_accum += delta
 	if step_accum >= decision_interval_s or (urgent_pending and step_accum >= min_event_interval_s):
 		step_accum = 0.0

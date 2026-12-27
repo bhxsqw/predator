@@ -266,6 +266,8 @@ func _on_start_singleplayer() -> void:
 		_enter_match(controlled_robot, false)
 
 	rl_bridge.enabled = AppSettings.enable_rl_bridge
+	rl_bridge.step_accum = rl_bridge.decision_interval_s
+	rl_bridge.urgent_pending = true
 	AppSettings.sync_background_bridges(enemy_col, true)
 	if rl_bridge.enabled and not rl_bridge.connected:
 		rl_bridge._try_connect()
