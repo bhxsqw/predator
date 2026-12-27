@@ -1105,6 +1105,7 @@ func serialize_match_state() -> Dictionary:
 		"winner_team": winner_team,
 		"end_reason": end_reason,
 		"teams": team_state.duplicate(true),
+		"runes": rune_state.duplicate(true),
 		"territories": {
 			"red_outpost": territories["red_outpost"]["owner"],
 			"blue_outpost": territories["blue_outpost"]["owner"],

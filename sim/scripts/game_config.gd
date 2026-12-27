@@ -17,7 +17,7 @@ const ARCHETYPES := {
 		"chassis_config": "tunnel",
 		"robot_class": "sentry",
 		"max_hp": 400.0,
-		"base_speed": 2.05, # Balanced RMUC Sentry speed (~2.36 m/s mobile, ~2.71 m/s enh_mobile, ~1.27 m/s def/atk)
+		"base_speed": 2.15, # Balanced RMUC Sentry speed (~2.67 m/s mobile, ~2.97 m/s enh_mobile, ~1.33 m/s def/atk)
 		"spin_speed": 6.5,
 		"chassis_width": 0.44,
 		"chassis_length": 0.46,
@@ -91,10 +91,10 @@ const TC_INC_STEP := [40.0, 20.0, 20.0, 40.0]
 const TC_DEF_BONUS := [0.0, 0.0, 0.0, 0.25, 0.50]
 
 const STANCES := {
-	"mobile": {"speed_mult": 1.15, "speed_mult_decayed": 1.05, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": false},
+	"mobile": {"speed_mult": 1.24, "speed_mult_decayed": 1.12, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": false},
 	"attack": {"speed_mult": 0.62, "speed_mult_decayed": 0.62, "cooling_mult": 3.0, "cooling_mult_decayed": 2.0, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": false},
 	"defense": {"speed_mult": 0.62, "speed_mult_decayed": 0.62, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.50, "def_bonus_decayed": 0.25, "vuln": 0.0, "enhanced": false},
-	"enh_mobile": {"speed_mult": 1.32, "speed_mult_decayed": 1.32, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": true},
+	"enh_mobile": {"speed_mult": 1.38, "speed_mult_decayed": 1.38, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": true},
 	"enh_attack": {"speed_mult": 0.62, "speed_mult_decayed": 0.62, "cooling_mult": 100.0, "cooling_mult_decayed": 100.0, "def_bonus": 0.0, "def_bonus_decayed": 0.0, "vuln": 0.25, "enhanced": true},
 	"enh_defense": {"speed_mult": 0.62, "speed_mult_decayed": 0.62, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.99, "def_bonus_decayed": 0.99, "vuln": 0.0, "enhanced": true},
 }

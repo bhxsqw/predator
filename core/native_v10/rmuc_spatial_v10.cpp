@@ -312,6 +312,7 @@ struct TeamState {
   float radar_dbl_cd_s = 0.0f;
 
   bool dart_enabled = false;
+  bool dart_direct_base = false;   // v15.5: 20% randomized teams target Base directly even while Outpost stands!
   float dart_accuracy = 0.0f;
   int dart_ammo_rem = 0;
   int dart_cur_win = -1;
@@ -320,6 +321,13 @@ struct TeamState {
   int dart_salvo_fired = 0;
   float dart_fire_cd = 0.0f;
   float recent_dart_hit_s = 0.0f;
+
+  // v15.5: Official RMUC 2027 Small/Large Energy Mechanism (Rune) Domain Randomization (0%..90% team skill!)
+  float rune_skill = 0.0f;
+  float rune_buff_s = 0.0f;
+  int rune_buff_type = 0;          // 0=none, 1=small (+25% def), 2=large (2x atk, 2x cool, +25% def)
+  int rune_last_win = -1;
+  float rune_try_delay = 10.0f;
 };
 
 struct MatchEnv {
@@ -601,10 +609,23 @@ struct MatchEnv {
           team[ti].radar_mark_rate = rng.uniform(0.022f, 0.036f);
         }
       }
-      // v13.0: Dart System ('飞镖系统') domain randomization (full match mode == 1)
+      // v13.0/v15.5: Dart System ('飞镖系统') & Small/Large Rune ('能量机关') domain randomization (full match mode == 1)
       team[ti].dart_win_start[0] = rng.uniform(55.0f, 85.0f);
       team[ti].dart_win_start[1] = rng.uniform(195.0f, 245.0f);
       team[ti].dart_win_dur = 25.0f;
+      team[ti].dart_direct_base = (rng.uniform() < 0.20f);
+      team[ti].rune_buff_s = 0.0f;
+      team[ti].rune_buff_type = 0;
+      team[ti].rune_last_win = -1;
+      team[ti].rune_try_delay = rng.uniform(7.0f, 18.0f);
+      if (mode == 1) {
+        float ur = rng.uniform();
+        if (ur < 0.25f) team[ti].rune_skill = 0.0f;                   // Team never activates runes
+        else if (ur < 0.62f) team[ti].rune_skill = rng.uniform(0.30f, 0.58f); // Intermittent rune team
+        else team[ti].rune_skill = rng.uniform(0.68f, 0.92f);         // Pro fast-rune team
+      } else {
+        team[ti].rune_skill = 0.0f;
+      }
       if (mode == 0 || eval_dart_mode == 0) {
         team[ti].dart_enabled = false;
         team[ti].dart_ammo_rem = 0;
@@ -989,8 +1010,8 @@ struct MatchEnv {
     if (r.weakened) {
       s *= 0.72f;
     } else if (r.slot == 0) {
-      if (r.stance == 0) s *= (r.normal_stance_used[0] >= 180.0f) ? 1.05f : 1.15f;
-      else if (r.stance == 3) s *= 1.32f;
+      if (r.stance == 0) s *= (r.normal_stance_used[0] >= 180.0f) ? 1.12f : 1.24f;
+      else if (r.stance == 3) s *= 1.38f;
       else s *= 0.62f;
     }
     if (r.buyback_boost > 0.0f) s *= 1.20f;
@@ -1026,9 +1047,10 @@ struct MatchEnv {
     if (is_at_own_active_fortress(r)) def += 0.50f;
     if (zb & ((r.team == 0) ? Z_RED_BASE : Z_BLUE_BASE)) def += 0.50f;
     if (zb & ((r.team == 0) ? Z_RED_VANT : Z_BLUE_VANT)) def += 0.50f;
-    // Official RMUC 2027 Tech Core Lv.3 / Lv.4 team defense bonus (25% / 50%)
+    // Official RMUC 2027 Tech Core Lv.3 / Lv.4 + Small/Large Rune (+25% defense)
     int tc_lv = std::clamp(team[r.team].tech_core_level, 0, 4);
     def += kTcDefBonus[tc_lv];
+    if (team[r.team].rune_buff_s > 0.0f && team[r.team].rune_buff_type >= 1) def += 0.25f;
     // Official RMUC 2027 defense stacking cap: additive across sources capped strictly at 50% (except Sentry enh_defense = 99%)
     def = enh_def ? 0.99f : std::min(0.50f, def);
     if (is_breaching_enemy_fortress(r)) vuln = std::max(vuln, 1.00f);
@@ -1211,30 +1233,32 @@ struct MatchEnv {
       }
       return 0;
     }
-    // 3. Pre-Emptive Clutch / High-Pressure Survival (strictly gated on REAL LOS threats or active incoming fire!)
+    // 3. Pre-Emptive Clutch / High-Pressure Survival (strictly gated on REAL LOS threats, incoming fire, or Enemy Double-Vuln/Large-Rune!)
+    const float opp_threat_s = std::max(team[opp_t].radar_dbl_active_s, (team[opp_t].rune_buff_type == 2) ? team[opp_t].rune_buff_s : 0.0f);
+    const float own_burst_s = std::max(team[own_t].radar_dbl_active_s, (team[own_t].rune_buff_type == 2) ? team[own_t].rune_buff_s : 0.0f);
     const bool clutch_pressure = (los_threats_7_5m >= 2) ||
                                  (hp_frac < 0.52f && (los_threats_8_5m >= 1 || taking_fire)) ||
-                                 (team[opp_t].radar_dbl_active_s > 0.0f && (los_threats_8_5m >= 1 || taking_fire)) ||
+                                 (opp_threat_s > 0.0f && (los_threats_8_5m >= 1 || taking_fire)) ||
                                  (on_key_obj && los_threats_7_5m >= 1 && allies_near_8m == 0 && !in_siege);
     if (clutch_pressure) {
       if (r.enh_budget[2] > 0.5f && (hp_frac < 0.62f || los_threats_7_5m >= 2 ||
-          team[opp_t].radar_dbl_active_s > 0.0f || taking_fire)) {
+          opp_threat_s > 0.0f || taking_fire)) {
         return 5;
       }
       return 2;
     }
     // 4. Physics-Optimal Outpost Siege & 1v1 Advantage Firepower (3x cooling Attack / 0-heat Enh_Attack!)
     if (in_siege && los_threats_7_5m == 0 && !taking_fire) {
-      if (r.enh_budget[1] > 0.5f && (heat_frac >= 0.25f || team[opp_t].outpost_hp <= 650.0f)) return 4;
+      if (r.enh_budget[1] > 0.5f && (heat_frac >= 0.25f || team[opp_t].outpost_hp <= 650.0f || own_burst_s > 0.0f)) return 4;
       return 1;
     }
-    if (in_siege && los_threats_7_5m <= 1 && hp_frac >= 0.68f && r.recent_dmg_2s < 22.0f && team[opp_t].radar_dbl_active_s <= 0.0f) {
+    if (in_siege && los_threats_7_5m <= 1 && hp_frac >= 0.68f && r.recent_dmg_2s < 22.0f && opp_threat_s <= 0.0f) {
       if (r.enh_budget[1] > 0.5f && heat_frac >= 0.35f) return 4;
       return 1;
     }
-    if (vis_now_cnt >= 1 && los_threats_7_5m <= 1 && team[opp_t].radar_dbl_active_s <= 0.0f &&
+    if (vis_now_cnt >= 1 && los_threats_7_5m <= 1 && opp_threat_s <= 0.0f &&
         hp_frac >= 0.56f && (allies_near_8m >= 1 || r.recent_dmg_2s < 32.0f)) {
-      if (r.enh_budget[1] > 0.5f && (heat_frac >= 0.42f || team[own_t].radar_dbl_active_s > 0.0f || any_vis_low_hp)) {
+      if (r.enh_budget[1] > 0.5f && (heat_frac >= 0.42f || own_burst_s > 0.0f || any_vis_low_hp)) {
         return 4;
       }
       if (heat_frac >= 0.48f) return 1;
@@ -1730,7 +1754,7 @@ struct MatchEnv {
                 if (rng.uniform() < ts.dart_accuracy) {
                   int opp_t = 1 - ti;
                   float opp_def_m = 1.0f - kTcDefBonus[std::clamp(team[opp_t].tech_core_level, 0, 4)];
-                  if (team[opp_t].outpost_hp > 0.0f) {
+                  if (team[opp_t].outpost_hp > 0.0f && !ts.dart_direct_base) {
                     team[opp_t].outpost_hp = std::max(0.0f, team[opp_t].outpost_hp - 350.0f * opp_def_m);
                   } else {
                     team[opp_t].base_hp = std::max(0.0f, team[opp_t].base_hp - 500.0f * opp_def_m);
@@ -1739,6 +1763,27 @@ struct MatchEnv {
                   ts.recent_dart_hit_s = 12.0f;
                 }
               }
+            }
+          }
+        }
+        // v15.5: Official Small/Large Energy Mechanism (Rune) domain randomization (0%..92% activation skill)
+        if (ts.rune_buff_s > 0.0f) {
+          ts.rune_buff_s = std::max(0.0f, ts.rune_buff_s - dt);
+          if (ts.rune_buff_s <= 0.0f) ts.rune_buff_type = 0;
+        }
+        if (ts.rune_skill > 0.01f) {
+          static constexpr float kRuneWin[5][2] = {{5.0f, 88.0f}, {92.0f, 178.0f}, {182.0f, 250.0f}, {257.0f, 325.0f}, {332.0f, 405.0f}};
+          int rw = -1;
+          for (int wi = 0; wi < 5; ++wi) {
+            if (t >= kRuneWin[wi][0] + ts.rune_try_delay && t <= kRuneWin[wi][1]) { rw = wi; break; }
+          }
+          if (rw >= 0 && rw != ts.rune_last_win) {
+            ts.rune_last_win = rw;
+            ts.rune_try_delay = rng.uniform(7.0f, 18.0f);
+            bool has_alive_inf = (rob[ti * 3 + 1].alive && !rob[ti * 3 + 1].weakened) || (rob[ti * 3 + 2].alive && !rob[ti * 3 + 2].weakened);
+            if (has_alive_inf && rng.uniform() < ts.rune_skill) {
+              ts.rune_buff_type = (rw >= 2) ? 2 : 1;
+              ts.rune_buff_s = 45.0f;
             }
           }
         }
@@ -1807,6 +1852,7 @@ struct MatchEnv {
       // Cooling
       float z_cool = 1.0f;
       if (r.tunnel_cool_timer > 0.0f) z_cool = std::max(z_cool, 1.5f);
+      if (team[r.team].rune_buff_s > 0.0f && team[r.team].rune_buff_type == 2) z_cool = std::max(z_cool, 2.0f);
       if (is_at_own_active_fortress(r)) {
         float d_base = std::max(0.0f, 10000.0f - team[r.team].base_min_hp);
         float w_c = std::min(75.0f, std::floor(d_base / 80.0f));
@@ -2311,8 +2357,9 @@ struct MatchEnv {
         float hit_prob = std::clamp(
             base_hit * team[r.team].aim_skill * r.aim_settle * rf * elev_m * bb_mult * xf_mult,
             0.05f, 0.98f);
-        // Official RMUC 2027 17mm bullet damage = 10 HP per hit on robot armor (1:1 with Godot game_config.gd!)
-        float dmg = shots * 10.0f * hit_prob * defense_mult(e);
+        // Official RMUC 2027 17mm bullet damage = 10 HP per hit (x2.0 during own Large Rune 45s buff!)
+        float rune_atk_m = (team[r.team].rune_buff_s > 0.0f && team[r.team].rune_buff_type == 2) ? 2.0f : 1.0f;
+        float dmg = shots * 10.0f * rune_atk_m * hit_prob * defense_mult(e);
         e.hp = std::max(0.0f, e.hp - dmg);
         e.time_since_combat = 0.0f;
         r.dmg_dealt_robots += dmg;
@@ -3046,10 +3093,12 @@ struct MatchEnv {
       };
       vc[vi++] = std::clamp(team[for_team].radar_mark_prog, 0.0f, 1.0f);
       vc[vi++] = static_cast<float>(team[for_team].radar_dbl_charges) * 0.5f;
-      vc[vi++] = (team[for_team].radar_dbl_active_s > 0.0f) ? 1.0f : 0.0f;
-      vc[vi++] = std::clamp(team[for_team].radar_dbl_active_s / 30.0f, 0.0f, 1.0f);
-      vc[vi++] = (team[opp].radar_dbl_active_s > 0.0f) ? 1.0f : 0.0f;
-      vc[vi++] = std::clamp(team[opp].radar_dbl_active_s / 30.0f, 0.0f, 1.0f);
+      float own_burst_obs = std::max(team[for_team].radar_dbl_active_s, (team[for_team].rune_buff_type == 2) ? team[for_team].rune_buff_s : 0.0f);
+      float opp_threat_obs = std::max(team[opp].radar_dbl_active_s, (team[opp].rune_buff_type == 2) ? team[opp].rune_buff_s : 0.0f);
+      vc[vi++] = (own_burst_obs > 0.0f) ? 1.0f : 0.0f;
+      vc[vi++] = std::clamp(own_burst_obs / 30.0f, 0.0f, 1.0f);
+      vc[vi++] = (opp_threat_obs > 0.0f) ? 1.0f : 0.0f;
+      vc[vi++] = std::clamp(opp_threat_obs / 30.0f, 0.0f, 1.0f);
       vc[vi++] = static_cast<float>(team[opp].radar_dbl_charges) * 0.5f;
       vc[vi++] = team[for_team].dart_enabled ? 1.0f : 0.0f;
       vc[vi++] = dart_hatch_signal(for_team);

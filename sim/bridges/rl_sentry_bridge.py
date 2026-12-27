@@ -1766,8 +1766,13 @@ class SpatialV10PolicyBackend:
                         return 0.5
             return 0.0
 
-        own_dbl_act = float(own_t.get("radar_dbl_active_s", 0.0))
-        opp_dbl_act = float(opp_t.get("radar_dbl_active_s", 0.0))
+        runes_d = m.get("runes", {})
+        own_rune = runes_d.get(team, {}) if isinstance(runes_d, dict) else {}
+        opp_rune = runes_d.get(opp, {}) if isinstance(runes_d, dict) else {}
+        own_large_rune_s = float(own_rune.get("buff_remaining_s", 0.0)) if str(own_rune.get("buff_type", "")) == "large" else 0.0
+        opp_large_rune_s = float(opp_rune.get("buff_remaining_s", 0.0)) if str(opp_rune.get("buff_type", "")) == "large" else 0.0
+        own_dbl_act = max(float(own_t.get("radar_dbl_active_s", 0.0)), own_large_rune_s)
+        opp_dbl_act = max(float(opp_t.get("radar_dbl_active_s", 0.0)), opp_large_rune_s)
         vc[vi] = max(0.0, min(1.0, float(own_t.get("radar_mark_prog", 0.0)))); vi += 1
         vc[vi] = float(own_t.get("radar_dbl_charges", 0)) * 0.5; vi += 1
         vc[vi] = 1.0 if own_dbl_act > 0.0 else 0.0; vi += 1
@@ -1872,6 +1877,8 @@ class SpatialV10PolicyBackend:
             "opp_ctrl": opp_ctrl,
             "own_t": own_t,
             "opp_t": opp_t,
+            "own_large_rune_s": own_large_rune_s,
+            "opp_large_rune_s": opp_large_rune_s,
             "allies": allies,
             "mem": mem,
             "radar_on": radar_on,
@@ -1996,8 +2003,8 @@ class SpatialV10PolicyBackend:
         opp_out_d = math.hypot(opp_ox - rx, opp_oy - ry)
         in_siege = (opp_out_hp > 0.0) and opp_out_los and (1.8 <= opp_out_d <= 5.2)
         ctrl_deficit = float(meta.get("opp_ctrl", 0.0)) - float(meta.get("own_ctrl", 0.0))
-        opp_dbl_s = float(opp_t.get("radar_dbl_active_s", 0.0))
-        own_dbl_s = float(own_t.get("radar_dbl_active_s", 0.0))
+        opp_dbl_s = max(float(opp_t.get("radar_dbl_active_s", 0.0)), float(meta.get("opp_large_rune_s", 0.0)))
+        own_dbl_s = max(float(own_t.get("radar_dbl_active_s", 0.0)), float(meta.get("own_large_rune_s", 0.0)))
         taking_fire = (r_recent_dmg_2s >= 16.0)
         active_style = str(meta.get("active_style", "balanced")).lower()
         retreat_hp = 0.38 if active_style == "blitz" else (0.50 if active_style == "fortress" else 0.45)
