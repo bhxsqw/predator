@@ -1187,7 +1187,10 @@ class SpatialV10PolicyBackend:
         em[0] = 1.0
         mins = max(1, math.ceil(max(1.0, elapsed_s) / 60.0))
         bb_lv = 1 if slot_idx == 0 else max(1, min(10, int(r_level)))
-        if (not r_alive) and own_gold >= (mins * 80.0 + bb_lv * 20.0):
+        own_urgent = (0.0 < own_out_hp < 500.0) or (own_fort_prog > 0.5) or own_base_open
+        early_bb_ok = (elapsed_s >= 60.0) or own_urgent
+        ammo_pad = 140.0 if (elapsed_s < 180.0 and (not own_urgent) and r_respawn_timer < 20.0) else 0.0
+        if (not r_alive) and early_bb_ok and own_gold >= (mins * 80.0 + bb_lv * 20.0 + ammo_pad):
             em[1] = 1.0
         if (
             r_alive
@@ -1404,21 +1407,21 @@ class SpatialV10PolicyBackend:
         sp_flat[1] = self.snapped[w_idx, 2] / 0.80
         sp_flat[2] = self.cover_density[w_idx]
 
-        # ch 9: enemy_los_count
+        # ch 9: enemy_los_count (realistic 5.0m 17mm auto-aim envelope)
         if known_e_cells:
             e_cnt = np.zeros(V10_N, dtype=np.float32)
             for ke in known_e_cells:
                 has_l = self.los[w_idx, ke] != 0
                 d_ke = np.hypot(wcx - float(self.snapped[ke, 0]), wcy - float(self.snapped[ke, 1]))
-                e_cnt += (has_l & (d_ke <= 7.0)).astype(np.float32)
+                e_cnt += (has_l & (d_ke <= 5.0)).astype(np.float32)
             sp_flat[9] = np.where(ok_cell, np.minimum(1.0, e_cnt / 3.0), 0.0)
 
-        # ch 10: crossfire_opportunity
+        # ch 10: crossfire_opportunity (within 5.0m)
         if primary_e_cell >= 0 and (ally_has_line[0] or ally_has_line[1]):
             ex = float(self.snapped[primary_e_cell, 0])
             ey = float(self.snapped[primary_e_cell, 1])
             d_pe = np.hypot(wcx - ex, wcy - ey)
-            xf_ok = ok_cell & (self.los[w_idx, primary_e_cell] != 0) & (d_pe >= 1.5) & (d_pe <= 6.8)
+            xf_ok = ok_cell & (self.los[w_idx, primary_e_cell] != 0) & (d_pe >= 1.5) & (d_pe <= 5.0)
             if np.any(xf_ok):
                 my_ang = np.arctan2(wcy - ey, wcx - ex)
                 best_xf = np.zeros(V10_N, dtype=np.float32)
@@ -1432,9 +1435,9 @@ class SpatialV10PolicyBackend:
                     best_xf = np.maximum(best_xf, val_a)
                 sp_flat[10] = best_xf
 
-        # ch 11: own_los_now
+        # ch 11: own_los_now (5.0m)
         d_self = np.hypot(wcx - rx, wcy - ry)
-        sp_flat[11] = np.where(ok_cell & (self.los[r_cell, w_idx] != 0) & (d_self <= 7.0), 1.0, 0.0)
+        sp_flat[11] = np.where(ok_cell & (self.los[r_cell, w_idx] != 0) & (d_self <= 5.0), 1.0, 0.0)
 
         # ch 12..16: Zone channels (ch 12 STRICTLY official HP-healing zones only: own_sup=1.0, alive own_out=0.5!)
         sp_flat[12] = np.where(
@@ -1978,20 +1981,20 @@ class SpatialV10PolicyBackend:
             if has_p:
                 d_e = math.hypot(ex_p - rx, ey_p - ry)
                 has_line = direct_vis or (0 <= e_cell < V10_N and int(self.los[r_cell, e_cell]) != 0)
-                if d_e <= 7.5 and has_line:
+                if d_e <= 5.5 and has_line:
                     los_threats_7_5m += 1
-                if d_e <= 8.5:
+                if d_e <= 6.5:
                     enemies_8_5m += 1
                     if has_line:
                         los_threats_8_5m += 1
-                if d_e <= 11.0:
+                if d_e <= 10.0:
                     enemies_11m += 1
 
         opp_ox, opp_oy = (10.976, 3.600) if flip else (17.024, 11.400)
         opp_out_hp = float(opp_t.get("outpost_hp", 0.0))
         opp_out_los = (int(self.los_red_out[r_cell]) != 0) if flip else (int(self.los_blue_out[r_cell]) != 0)
         opp_out_d = math.hypot(opp_ox - rx, opp_oy - ry)
-        in_siege = (opp_out_hp > 0.0) and opp_out_los and (1.8 <= opp_out_d <= 7.2)
+        in_siege = (opp_out_hp > 0.0) and opp_out_los and (1.8 <= opp_out_d <= 5.2)
         ctrl_deficit = float(meta.get("opp_ctrl", 0.0)) - float(meta.get("own_ctrl", 0.0))
         opp_dbl_s = float(opp_t.get("radar_dbl_active_s", 0.0))
         own_dbl_s = float(own_t.get("radar_dbl_active_s", 0.0))
@@ -2011,9 +2014,9 @@ class SpatialV10PolicyBackend:
             if enemies_11m >= 1 and r_enh[0] > 0.5:
                 return 3
             return 0
-        # 2. Safe Transit / Opening Sprint (evaluated against CURRENT-TICK target_world_cell!)
+        # 2. Safe Transit (reserve 15s enh_mobile for low-HP escapes & late deficit sprints, NOT opening burn!)
         if los_threats_8_5m == 0 and (not taking_fire) and vis_now_cnt == 0 and dist_tgt_n >= 2.8 and ((not on_key_obj) or dist_tgt_n >= 3.6):
-            if ((elapsed_s < 16.0 and dist_tgt_n >= 6.0) or (dist_tgt_n >= 7.0 and ctrl_deficit > 30.0)) and r_enh[0] > 0.5:
+            if elapsed_s >= 45.0 and dist_tgt_n >= 7.5 and ctrl_deficit > 35.0 and r_enh[0] > 0.5:
                 return 3
             return 0
         # 3. Clutch / High-Pressure Survival (strictly gated on real LOS threats or active incoming fire!)

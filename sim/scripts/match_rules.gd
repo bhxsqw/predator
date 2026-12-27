@@ -135,6 +135,30 @@ var territories := {
 	"blue_base": {"owner": "blue", "progress": 0.0, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["B_BASE", "B_FORTRESS"]},
 }
 
+# Official RMUC 2027 Energy Mechanism (Small Rune / Large Rune) activation pads & windows
+const RUNE_PAD_RM := {
+	"red": Vector3(11.6, 5.2, 0.35),
+	"blue": Vector3(16.4, 9.8, 0.35),
+}
+const SMALL_RUNE_WINDOWS := [[5.0, 88.0], [92.0, 178.0]]
+const LARGE_RUNE_WINDOWS := [[182.0, 250.0], [257.0, 325.0], [332.0, 405.0]]
+var rune_state: Dictionary = {}
+
+func _make_default_rune_state() -> Dictionary:
+	return {
+		"window_type": "",
+		"window_key": "",
+		"activated_keys": {},
+		"progress_s": 0.0,
+		"req_s": 5.0,
+		"buff_type": "",
+		"buff_remaining_s": 0.0,
+		"atk_mult": 1.0,
+		"def_bonus": 0.0,
+		"cooling_mult": 1.0,
+		"activating_robot": "",
+	}
+
 var robots: Dictionary = {} # robot_id -> CharacterBody3D
 var outposts: Dictionary = {} # team -> { "root": Node3D, "rotor": Node3D, "plates": Array }
 var bases: Dictionary = {} # team -> { "root": Node3D, "plates": Array }
@@ -164,6 +188,10 @@ func reset_match() -> void:
 		territories[k]["rebuild_progress"] = 0.0
 		territories[k]["contested"] = false
 		territories[k]["contester"] = ""
+	rune_state = {
+		"red": _make_default_rune_state(),
+		"blue": _make_default_rune_state(),
+	}
 
 func register_robot(robot: Node) -> void:
 	robots[robot.robot_id] = robot
@@ -204,9 +232,122 @@ func _physics_process(delta: float) -> void:
 	_step_virtual_heavy_tech_core(delta)
 	_step_radar_and_info_wave(delta)
 	_step_radar_vuln_and_darts(delta)
+	_step_energy_mechanism(delta)
 	_step_supply_and_outpost_heal(delta)
 	_step_territories(delta)
 	_step_fortress_breach(delta)
+
+func get_rune_pad_godot_pos(team: String) -> Vector3:
+	var p: Vector3 = RUNE_PAD_RM.get(team, RUNE_PAD_RM["red"])
+	return GameConfig.rm_to_godot(p.x, p.y, p.z)
+
+func is_rune_window_open(team: String) -> bool:
+	var rs: Dictionary = rune_state.get(team, {})
+	var wkey: String = str(rs.get("window_key", ""))
+	if wkey == "":
+		return false
+	var act_keys: Dictionary = rs.get("activated_keys", {})
+	return not act_keys.has(wkey)
+
+func is_robot_activating_rune(robot: Node) -> bool:
+	if not is_instance_valid(robot):
+		return false
+	var rs: Dictionary = rune_state.get(robot.team, {})
+	return str(rs.get("activating_robot", "")) == str(robot.robot_id)
+
+func get_rune_atk_mult(team: String) -> float:
+	var rs: Dictionary = rune_state.get(team, {})
+	return float(rs.get("atk_mult", 1.0)) if float(rs.get("buff_remaining_s", 0.0)) > 0.0 else 1.0
+
+func get_rune_def_bonus(team: String) -> float:
+	var rs: Dictionary = rune_state.get(team, {})
+	return float(rs.get("def_bonus", 0.0)) if float(rs.get("buff_remaining_s", 0.0)) > 0.0 else 0.0
+
+func get_rune_cooling_mult(team: String) -> float:
+	var rs: Dictionary = rune_state.get(team, {})
+	return float(rs.get("cooling_mult", 1.0)) if float(rs.get("buff_remaining_s", 0.0)) > 0.0 else 1.0
+
+func _step_energy_mechanism(delta: float) -> void:
+	if rune_state.is_empty():
+		rune_state = {"red": _make_default_rune_state(), "blue": _make_default_rune_state()}
+	var cur_wtype := ""
+	var cur_wkey := ""
+	var req_s := 5.0
+	for i in range(SMALL_RUNE_WINDOWS.size()):
+		var w: Array = SMALL_RUNE_WINDOWS[i]
+		if elapsed_s >= float(w[0]) and elapsed_s <= float(w[1]):
+			cur_wtype = "small"
+			cur_wkey = "small_%d" % i
+			req_s = 5.0
+			break
+	if cur_wtype == "":
+		for i in range(LARGE_RUNE_WINDOWS.size()):
+			var w: Array = LARGE_RUNE_WINDOWS[i]
+			if elapsed_s >= float(w[0]) and elapsed_s <= float(w[1]):
+				cur_wtype = "large"
+				cur_wkey = "large_%d" % i
+				req_s = 6.5
+				break
+
+	for t_key in ["red", "blue"]:
+		var rs: Dictionary = rune_state[t_key]
+		if float(rs.get("buff_remaining_s", 0.0)) > 0.0:
+			var rem: float = maxf(0.0, float(rs["buff_remaining_s"]) - delta)
+			rs["buff_remaining_s"] = rem
+			if rem <= 0.0:
+				rs["buff_type"] = ""
+				rs["atk_mult"] = 1.0
+				rs["def_bonus"] = 0.0
+				rs["cooling_mult"] = 1.0
+
+		if str(rs.get("window_key", "")) != cur_wkey:
+			rs["window_type"] = cur_wtype
+			rs["window_key"] = cur_wkey
+			rs["req_s"] = req_s
+			rs["progress_s"] = 0.0
+			rs["activating_robot"] = ""
+
+		var act_keys: Dictionary = rs.get("activated_keys", {})
+		if cur_wkey == "" or act_keys.has(cur_wkey):
+			rs["activating_robot"] = ""
+			continue
+
+		var pad_pos := get_rune_pad_godot_pos(t_key)
+		var activator: Node = null
+		for r in robots.values():
+			if not is_instance_valid(r) or r.team != t_key or not r.is_alive or r.weakened:
+				continue
+			if r.archetype == "tunnel_sentry" or int(r.ammo) < 5:
+				continue
+			var r_rm_z: float = GameConfig.godot_to_rm(r.global_position).z
+			if r_rm_z < 0.28:
+				continue
+			var hdist: float = Vector2(r.global_position.x - pad_pos.x, r.global_position.z - pad_pos.z).length()
+			var hspd: float = Vector2(r.velocity.x, r.velocity.z).length()
+			if hdist <= 1.55 and hspd <= 0.85:
+				activator = r
+				break
+
+		if is_instance_valid(activator):
+			rs["activating_robot"] = str(activator.robot_id)
+			var prog: float = float(rs.get("progress_s", 0.0)) + delta
+			rs["progress_s"] = prog
+			if prog >= req_s:
+				rs["progress_s"] = 0.0
+				rs["activating_robot"] = ""
+				act_keys[cur_wkey] = true
+				activator.ammo = maxi(0, int(activator.ammo) - 5)
+				rs["buff_type"] = cur_wtype
+				rs["buff_remaining_s"] = 45.0
+				rs["def_bonus"] = 0.25
+				rs["atk_mult"] = 2.0 if cur_wtype == "large" else 1.0
+				rs["cooling_mult"] = 2.0 if cur_wtype == "large" else 1.0
+				var t_lbl := "红方" if t_key == "red" else "蓝方"
+				var r_lbl := "大能量机关 (2×攻击/2×冷却/+25%%防御 45s)" if cur_wtype == "large" else "小能量机关 (+25%%防御 45s)"
+				emit_signal("econ_notice", "", "%s步兵激活%s!" % [t_lbl, r_lbl], true)
+		else:
+			rs["activating_robot"] = ""
+			rs["progress_s"] = maxf(0.0, float(rs.get("progress_s", 0.0)) - delta * 0.6)
 
 func get_tech_core_def_bonus(team: String) -> float:
 	var lv: int = clampi(int(team_state.get(team, {}).get("tech_core_level", 0)), 0, 4)
@@ -892,13 +1033,14 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 	elif target_team in ["red", "blue"]:
 		atk_team = "blue" if target_team == "red" else "red"
 	var dealt_dmg: float = 0.0
+	var eff_raw_damage: float = raw_damage * (get_rune_atk_mult(atk_team) if atk_team in ["red", "blue"] else 1.0)
 	match target_type:
 		"robot":
 			if robots.has(target_owner) and is_instance_valid(robots[target_owner]):
 				var tgt_r: Node = robots[target_owner]
 				var was_alive: bool = tgt_r.is_alive
 				var hp_before: float = tgt_r.hp
-				tgt_r.apply_damage(raw_damage)
+				tgt_r.apply_damage(eff_raw_damage)
 				var actual_dmg: float = maxf(0.0, hp_before - tgt_r.hp)
 				dealt_dmg = actual_dmg
 				if atk_team in ["red", "blue"] and actual_dmg > 0.0:

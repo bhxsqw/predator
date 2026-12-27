@@ -989,11 +989,11 @@ struct MatchEnv {
     if (r.weakened) {
       s *= 0.72f;
     } else if (r.slot == 0) {
-      if (r.stance == 0) s *= (r.normal_stance_used[0] >= 180.0f) ? 1.12f : 1.28f;
-      else if (r.stance == 3) s *= 1.55f;
-      else s *= 0.56f;
+      if (r.stance == 0) s *= (r.normal_stance_used[0] >= 180.0f) ? 1.05f : 1.15f;
+      else if (r.stance == 3) s *= 1.32f;
+      else s *= 0.62f;
     }
-    if (r.buyback_boost > 0.0f) s *= 1.35f;
+    if (r.buyback_boost > 0.0f) s *= 1.20f;
     // Align 4-wheel spin-top translation power split with Godot 3D physics
     if (r.can_move_spin && r.is_spinning) s *= 0.58f;
     return s;
@@ -1178,15 +1178,15 @@ struct MatchEnv {
         float d = std::hypot(ex - r.x, ey - r.y);
         bool has_line = direct_vis || (e_cell >= 0 && e_cell < N && g_map.has_los(r.cell, e_cell));
         if (d < min_enemy_dist) min_enemy_dist = d;
-        if (d <= 7.5f) {
+        if (d <= 5.5f) {
           enemies_7_5m += 1;
           if (has_line) los_threats_7_5m += 1;
         }
-        if (d <= 8.5f) {
+        if (d <= 6.5f) {
           enemies_8_5m += 1;
           if (has_line) los_threats_8_5m += 1;
         }
-        if (d <= 11.0f) enemies_11m += 1;
+        if (d <= 10.0f) enemies_11m += 1;
       }
     }
 
@@ -1194,7 +1194,7 @@ struct MatchEnv {
     const float opp_oy = flip ? 3.600f : 11.400f;
     const bool opp_out_los = flip ? (g_map.los_red_out[r.cell] != 0) : (g_map.los_blue_out[r.cell] != 0);
     const float opp_out_d = std::hypot(opp_ox - r.x, opp_oy - r.y);
-    const bool in_siege = (team[opp_t].outpost_hp > 0.0f) && opp_out_los && (opp_out_d >= 1.8f && opp_out_d <= 7.2f);
+    const bool in_siege = (team[opp_t].outpost_hp > 0.0f) && opp_out_los && (opp_out_d >= 1.8f && opp_out_d <= 5.2f);
     const float ctrl_deficit = team[opp_t].control - team[own_t].control;
     const bool taking_fire = (r.recent_dmg_2s >= 16.0f);
 
@@ -1204,9 +1204,9 @@ struct MatchEnv {
       if (enemies_11m >= 1 && r.enh_budget[0] > 0.5f) return 3;
       return 0;
     }
-    // 2. Pre-Emptive Safe Transit / Opening Sprint (never crawl in defense when marching >3m with zero LOS threats!)
+    // 2. Pre-Emptive Safe Transit (save 15s enh_mobile budget for retreats & late-game deficit sprints, NOT opening burn!)
     if (los_threats_8_5m == 0 && !taking_fire && (vis_now_cnt == 0) && dist_tgt >= 2.8f && (!on_key_obj || dist_tgt >= 3.6f)) {
-      if (((t < 16.0f && dist_tgt >= 6.0f) || (dist_tgt >= 7.0f && ctrl_deficit > 30.0f)) && r.enh_budget[0] > 0.5f) {
+      if (t >= 45.0f && dist_tgt >= 7.5f && ctrl_deficit > 35.0f && r.enh_budget[0] > 0.5f) {
         return 3;
       }
       return 0;
@@ -2038,7 +2038,7 @@ struct MatchEnv {
 
       int opp = 1 - r.team;
       int opp_base = opp * 3;
-      // Find best visible enemy robot within 7.0m
+      // Find best visible enemy robot within realistic 5.0m 17mm auto-aim envelope
       int best_e = -1;
       float best_escore = -1e9f;
       float best_edist = 1e9f;
@@ -2047,14 +2047,14 @@ struct MatchEnv {
         const Robot& e = rob[ei];
         if (!e.alive || e.invuln_timer > 0.0f || !r.vis_now[k]) continue;
         float d = std::hypot(e.x - r.x, e.y - r.y);
-        if (d > 7.0f) continue;
+        if (d > 5.0f) continue;
         // Anti-tank-bait target scoring: never dump ammo into a 99%-shielded enh_defense Sentry when unshielded Infantry/Outpost exist!
         float tank_pen = (e.slot == 0 && e.stance == 5) ? -12.0f : ((e.slot == 0 && e.stance == 2 && e.is_spinning) ? -2.2f : 0.0f);
         float sc = -d + (1.0f - e.hp / e.max_hp) * 4.0f + ((r.locked_enemy == ei) ? 0.6f : 0.0f) + tank_pen;
         if (sc > best_escore) { best_escore = sc; best_e = ei; best_edist = d; }
       }
 
-      // Check structure targets (full match only)
+      // Check structure targets (full match only, realistic 5.0m auto-aim envelope)
       bool can_out = false, can_base = false;
       float d_out = 99.0f, d_base = 99.0f;
       if (mode == 1) {
@@ -2064,8 +2064,8 @@ struct MatchEnv {
             float ox = (opp == 0) ? 10.976f : 17.024f;
             float oy = (opp == 0) ? 3.600f : 11.400f;
             d_out = std::hypot(r.x - ox, r.y - oy);
-            // Official Outpost rotating armor sits +0.96m high: hugging pillar (<1.8m) exceeds gimbal pitch limit!
-            if (d_out >= 1.8f && d_out <= 7.0f) can_out = true;
+            // Official Outpost rotating armor sits +0.96m high: hugging pillar (<1.8m) exceeds pitch; >5.0m drops auto-aim accuracy!
+            if (d_out >= 1.8f && d_out <= 5.0f) can_out = true;
           }
         }
         if (team[opp].base_armor_open) {
@@ -2074,7 +2074,7 @@ struct MatchEnv {
             float bx = (opp == 0) ? 2.411f : 25.589f;
             float by = 7.500f;
             d_base = std::hypot(r.x - bx, r.y - by);
-            if (d_base <= 7.0f) can_base = true;
+            if (d_base <= 5.2f) can_base = true;
           }
         }
       }
@@ -2579,10 +2579,14 @@ struct MatchEnv {
         for (int s = 1; s < 6; ++s) sm[s] = 0.0f;
       }
 
-      // Econ mask [3]: hold, buyback, remote_heal
+      // Econ mask [3]: hold, buyback (disciplined early-game & ammo-pad economy!), remote_heal
       em[0] = 1.0f;
       int mins = std::max(1, static_cast<int>(std::ceil(std::max(1.0f, t) / 60.0f)));
-      em[1] = (mode == 1 && !r.alive && team[for_team].gold >= buyback_cost_for(r)) ? 1.0f : 0.0f;
+      bool own_urgent = (team[for_team].outpost_hp > 0.0f && team[for_team].outpost_hp < 500.0f) ||
+                        (team[for_team].fortress_breach_prog > 0.5f) || team[for_team].base_armor_open;
+      bool early_bb_ok = (t >= 60.0f) || own_urgent;
+      float ammo_reserve_pad = (t < 180.0f && !own_urgent && r.respawn_timer < 20.0f) ? 140.0f : 0.0f;
+      em[1] = (mode == 1 && !r.alive && early_bb_ok && team[for_team].gold >= buyback_cost_for(r) + ammo_reserve_pad) ? 1.0f : 0.0f;
       em[2] = (mode == 1 && r.alive && !r.weakened && r.time_since_combat >= 6.0f && r.remote_heal_cd <= 0.0f && r.remote_heal_uses < 5 &&
                r.hp < r.max_hp * 0.55f && team[for_team].gold >= (50.0f + mins * 20.0f)) ? 1.0f : 0.0f;
 
@@ -2708,23 +2712,23 @@ struct MatchEnv {
         sp[2 * N + ec] = g_map.cover_density[wc];
 
         if (ok_cell) {
-          // ch 9: enemy_los_count (how many known enemies within 7m have symmetric LOS to wc -> 0=safe cover, 0.33=1v1!)
+          // ch 9: enemy_los_count (how many known enemies within 5m effective auto-aim envelope have symmetric LOS to wc)
           int e_cnt = 0;
           float wcx = g_map.snapped[wc][0], wcy = g_map.snapped[wc][1];
           for (int ei = 0; ei < n_known_e; ++ei) {
             int ke = known_e_cells[ei];
             if (g_map.has_los(wc, ke)) {
               float d = std::hypot(wcx - g_map.snapped[ke][0], wcy - g_map.snapped[ke][1]);
-              if (d <= 7.0f) ++e_cnt;
+              if (d <= 5.0f) ++e_cnt;
             }
           }
           sp[9 * N + ec] = std::min(1.0f, static_cast<float>(e_cnt) / 3.0f);
 
-          // ch 10: crossfire_opportunity (pure symmetric geometry relative to teammates!)
+          // ch 10: crossfire_opportunity (pure symmetric geometry relative to teammates within 5m!)
           if (primary_e_cell >= 0 && g_map.has_los(wc, primary_e_cell)) {
             float ex = g_map.snapped[primary_e_cell][0], ey = g_map.snapped[primary_e_cell][1];
             float d = std::hypot(wcx - ex, wcy - ey);
-            if (d >= 1.5f && d <= 6.8f) {
+            if (d >= 1.5f && d <= 5.0f) {
               float my_ang = std::atan2(wcy - ey, wcx - ex);
               float best_xf = 0.0f;
               for (int a = 0; a < 2; ++a) {
@@ -2738,8 +2742,8 @@ struct MatchEnv {
             }
           }
 
-          // ch 11: own_los_now (cells within 7m symmetric LOS of self)
-          if (g_map.has_los(r.cell, wc) && std::hypot(wcx - r.x, wcy - r.y) <= 7.0f) {
+          // ch 11: own_los_now (cells within 5m symmetric LOS of self)
+          if (g_map.has_los(r.cell, wc) && std::hypot(wcx - r.x, wcy - r.y) <= 5.0f) {
             sp[11 * N + ec] = 1.0f;
           }
 

@@ -200,6 +200,14 @@ func _process(delta: float) -> void:
 			int(round(float(ter.get("progress", 0.0)) * 10.0)),
 			int(round(float(ter.get("rebuild_progress", 0.0)) * 10.0)),
 		])
+	for rk in ["red", "blue"]:
+		var rrs: Dictionary = MatchRules.rune_state.get(rk, {})
+		values.append_array([
+			str(rrs.get("window_key", "")),
+			int(round(float(rrs.get("progress_s", 0.0)) * 10.0)),
+			int(ceil(float(rrs.get("buff_remaining_s", 0.0)))),
+			str(rrs.get("buff_type", "")),
+		])
 	if values != _previous_score:
 		_previous_score = values
 		score.queue_redraw()
@@ -391,6 +399,30 @@ func _draw_score() -> void:
 		var op_lbl := "红/蓝基地护甲展开!" if (r_open and b_open) else ("红方基地护甲展开!" if r_open else "蓝方基地护甲展开!")
 		alert_txt = op_lbl + " 地面直击开启"
 		alert_col = HEAT
+	else:
+		var r_rs: Dictionary = MatchRules.rune_state.get("red", {})
+		var b_rs: Dictionary = MatchRules.rune_state.get("blue", {})
+		var r_rb: float = float(r_rs.get("buff_remaining_s", 0.0))
+		var b_rb: float = float(b_rs.get("buff_remaining_s", 0.0))
+		var r_rp: float = float(r_rs.get("progress_s", 0.0))
+		var b_rp: float = float(b_rs.get("progress_s", 0.0))
+		if r_rp > 0.05 or b_rp > 0.05:
+			var side_r := "红方" if r_rp >= b_rp else "蓝方"
+			var rs_act: Dictionary = r_rs if r_rp >= b_rp else b_rs
+			var r_nm := "大符" if str(rs_act.get("window_type", "")) == "large" else "小符"
+			var pct := int(round(100.0 * clampf(float(rs_act.get("progress_s", 0.0)) / maxf(1.0, float(rs_act.get("req_s", 5.0))), 0.0, 1.0)))
+			alert_txt = "%s步兵正在激活%s (%d%%)" % [side_r, r_nm, pct]
+			alert_col = CYAN
+		elif r_rb > 0.1 or b_rb > 0.1:
+			var side_b := "红方" if r_rb >= b_rb else "蓝方"
+			var rs_b: Dictionary = r_rs if r_rb >= b_rb else b_rs
+			var b_nm := "大符 2×攻/冷" if str(rs_b.get("buff_type", "")) == "large" else "小符 +25%防"
+			alert_txt = "%s%s生效中 (%.0fs)" % [side_b, b_nm, maxf(r_rb, b_rb)]
+			alert_col = MINT
+		elif MatchRules.is_rune_window_open("red") or MatchRules.is_rune_window_open("blue"):
+			var wt := str(r_rs.get("window_type", b_rs.get("window_type", "small")))
+			alert_txt = "能量机关[%s]窗口开启 · 步兵可前往高地打符位激活" % ("大符" if wt == "large" else "小符")
+			alert_col = CYAN
 	_center(score, 256.0, 79.0, 320.0, alert_txt, 13, alert_col, alert_col != MUTED)
 
 func _draw_status() -> void:

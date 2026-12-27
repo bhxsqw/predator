@@ -47,6 +47,8 @@ func build(parent: Node3D) -> Node3D:
 			var angle := i * TAU / 5.0
 			_blade(Transform3D(face_basis * Basis(Vector3.BACK, angle), center), finish)
 	_flush(rotor)
+	rotor.set_meta("red_mat", _red)
+	rotor.set_meta("blue_mat", _blue)
 	return rotor
 
 func _support(s: float, height: float) -> void:

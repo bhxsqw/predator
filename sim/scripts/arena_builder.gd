@@ -10,6 +10,7 @@ const OUTPOST_ARMOR_RADIUS := 0.2765     # Official RMUC / Daedalus OUTPOST.glb 
 var outposts: Dictionary = {}
 var bases: Dictionary = {}
 var zone_rings: Dictionary = {}
+var rune_pads: Dictionary = {}
 var rune_rotor: Node3D = null
 var node_debug_root: Node3D
 var show_node_debug := false
@@ -91,7 +92,39 @@ func _process(delta: float) -> void:
 		rmat.emission_energy_multiplier = energy
 
 	if is_instance_valid(rune_rotor):
-		rune_rotor.rotate_z(1.05 * delta)
+		var any_large := false
+		for tk in ["red", "blue"]:
+			var rs: Dictionary = MatchRules.rune_state.get(tk, {})
+			if str(rs.get("window_type", "")) == "large" or str(rs.get("buff_type", "")) == "large":
+				any_large = true
+			var bmat: StandardMaterial3D = rune_rotor.get_meta("red_mat" if tk == "red" else "blue_mat", null)
+			if bmat != null:
+				var buff_rem: float = float(rs.get("buff_remaining_s", 0.0))
+				var prog_s: float = float(rs.get("progress_s", 0.0))
+				var open_now: bool = MatchRules.is_rune_window_open(tk)
+				if buff_rem > 0.0:
+					bmat.emission_energy_multiplier = 2.6
+				elif prog_s > 0.05:
+					bmat.emission_energy_multiplier = 1.6 + 1.1 * (0.5 + 0.5 * sin(_pulse_t * 14.0))
+				elif open_now:
+					bmat.emission_energy_multiplier = 0.95 + 0.75 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
+				else:
+					bmat.emission_energy_multiplier = 0.30
+			if rune_pads.has(tk):
+				var pmat: StandardMaterial3D = rune_pads[tk].get("mat")
+				if pmat != null:
+					var open_p: bool = MatchRules.is_rune_window_open(tk)
+					var prog_p: float = float(rs.get("progress_s", 0.0))
+					var buff_p: float = float(rs.get("buff_remaining_s", 0.0))
+					if buff_p > 0.0:
+						pmat.emission_energy_multiplier = 1.8
+					elif prog_p > 0.05:
+						pmat.emission_energy_multiplier = 1.4 + 1.0 * (0.5 + 0.5 * sin(_pulse_t * 12.0))
+					elif open_p:
+						pmat.emission_energy_multiplier = 0.85 + 0.55 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
+					else:
+						pmat.emission_energy_multiplier = 0.25
+		rune_rotor.rotate_z((1.75 if any_large else 1.05) * delta)
 
 func toggle_node_debug() -> void:
 	show_node_debug = not show_node_debug
@@ -454,6 +487,62 @@ func _build_territory_zone_rings(parent: Node3D) -> void:
 		mi.scale.y = 0.22
 		parent.add_child(mi)
 		zone_rings[str(d["key"])] = {"mesh": mi, "mat": rmat, "tid": str(d["tid"])}
+
+	# Official RMUC 2027 Energy Mechanism Activation Pads (Red & Blue deck positions facing the central 5-blade rotor!)
+	rune_pads.clear()
+	for tk in ["red", "blue"]:
+		var pad_pos: Vector3 = MatchRules.get_rune_pad_godot_pos(tk) + Vector3(0.0, 0.012, 0.0)
+		var pcol := Color(1.0, 0.24, 0.28) if tk == "red" else Color(0.22, 0.64, 1.0)
+		var pmat := _make_emissive_mat(pcol, 0.75)
+		var pring := TorusMesh.new()
+		pring.inner_radius = 0.62
+		pring.outer_radius = 0.68
+		pring.rings = 28
+		pring.ring_segments = 8
+		var pmi := MeshInstance3D.new()
+		pmi.name = "RunePad_" + tk
+		pmi.mesh = pring
+		pmi.material_override = pmat
+		pmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pmi.position = pad_pos
+		pmi.scale.y = 0.18
+		parent.add_child(pmi)
+		# Inner directional crosshair chevron pointing directly toward central Energy Mechanism (14.0, 7.5)
+		var center_g := GameConfig.rm_to_godot(14.0, 7.5, 0.35)
+		var dir_v := Vector3(center_g.x - pad_pos.x, 0.0, center_g.z - pad_pos.z).normalized()
+		var bar := MeshInstance3D.new()
+		var bmesh := BoxMesh.new()
+		bmesh.size = Vector3(0.08, 0.012, 0.56)
+		bar.mesh = bmesh
+		bar.material_override = pmat
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bar.position = pad_pos + dir_v * 0.22
+		bar.rotation.y = atan2(dir_v.x, dir_v.z)
+		parent.add_child(bar)
+		rune_pads[tk] = {"mesh": pmi, "mat": pmat}
+
+	# Supply Zone & Central Buff recessed floor perimeter LED strips for instant spatial readability
+	var floor_frames := [
+		{"pos": GameConfig.get_node_godot_pos("R_SUPPLY"), "sz": Vector2(3.6, 2.8), "col": Color(1.0, 0.24, 0.28)},
+		{"pos": GameConfig.get_node_godot_pos("B_SUPPLY"), "sz": Vector2(3.6, 2.8), "col": Color(0.22, 0.64, 1.0)},
+		{"pos": GameConfig.get_node_godot_pos("R_CENTRAL_BUFF"), "sz": Vector2(1.85, 1.85), "col": Color(1.0, 0.72, 0.20)},
+		{"pos": GameConfig.get_node_godot_pos("B_CENTRAL_BUFF"), "sz": Vector2(1.85, 1.85), "col": Color(1.0, 0.72, 0.20)},
+	]
+	for ff in floor_frames:
+		var fpos: Vector3 = ff["pos"] + Vector3(0.0, 0.012, 0.0)
+		var fsz: Vector2 = ff["sz"]
+		var fmat := _make_emissive_mat(ff["col"], 0.48)
+		for edge_i in range(4):
+			var emi := MeshInstance3D.new()
+			var eb := BoxMesh.new()
+			var is_x := (edge_i < 2)
+			eb.size = Vector3(fsz.x if is_x else 0.045, 0.010, 0.045 if is_x else fsz.y)
+			emi.mesh = eb
+			emi.material_override = fmat
+			emi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var off := Vector3(0.0, 0.0, (fsz.y * 0.5) * (-1.0 if edge_i == 0 else 1.0)) if is_x else Vector3((fsz.x * 0.5) * (-1.0 if edge_i == 2 else 1.0), 0.0, 0.0)
+			emi.position = fpos + off
+			parent.add_child(emi)
 
 func _cap(root: Node3D, radius: float, h: float, depth: float, facets: int) -> void:
 	if DisplayServer.get_name() == "headless":

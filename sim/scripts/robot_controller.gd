@@ -561,6 +561,7 @@ func get_effective_cooling_rate() -> float:
 	var zone_cool := 1.0
 	if tunnel_cooling_timer > 0.0:
 		zone_cool = maxf(zone_cool, 1.5)
+	zone_cool = maxf(zone_cool, MatchRules.get_rune_cooling_mult(team))
 	var extra_fort_cool := 0.0
 	if MatchRules.is_at_own_active_fortress(self):
 		extra_fort_cool = MatchRules.get_fortress_cooling_bonus(team)
@@ -741,7 +742,7 @@ func _step_rl_ai(delta: float) -> void:
 	# Spin-top state & Wheel-Leg 1.20s mechanical spin-down lockout:
 	# - 2-wheel-leg (leg_infantry): spins ONLY while stationary & dueling on floor; leaving spin starts 1.20s lockout!
 	# - 4-wheel (tunnel_sentry / tunnel_infantry): moves, chases, retreats AND shoots while spinning!
-	var in_active_duel := (not _ai_visible_enemies.is_empty() and _ai_closest_enemy_dist <= 7.0) or (time_since_combat < 2.2)
+	var in_active_duel := (not _ai_visible_enemies.is_empty() and _ai_closest_enemy_dist <= 5.2) or (time_since_combat < 2.2)
 	var leg_holding_spin := false
 	if archetype == "leg_infantry":
 		if leg_spin_down_timer > 0.0:
@@ -1310,7 +1311,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 		var base_aim_pt: Vector3 = Vector3(r_center.x, avg_plate_y, r_center.z) if is_spin else best_plate_pt
 		var dv: Vector3 = base_aim_pt - cam_origin
 		var dist: float = dv.length()
-		if dist < 0.40 or dist > 15.0:
+		if dist < 0.40 or dist > 5.5:
 			continue
 		var ang: float = acos(clampf(aim_fwd.dot(dv / dist), -1.0, 1.0))
 		if ang > deg_to_rad(38.0):
@@ -1534,8 +1535,8 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			if not is_instance_valid(r) or r.team == team or not r.is_alive or r.invuln_timer > 0.0:
 				continue
 			var d: float = global_position.distance_to(r.global_position)
-			# Official realistic 17mm combat envelope: 0..7.0m (0.25m exit hysteresis for currently locked enemy!)
-			var max_r: float = 7.25 if (r.robot_id == _ai_locked_enemy_id) else 7.0
+			# Official realistic 17mm auto-aim combat envelope: 0..5.0m (0.25m exit hysteresis for currently locked enemy!)
+			var max_r: float = 5.25 if (r.robot_id == _ai_locked_enemy_id) else 5.0
 			if d <= max_r and _has_los(r.global_position + Vector3(0.0, 0.16, 0.0)):
 				_ai_visible_enemies.append(r)
 				if d < _ai_closest_enemy_dist:
@@ -1573,8 +1574,8 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		var enemy_team := "blue" if team == "red" else "red"
 		_ai_has_outpost_los = false
 		_ai_outpost_site = ""
-		var best_op_dist := 7.0
-		# Check BOTH Outpost sites within realistic 7.0m combat range
+		var best_op_dist := 5.0
+		# Check BOTH Outpost sites within realistic 5.0m auto-aim combat range
 		for site_t in ["red", "blue"]:
 			var sts: Dictionary = MatchRules.team_state.get(site_t, {})
 			if float(sts.get("outpost_hp", 0.0)) > 0.0 and str(sts.get("outpost_owner", site_t)) != team:
@@ -1598,7 +1599,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			var bp := GameConfig.get_node_godot_pos(base_id) + Vector3(0.0, 0.45, 0.0)
 			if MatchRules.bases.has(enemy_team) and is_instance_valid(MatchRules.bases[enemy_team].get("root")):
 				bp = MatchRules.bases[enemy_team]["root"].global_position + Vector3(0.0, 0.45, 0.0)
-			if global_position.distance_to(bp) <= 7.0:
+			if global_position.distance_to(bp) <= 5.2:
 				var bp_front := bp + (muzzle_node.global_position - bp).normalized() * 0.80
 				if _has_los(bp_front):
 					_ai_base_pt = bp
@@ -1661,7 +1662,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		var sentry_outpost_focus: bool = (
 			archetype == "tunnel_sentry"
 			and allow_outpost_fire
-			and global_position.distance_to(_ai_outpost_pt) <= 5.8
+			and global_position.distance_to(_ai_outpost_pt) <= 5.0
 			and hp >= max_hp * 0.50
 			and not primary_close_threat
 		)
@@ -1913,6 +1914,13 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 					plate_ok_fb = outpost_plate_ready
 				if plate_ok_fb and try_fire(spread_fb):
 					rl_ai_fire_accum = 0.0
+	elif MatchRules.is_robot_activating_rune(self):
+		# Visually elevate turret toward the central RMUC 2027 Energy Mechanism rotor (14.0, 7.5, 2.60) while activating!
+		var rune_pt := GameConfig.rm_to_godot(14.0, 7.5, 2.55)
+		var dv_r := rune_pt - muzzle_node.global_position
+		var ryaw := atan2(-dv_r.x, -dv_r.z)
+		var rpitch := clampf(atan2(dv_r.y, maxf(0.1, Vector2(dv_r.x, dv_r.z).length())), deg_to_rad(-28.0), deg_to_rad(36.0))
+		_drive_gimbal_smooth(ryaw, rpitch, delta, 14.0, 1.0, 6.0, 5.0)
 	else:
 		# Smoothly damp residual gimbal rate when no target is visible
 		gimbal_yaw_rate = lerpf(gimbal_yaw_rate, 0.0, minf(1.0, delta * 12.0))
@@ -2061,6 +2069,7 @@ func get_effective_damage_mult() -> float:
 		def_bonus += c_def
 	if MatchRules.is_at_central_highland_buff(self):
 		def_bonus += 0.25
+	def_bonus += MatchRules.get_rune_def_bonus(team)
 	if MatchRules.is_at_own_active_fortress(self):
 		def_bonus += 0.50
 	if MatchRules.is_at_own_base_buff(self):
@@ -2358,7 +2367,7 @@ func _effective_speed() -> float:
 		var decayed := is_stance_decayed()
 		spd *= float(st["speed_mult_decayed"] if decayed else st["speed_mult"])
 	if buyback_boost_timer > 0.0:
-		spd *= 1.35
+		spd *= 1.20
 	# Realistic 4-wheel spin-top power split: translating while spinning loses ~48% linear speed,
 	# and exiting spin-top causes a brief 0.45s translation dip (0.55x -> 1.0x) while wheels re-align.
 	if archetype != "leg_infantry":

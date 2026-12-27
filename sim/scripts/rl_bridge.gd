@@ -399,18 +399,36 @@ func _apply_rl_action(act: Dictionary) -> void:
 	var ptag: String = str(act.get("policy_tag", "RL"))
 	if act.has("tactical_style"):
 		team_active_style[r.team] = str(act["tactical_style"])
-	if act.has("target_rm_pos") and typeof(act["target_rm_pos"]) == TYPE_ARRAY and act["target_rm_pos"].size() >= 3:
-		var rm_p: Array = act["target_rm_pos"]
-		var godot_pos := GameConfig.rm_to_godot(float(rm_p[0]), float(rm_p[1]), float(rm_p[2]))
-		r.rl_has_spatial_target = true
-		r.rl_spatial_target_pos = godot_pos
-		r.rl_target_node_idx = GameConfig.nearest_node_idx(godot_pos, r.team)
-	else:
-		r.rl_has_spatial_target = false
-		if act.has("target_node_idx"):
-			r.rl_target_node_idx = int(act["target_node_idx"])
-	if act.has("target_node_id"):
-		r.rl_target_node_name = ptag + ":" + str(act["target_node_id"])
+
+	# Official RMUC 2027 Energy Mechanism teamwork: assign ONE healthy, ammo-ready Infantry to stand on the Rune Activation Pad!
+	var rune_override := false
+	if r.archetype != "tunnel_sentry" and r.is_alive and not r.weakened and int(r.ammo) >= 20 and r.hp >= r.max_hp * 0.55 and MatchRules.is_rune_window_open(r.team):
+		var pref_id := ("red_tunnel_1" if r.team == "red" else "blue_tunnel_1")
+		var pref_r: Node = MatchRules.robots.get(pref_id, null)
+		var pref_ok: bool = is_instance_valid(pref_r) and pref_r.is_alive and not pref_r.weakened and int(pref_r.ammo) >= 20 and pref_r.hp >= pref_r.max_hp * 0.55
+		var is_designated: bool = (r.robot_id == pref_id) or (not pref_ok)
+		var close_fight: bool = (not r._ai_visible_enemies.is_empty() and r._ai_closest_enemy_dist <= 3.5)
+		if is_designated and not close_fight:
+			var pad_pos: Vector3 = MatchRules.get_rune_pad_godot_pos(r.team)
+			r.rl_has_spatial_target = true
+			r.rl_spatial_target_pos = pad_pos
+			r.rl_target_node_idx = GameConfig.nearest_node_idx(pad_pos, r.team)
+			r.rl_target_node_name = ptag + ":RUNE_PAD"
+			rune_override = true
+
+	if not rune_override:
+		if act.has("target_rm_pos") and typeof(act["target_rm_pos"]) == TYPE_ARRAY and act["target_rm_pos"].size() >= 3:
+			var rm_p: Array = act["target_rm_pos"]
+			var godot_pos := GameConfig.rm_to_godot(float(rm_p[0]), float(rm_p[1]), float(rm_p[2]))
+			r.rl_has_spatial_target = true
+			r.rl_spatial_target_pos = godot_pos
+			r.rl_target_node_idx = GameConfig.nearest_node_idx(godot_pos, r.team)
+		else:
+			r.rl_has_spatial_target = false
+			if act.has("target_node_idx"):
+				r.rl_target_node_idx = int(act["target_node_idx"])
+		if act.has("target_node_id"):
+			r.rl_target_node_name = ptag + ":" + str(act["target_node_id"])
 	if act.has("stance") and r.archetype == "tunnel_sentry" and r.is_alive and r.tunnel_fold_state == "normal":
 		r.try_switch_stance(str(act["stance"]))
 	if act.has("fire_intent"):
