@@ -68,23 +68,42 @@ func _setup_environment() -> void:
 	env.sky = sky
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_white = 1.15
-	env.glow_enabled = false
-	# Sky-based ambient + reflection prevents dark PBR metals from crushing to pure black in gl_compatibility!
+	# Sky-based ambient and reflections keep dark PBR metals readable in Forward+.
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 0.75
 	env.ambient_light_color = Color("c8d8ec")
 	env.ambient_light_energy = 0.56
+	# Forward+ post-processing: keep emissive team lights readable without a heavy full-screen stack.
+	env.glow_enabled = true
+	env.glow_intensity = 0.78
+	env.glow_bloom = 0.08
+	env.glow_hdr_threshold = 1.0
+	env.glow_hdr_scale = 1.35
+	env.set_glow_level(1, 0.48)
+	env.set_glow_level(2, 0.30)
+	env.set_glow_level(3, 0.12)
+	env.set_glow_level(4, 0.0)
+	env.set_glow_level(5, 0.0)
+	# Half-resolution SSAO is enabled in project settings, giving robots and terrain stable contact shading.
+	env.ssao_enabled = true
+	env.ssao_radius = 1.15
+	env.ssao_intensity = 1.25
+	env.ssao_power = 1.35
+	env.ssao_detail = 0.35
+	env.ssao_horizon = 0.06
+	env.ssao_sharpness = 0.95
 	world_env.environment = env
 	add_child(world_env)
 
-	# Stadium overhead key light (2-split shadow cascade covers the 28x15m field crisply)
+	# Stadium overhead key light (4-split shadow cascade keeps the 28x15m field crisp).
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-56.0, 34.0, 0.0)
 	sun.light_color = Color(1.0, 0.98, 0.95)
 	sun.light_energy = 1.08
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 48.0
-	sun.shadow_blur = 1.3
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 38.0
+	sun.shadow_blur = 1.0
+	sun.light_angular_distance = 0.035
 	sun.shadow_enabled = true
 	add_child(sun)
 
