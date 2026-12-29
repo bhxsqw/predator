@@ -94,8 +94,11 @@ func _measure(view: String) -> void:
 	var track_motion := view == "fpv" and OS.get_cmdline_user_args().has("--drive")
 	var camera := get_viewport().get_camera_3d()
 	var previous := camera.global_position
+	var chassis: Node3D = controlled_robot.chassis_visual if is_instance_valid(controlled_robot) else null
+	var previous_chassis: Vector3 = chassis.global_position if is_instance_valid(chassis) else Vector3.ZERO
 	var moving := 0
 	var repeats := 0
+	var chassis_repeats := 0
 	var start := Time.get_ticks_usec()
 	var last := start
 	for i in count:
@@ -108,14 +111,21 @@ func _measure(view: String) -> void:
 				moving += 1
 				if camera.global_position.distance_squared_to(previous) < 1e-8:
 					repeats += 1
+				if is_instance_valid(chassis) and chassis.global_position.distance_squared_to(previous_chassis) < 1e-8:
+					chassis_repeats += 1
 			previous = camera.global_position
+			if is_instance_valid(chassis):
+				previous_chassis = chassis.global_position
 	samples.sort()
 	print("%s %.1f FPS, median %.2f ms, p95 %.2f ms, p99 %.2f ms, max %.2f ms, draws %d" % [
 		view, count * 1e6 / (last - start), samples[count >> 1] / 1000.0,
 		samples[ceili(count * 0.95) - 1] / 1000.0, samples[ceili(count * 0.99) - 1] / 1000.0,
 		samples[-1] / 1000.0, Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)])
 	if track_motion:
-		print("Repeated camera positions while moving: %d/%d" % [repeats, moving])
+		print("Repeated camera positions while moving: %d/%d, chassis: %d/%d" % [repeats, moving, chassis_repeats, moving])
+		if chassis_repeats > 0:
+			push_error("Chassis visual repeated a position while the player was moving.")
+			_failed = true
 	if OS.get_cmdline_user_args().has("--capture"):
 		var path := "user://render_%s.png" % view
 		var err := get_viewport().get_texture().get_image().save_png(path)

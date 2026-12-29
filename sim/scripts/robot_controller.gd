@@ -427,6 +427,10 @@ func _physics_process(delta: float) -> void:
 	if is_instance_valid(chassis_visual):
 		_chassis_visual_previous_position = _chassis_visual_physics_position
 		_chassis_visual_previous_rotation = _chassis_visual_physics_rotation
+		# _process() temporarily places the mesh at an interpolated render pose.
+		# Restore the authoritative pose before physics-side visual calculations.
+		chassis_visual.position = _chassis_visual_physics_position
+		chassis_visual.rotation = _chassis_visual_physics_rotation
 	_update_timers_and_heat(delta)
 	_update_hp_label()
 
