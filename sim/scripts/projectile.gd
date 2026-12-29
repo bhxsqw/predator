@@ -9,7 +9,7 @@ const AIR_DENSITY := 1.225
 const DRAG_COEFF := 0.22516
 const GRAVITY := 9.81
 const BODY_ARMOR_PROJECTION_WINDOW_M := 0.16 # Matches Daedalus collision.rs:32
-const SUBSTEPS := 2 # At 250 Hz physics (4 ms/tick), 2 substeps = 2 ms (5 cm/step @ 25 m/s) -> zero tunneling!
+const SUBSTEPS := 3 # At 100 Hz physics (10 ms/tick), 3 substeps = 3.3 ms (8 cm/step @ 25 m/s) -> zero tunneling & 2.5x faster!
 
 var velocity: Vector3 = Vector3.ZERO
 var team: String = "red"
@@ -237,6 +237,11 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 		var plate_n := plate.global_transform.basis.z.normalized()
 		if v_dir.length_squared() > 1e-4 and v_dir.normalized().dot(plate_n) > 0.15:
 			return false
+	elif target_type == "rune_blade":
+		# Official RMUC: Rune blade can ONLY be hit from the front facing side (never edge-on/perpendicular or from behind!)
+		var blade_n := plate.global_transform.basis.z.normalized()
+		if v_dir.length_squared() > 1e-4 and v_dir.normalized().dot(blade_n) > -0.25:
+			return false
 
 	var local_hit := plate.to_local(hit_pos)
 	var half_w := float(plate.get_meta("plate_w", 0.135)) * 0.5 + RADIUS_M * 1.5
@@ -246,6 +251,11 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 
 	var target_team: String = str(plate.get_meta("team", ""))
 	var plate_idx: int = int(plate.get_meta("plate_idx", 0))
+	if target_type == "rune_blade":
+		# Official RMUC Energy Mechanism: only OWN team infantry standing on the Rune Activation Pad can light own blades!
+		if authoritative and target_team == team:
+			MatchRules.apply_rune_blade_hit(target_team, plate_idx, shooter_id)
+		return true
 	if authoritative and target_team != team:
 		MatchRules.apply_armor_hit(target_owner, target_team, target_type, plate_idx, damage, shooter_id)
 	return true

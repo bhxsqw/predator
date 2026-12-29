@@ -125,9 +125,15 @@ var _coyote_timer: float = 0.0
 var _prev_horiz_vel: Vector3 = Vector3.ZERO
 var _susp_pitch: float = 0.0
 var _susp_roll: float = 0.0
+var _susp_y: float = 0.0
+var _susp_y_vel: float = 0.0
+var _prev_vy: float = 0.0
+var _hit_flinch_pitch: float = 0.0
+var _hit_flinch_roll: float = 0.0
 var _muzzle_flash_timer: float = 0.0
 var _recoil_offset: float = 0.0
 var _player_builtin_aim_locked: bool = false
+var _player_rune_aim_active: bool = false
 var _player_locked_target_id: String = ""
 var _player_aim_fire_window_ok: bool = true
 
@@ -138,6 +144,9 @@ var native_accel: Object = null
 var ai_aim_locked: bool = false
 var ai_aim_p_hit: float = 0.0
 var armor_plates: Array = []
+var accent_nodes: Array = []
+var _power_visual_alive: bool = true
+var _dead_droop_alpha: float = 0.0
 
 # Network interpolation state (for "remote" mode)
 var net_target_pos: Vector3 = Vector3.ZERO
@@ -194,12 +203,14 @@ func _ready() -> void:
 	floor_max_angle = deg_to_rad(34.0) # Smoothly clears 12-23 deg ramps & seams while blocking walls/robot climbing
 	floor_snap_length = 0.12
 	wall_min_slide_angle = 0.0
-	safe_margin = 0.004
+	safe_margin = 0.012
 	collision_layer = 2 # Robot chassis layer
 	# Layer 1 = Arena, Layer 2 = Robots, Layer 16 = Tunnel Cliff Guardrails (tunnel cars only!), Layer 32 = Tech Core Forbidden Zone (all non-heavy!)
 	collision_mask = (1 | 2 | 32) if bool(spec["can_jump"]) else (1 | 2 | 16 | 32)
 
 	_build_visual_and_collision()
+	if is_instance_valid(chassis_visual):
+		chassis_visual.rotation.y = gimbal_yaw
 	net_target_pos = global_position
 	ai_last_pos = global_position
 	_ai_prev_pos = global_position
@@ -240,6 +251,7 @@ func _build_visual_and_collision() -> void:
 	leg_struts = built["leg_struts"]
 	wheel_nodes = built.get("wheel_nodes", [])
 	armor_plates = built["armor_plates"]
+	accent_nodes = built.get("accent_nodes", [])
 	gimbal_yaw_node = built["gimbal_yaw_node"]
 	gimbal_pitch_node = built["gimbal_pitch_node"]
 	barrel_visual = built.get("barrel_visual", null)
@@ -247,9 +259,6 @@ func _build_visual_and_collision() -> void:
 	muzzle_flash = built.get("muzzle_flash", null)
 	lidar_rotor = built.get("lidar_rotor", null)
 	_gimbal_base_y = gimbal_yaw_node.position.y
-	if bool(spec["can_crawl_tunnel"]):
-		# Upright combat turret height; rolls & folds down cleanly before entering <260mm tunnels!
-		gimbal_yaw_node.position.y = _gimbal_base_y + 0.075
 	var accent_col: Color = built["accent_col"]
 
 	# Coaxial optical camera anchor at EXACT gimbal rotation center (0mm lever arm, +45mm exact vertical extrinsic)
@@ -258,11 +267,11 @@ func _build_visual_and_collision() -> void:
 	aim_cam_anchor.position = Vector3(0.0, 0.045, 0.0)
 	gimbal_pitch_node.add_child(aim_cam_anchor)
 
-	# First-Person Operator Camera (positioned cleanly ahead of coaxial housing for sleek, glare-free barrel sightline!)
+	# First-Person Operator Camera (positioned cleanly above the short official 17mm barrel & speed monitor!)
 	cam_fpv = Camera3D.new()
-	cam_fpv.position = Vector3(0.0, 0.092, -0.175)
+	cam_fpv.position = Vector3(0.0, 0.098, -0.120)
 	cam_fpv.fov = 72.0
-	cam_fpv.near = 0.05
+	cam_fpv.near = 0.08
 	cam_fpv.current = false
 	gimbal_pitch_node.add_child(cam_fpv)
 
@@ -396,19 +405,35 @@ func _physics_process(delta: float) -> void:
 		if aim_viewport.render_target_update_mode != SubViewport.UPDATE_ONCE:
 			aim_camera.global_transform = aim_cam_anchor.global_transform
 
-	if not is_alive:
-		visible = false
-		return
 	visible = true
+	if _power_visual_alive != is_alive:
+		_power_visual_alive = is_alive
+		MESH_BUILDER.set_robot_powered(armor_plates, accent_nodes, team, is_alive)
+		if not is_alive and is_instance_valid(muzzle_flash):
+			muzzle_flash.visible = false
+			_muzzle_flash_timer = 0.0
+
+	if not is_alive:
+		_step_powered_off(delta)
+		return
+
+	if _dead_droop_alpha > 0.0:
+		_dead_droop_alpha = maxf(0.0, _dead_droop_alpha - delta * 4.0)
+		if is_instance_valid(chassis_visual):
+			chassis_visual.position.y = lerpf(0.0, -0.042 if archetype == "leg_infantry" else -0.008, _dead_droop_alpha)
 
 	var on_floor_now := is_on_floor()
 	if on_floor_now:
 		_coyote_timer = 0.08
 		if not _was_on_floor_prev:
 			_landing_jump_lock = 0.14
+			# Trigger critically-damped landing suspension compression proportional to impact velocity!
+			var impact_spd := clampf(-_prev_vy, 0.5, 7.5)
+			_susp_y_vel -= impact_spd * (0.11 if archetype == "leg_infantry" else 0.045)
 	else:
 		_coyote_timer = maxf(0.0, _coyote_timer - delta)
 	_was_on_floor_prev = on_floor_now
+	_prev_vy = velocity.y
 	if _landing_jump_lock > 0.0:
 		_landing_jump_lock = maxf(0.0, _landing_jump_lock - delta)
 	if _jump_buffer_timer > 0.0:
@@ -427,21 +452,35 @@ func _physics_process(delta: float) -> void:
 	gimbal_yaw_node.rotation.y = gimbal_yaw
 	if bool(spec["can_crawl_tunnel"]):
 		gimbal_yaw_node.rotation.z = deg_to_rad(80.0 * tunnel_fold_alpha)
-		gimbal_yaw_node.position.y = lerpf(_gimbal_base_y + 0.075, _gimbal_base_y - 0.020, tunnel_fold_alpha)
-		gimbal_pitch_node.rotation.x = clampf(gimbal_pitch * (1.0 - tunnel_fold_alpha), deg_to_rad(-28.0), deg_to_rad(36.0))
+		gimbal_yaw_node.position.y = lerpf(_gimbal_base_y, _gimbal_base_y - 0.042, tunnel_fold_alpha)
+		gimbal_pitch_node.rotation.x = clampf(gimbal_pitch * (1.0 - tunnel_fold_alpha), deg_to_rad(-28.0), deg_to_rad(44.0))
+		# Stabilize FPV nose camera during 80-deg tunnel roll-fold: keep horizon level & slide clear ahead of barrel/chassis (ZERO mesh clipping!)
+		if is_instance_valid(cam_fpv):
+			cam_fpv.rotation.z = -gimbal_yaw_node.rotation.z
+			cam_fpv.position = Vector3(0.0, 0.098, -0.120).lerp(Vector3(0.0, 0.018, -0.235), tunnel_fold_alpha)
 	else:
 		gimbal_yaw_node.rotation.z = 0.0
-		gimbal_pitch_node.rotation.x = clampf(gimbal_pitch, deg_to_rad(-28.0), deg_to_rad(36.0))
+		gimbal_pitch_node.rotation.x = clampf(gimbal_pitch, deg_to_rad(-28.0), deg_to_rad(44.0))
+		if is_instance_valid(cam_fpv):
+			cam_fpv.rotation.z = 0.0
+			cam_fpv.position = Vector3(0.0, 0.098, -0.120)
 
-	# Wheel-leg realistic suspension & jump telescoping animation (extends on takeoff, compresses on landing!)
+	# Wheel-leg realistic suspension & jump telescoping animation (extends on takeoff, tucks at apex, spring-compresses on landing!)
 	if archetype == "leg_infantry":
 		var target_scale := 1.0
 		if not is_on_floor():
-			target_scale = 1.24 if velocity.y > 0.4 else 0.86
-		elif _landing_jump_lock > 0.08:
-			target_scale = 0.78
+			target_scale = 1.22 if velocity.y > 0.6 else (0.82 if velocity.y > -0.8 else 0.90)
+		elif _landing_jump_lock > 0.06:
+			target_scale = 0.74
+		else:
+			target_scale = clampf(1.0 + _susp_y * 3.8, 0.74, 1.15)
 		for strut in leg_struts:
-			strut.scale.y = lerpf(strut.scale.y, target_scale, minf(1.0, delta * 16.0))
+			strut.scale.y = lerpf(strut.scale.y, target_scale, minf(1.0, delta * 18.0))
+		# Counter-scale wheels so they stay 100% circular (never squish into ovals when legs compress!)
+		for wn in wheel_nodes:
+			if is_instance_valid(wn) and bool(wn.get_meta("counter_scale_y", false)):
+				var p_sc := maxf(0.4, (wn.get_parent() as Node3D).scale.y)
+				wn.scale.y = 1.0 / p_sc
 
 	_update_visual_physics_fx(delta)
 
@@ -455,20 +494,57 @@ func _update_visual_physics_fx(delta: float) -> void:
 	_prev_horiz_vel = horiz_vel
 
 	if is_instance_valid(chassis_visual):
+		# 0. Realistic Chassis Heading Alignment (fixes wheel-leg sideways jumping & adds chassis-follow-gimbal!)
+		if not spin_top_enabled and control_mode != "remote":
+			if archetype == "leg_infantry":
+				# Non-holonomic 2-wheel balancing robot: wheels MUST stay perpendicular to travel/jump direction!
+				# Picks closer of forward or reverse heading so it drives & jumps straight-on without 180 deg flips.
+				if horiz_vel.length_squared() > 0.03:
+					var travel_yaw := atan2(-horiz_vel.x, -horiz_vel.z)
+					var cur_y := chassis_visual.rotation.y
+					var tgt_y := travel_yaw if absf(angle_difference(cur_y, travel_yaw)) <= PI * 0.5 else wrapf(travel_yaw + PI, -PI, PI)
+					var turn_rate := 20.0 if not is_on_floor() else 14.5
+					chassis_visual.rotation.y = lerp_angle(cur_y, tgt_y, minf(1.0, delta * turn_rate))
+			else:
+				# 4-wheel mecanum/swerve: follow travel direction inside tunnels, else classic RM chassis-follow-gimbal!
+				var tgt_y := gimbal_yaw
+				if tunnel_fold_state != "normal" and horiz_vel.length_squared() > 0.04:
+					var t_yaw := atan2(-horiz_vel.x, -horiz_vel.z)
+					tgt_y = t_yaw if absf(angle_difference(chassis_visual.rotation.y, t_yaw)) <= PI * 0.5 else wrapf(t_yaw + PI, -PI, PI)
+				chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, tgt_y, minf(1.0, delta * 7.5))
+
 		var c_basis := chassis_visual.global_transform.basis
 		var c_fwd := Vector3(-c_basis.z.x, 0.0, -c_basis.z.z).normalized()
 		var c_right := Vector3(c_basis.x.x, 0.0, c_basis.x.z).normalized()
 
-		# 1. Subtle spring-damped chassis suspension pitch (accel squat / brake dive) & cornering roll
-		var max_tilt := deg_to_rad(3.6 if archetype == "leg_infantry" else 1.8)
-		var fwd_acc := clampf(horiz_acc.dot(c_fwd), -12.0, 12.0)
-		var lat_acc := clampf(horiz_acc.dot(c_right), -12.0, 12.0)
-		var tgt_pitch := clampf(fwd_acc * 0.0045, -max_tilt, max_tilt) if not spin_top_enabled else 0.0
-		var tgt_roll := clampf(-lat_acc * 0.0040, -max_tilt, max_tilt) if not spin_top_enabled else 0.0
+		# 1. Realistic Inverted-Pendulum LQR Pitch Lean (wheel-leg) / Spring-Damped Suspension Pitch, Roll & Vertical Bounce!
+		var is_leg_r := (archetype == "leg_infantry")
+		var max_tilt := deg_to_rad(7.5 if is_leg_r else 2.2)
+		var fwd_acc := clampf(horiz_acc.dot(c_fwd), -14.0, 14.0)
+		var lat_acc := clampf(horiz_acc.dot(c_right), -14.0, 14.0)
+		# Balancing wheel-leg leans FORWARD (-x) when accelerating and BACK (+x) when braking!
+		var pitch_gain := (-0.0115 if is_leg_r else 0.0048)
+		var tgt_pitch := clampf(fwd_acc * pitch_gain, -max_tilt, max_tilt) if not spin_top_enabled else 0.0
+		var tgt_roll := clampf(-lat_acc * (0.0055 if is_leg_r else 0.0042), -max_tilt, max_tilt) if not spin_top_enabled else 0.0
 		_susp_pitch = lerpf(_susp_pitch, tgt_pitch, minf(1.0, delta * 14.0))
 		_susp_roll = lerpf(_susp_roll, tgt_roll, minf(1.0, delta * 14.0))
-		chassis_visual.rotation.x = _susp_pitch
-		chassis_visual.rotation.z = _susp_roll
+		_hit_flinch_pitch = lerpf(_hit_flinch_pitch, 0.0, minf(1.0, delta * 15.0))
+		_hit_flinch_roll = lerpf(_hit_flinch_roll, 0.0, minf(1.0, delta * 15.0))
+		chassis_visual.rotation.x = _susp_pitch + _hit_flinch_pitch
+		chassis_visual.rotation.z = _susp_roll + _hit_flinch_roll
+
+		# Critically-damped vertical landing absorption (NEVER bounces upward above 0.0 -> zero floaty landing!)
+		var spring_k := 190.0 if is_leg_r else 240.0
+		var damp_c := 28.0 if is_leg_r else 32.0
+		var sy_acc := -spring_k * _susp_y - damp_c * _susp_y_vel
+		_susp_y_vel += sy_acc * delta
+		_susp_y += _susp_y_vel * delta
+		if _susp_y > 0.0:
+			_susp_y = 0.0
+			_susp_y_vel = minf(0.0, _susp_y_vel)
+		_susp_y = clampf(_susp_y, -0.052, 0.0)
+		if _dead_droop_alpha <= 0.001:
+			chassis_visual.position.y = _susp_y
 
 		# 2. Physical wheel rotation matching linear travel + spin-top tangential speed
 		var linear_fwd := horiz_vel.dot(c_fwd)
@@ -653,23 +729,24 @@ func _step_player(delta: float) -> void:
 			var tgt_h := Vector2(target_vx, target_vz)
 			accel_rate = 15.5 if (cur_h.length_squared() > 0.15 and cur_h.dot(tgt_h) < 0.0) else 11.5
 	elif bool(spec["can_jump"]):
-		accel_rate = 3.2 if want_move else 0.45
+		accel_rate = 1.6 if want_move else 0.15
 	velocity.x = lerpf(velocity.x, target_vx, minf(1.0, delta * accel_rate))
 	velocity.z = lerpf(velocity.z, target_vz, minf(1.0, delta * accel_rate))
 
 	var standing_on_robot := _is_standing_on_robot()
 	var leg_jump_locked := leg_spin_locked or (archetype == "leg_infantry" and leg_spin_down_timer > 0.0) or _landing_jump_lock > 0.0 or standing_on_robot
-	var can_takeoff := is_on_floor() or _coyote_timer > 0.0
+	var can_takeoff := (is_on_floor() and get_floor_normal().y >= 0.90) or _coyote_timer > 0.0
 	if not leg_jump_locked and bool(spec["can_jump"]) and (want_jump or _jump_buffer_timer > 0.0) and can_takeoff and jump_cd <= 0.0:
 		velocity.y = float(spec["jump_velocity"])
-		jump_cd = 0.52
+		jump_cd = 0.65
 		_jump_buffer_timer = 0.0
 		_coyote_timer = 0.0
 	elif not is_on_floor():
-		var grav := 14.5 if velocity.y > 0.0 else 18.0
+		var grav := 22.0 if velocity.y > 0.0 else 28.0
 		velocity.y -= grav * delta
 
 	move_and_slide()
+	_enforce_above_walkable_floor()
 	_resolve_realistic_collisions()
 	_check_tunnel_buff_crossing()
 
@@ -689,7 +766,7 @@ func _step_player(delta: float) -> void:
 		gimbal_yaw_rate = clampf(gimbal_yaw_rate + yaw_acc * delta, -12.5, 12.5)
 		gimbal_pitch_rate = clampf(gimbal_pitch_rate + pitch_acc * delta, -9.5, 9.5)
 		gimbal_yaw = wrapf(gimbal_yaw + gimbal_yaw_rate * delta, -PI, PI)
-		gimbal_pitch = clampf(gimbal_pitch + gimbal_pitch_rate * delta, deg_to_rad(-28.0), deg_to_rad(36.0))
+		gimbal_pitch = clampf(gimbal_pitch + gimbal_pitch_rate * delta, deg_to_rad(-28.0), deg_to_rad(44.0))
 		gimbal_yaw_node.rotation.y = gimbal_yaw
 		gimbal_pitch_node.rotation.x = gimbal_pitch
 		if ext_aim_fire:
@@ -901,7 +978,7 @@ func _step_rl_ai(delta: float) -> void:
 		velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 12.0))
 
 	if not is_on_floor():
-		var ai_grav := 14.5 if velocity.y > 0.0 else 18.0
+		var ai_grav := 22.0 if velocity.y > 0.0 else 28.0
 		velocity.y -= ai_grav * delta
 		_ai_wall_block_time = 0.0
 		# Mild ballistic arc control ONLY for wheel-leg vaults; wheeled/tunnel cars keep pure ballistic inertia!
@@ -913,6 +990,7 @@ func _step_rl_ai(delta: float) -> void:
 		_try_ai_step_jump(delta, desired_dir, next_pt)
 	var pos_before_move := global_position
 	move_and_slide()
+	_enforce_above_walkable_floor()
 	_resolve_realistic_collisions()
 	_ai_prev_pos = pos_before_move
 	_check_tunnel_buff_crossing()
@@ -1183,6 +1261,34 @@ func _is_standing_on_robot() -> bool:
 			return true
 	return false
 
+func _enforce_above_walkable_floor() -> void:
+	## Anti-floor-clipping guard for hollow ConcavePolygonShape3D raised decks (0.20m Trapezoid/Highway, 0.35m Highland):
+	## If a robot ever slips through a thin ramp seam under a deck, pop it cleanly back onto the walkable top surface!
+	var rm := GameConfig.godot_to_rm(global_position)
+	var pvc_y := GameConfig.Field.ground(rm.y)
+	if global_position.y < pvc_y - 0.03:
+		global_position.y = pvc_y + 0.02
+		velocity.y = maxf(0.0, velocity.y)
+	# Never snap up onto tunnel roofs when inside or entering a low <260mm tunnel portal!
+	if tunnel_fold_state != "normal" or GameConfig.Field.near_portal(Vector2(rm.x, rm.y), 0.50, 0.18):
+		return
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return
+	var q_floor := PhysicsRayQueryParameters3D.create(
+		global_position + Vector3(0.0, 0.44, 0.0),
+		global_position + Vector3(0.0, 0.03, 0.0),
+		1
+	)
+	q_floor.collide_with_areas = false
+	var hit := space.intersect_ray(q_floor)
+	if not hit.is_empty():
+		var hit_y: float = float(hit["position"].y)
+		var ny: float = float(hit["normal"].y)
+		if ny >= 0.78 and hit_y > global_position.y + 0.045:
+			global_position.y = hit_y + 0.015
+			velocity.y = maxf(0.0, velocity.y)
+
 func _resolve_realistic_collisions() -> void:
 	## Realistic bumper restitution & robot-to-robot elastic bump + strict anti-riding off robot roofs!
 	for i in range(get_slide_collision_count()):
@@ -1272,9 +1378,26 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	var found := false
 	var bullet_spd := maxf(10.0, float(spec["bullet_speed"]))
 	var space := get_world_3d().direct_space_state
+	_player_rune_aim_active = false
 
-	# 1. Scan all alive, non-invulnerable enemy robots (up to 15m, +-38 deg cone)
+	# 0. Official RMUC Energy Mechanism (Small/Large Rune) Auto-Aim when Player Infantry stands on own Rune Activation Pad!
+	if archetype != "tunnel_sentry" and MatchRules.is_rune_window_open(team) and MatchRules.is_robot_on_rune_pad(self):
+		var rt: Dictionary = MatchRules.get_active_rune_target(team)
+		if bool(rt.get("valid", false)):
+			var r_pos: Vector3 = rt["pos"]
+			var r_vel: Vector3 = rt["vel"]
+			var r_dist: float = (r_pos - muzzle_pos).length()
+			var r_tof: float = clampf(r_dist / bullet_spd, 0.0, 0.60)
+			best_pt = r_pos + r_vel * r_tof - Vector3(velocity.x, 0.0, velocity.z) * (0.65 * r_tof)
+			best_id = "rune_blade:%d" % int(rt.get("blade_idx", 0))
+			best_fire_window = true
+			found = true
+			_player_rune_aim_active = true
+
+	# 1. Scan all alive, non-invulnerable enemy robots (up to 5.5m, +-38 deg cone)
 	for other in MatchRules.get_all_robots():
+		if _player_rune_aim_active:
+			break
 		if not is_instance_valid(other) or not other.is_alive or other.team == team or other.invuln_timer > 0.0:
 			continue
 		var r_center: Vector3 = other.global_position
@@ -1413,7 +1536,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	var horiz: float = Vector2(dv_f.x, dv_f.z).length()
 	var target_yaw: float = atan2(-dv_f.x, -dv_f.z)
 	var drop_comp: float = 0.5 * 9.81 * pow(horiz / bullet_spd, 2.0)
-	var target_pitch: float = clampf(atan2(dv_f.y + drop_comp, maxf(horiz, 0.01)), deg_to_rad(-28.0), deg_to_rad(36.0))
+	var target_pitch: float = clampf(atan2(dv_f.y + drop_comp, maxf(horiz, 0.01)), deg_to_rad(-28.0), deg_to_rad(44.0))
 	# Critically-damped silky gimbal tracking (zeta=1.0 -> zero overshoot or snap-jitter in FPV!)
 	_drive_gimbal_smooth(target_yaw, target_pitch, delta, 20.0, 1.0, 10.5, 8.5)
 	var yaw_err := absf(angle_difference(gimbal_yaw, target_yaw))
@@ -1471,13 +1594,13 @@ func get_aim_target_priority() -> int:
 func _drive_gimbal_smooth(target_yaw: float, target_pitch: float, delta: float, wn: float = 18.0, zeta: float = 1.0, max_yaw_rate: float = 9.0, max_pitch_rate: float = 7.0) -> void:
 	## Unified critically-damped 2nd-order gimbal drive (zeta=1.0 -> zero overshoot, zero lock-drop jerk!).
 	var dyaw := angle_difference(gimbal_yaw, target_yaw)
-	var dpitch := clampf(target_pitch, deg_to_rad(-28.0), deg_to_rad(36.0)) - gimbal_pitch
+	var dpitch := clampf(target_pitch, deg_to_rad(-28.0), deg_to_rad(44.0)) - gimbal_pitch
 	var yaw_acc := (wn * wn) * dyaw - (2.0 * zeta * wn) * gimbal_yaw_rate
 	var pitch_acc := (wn * wn) * dpitch - (2.0 * zeta * wn) * gimbal_pitch_rate
 	gimbal_yaw_rate = clampf(gimbal_yaw_rate + yaw_acc * delta, -max_yaw_rate, max_yaw_rate)
 	gimbal_pitch_rate = clampf(gimbal_pitch_rate + pitch_acc * delta, -max_pitch_rate, max_pitch_rate)
 	gimbal_yaw = wrapf(gimbal_yaw + gimbal_yaw_rate * delta, -PI, PI)
-	gimbal_pitch = clampf(gimbal_pitch + gimbal_pitch_rate * delta, deg_to_rad(-28.0), deg_to_rad(36.0))
+	gimbal_pitch = clampf(gimbal_pitch + gimbal_pitch_rate * delta, deg_to_rad(-28.0), deg_to_rad(44.0))
 	gimbal_yaw_node.rotation.y = gimbal_yaw
 	gimbal_pitch_node.rotation.x = gimbal_pitch
 
@@ -1524,6 +1647,27 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		_ai_lock_hold_timer = maxf(0.0, _ai_lock_hold_timer - delta)
 	if _ai_target_kind_hold_timer > 0.0:
 		_ai_target_kind_hold_timer = maxf(0.0, _ai_target_kind_hold_timer - delta)
+
+	# 1b. Official RMUC Energy Mechanism: RL AI Infantry standing on own Rune Activation Pad MUST actually shoot all 5 lit blades!
+	if archetype != "tunnel_sentry" and MatchRules.is_rune_window_open(team) and MatchRules.is_robot_on_rune_pad(self) and ammo >= 1 and _ai_closest_enemy_dist > 3.5:
+		var rt_ai: Dictionary = MatchRules.get_active_rune_target(team)
+		if bool(rt_ai.get("valid", false)):
+			var b_spd := maxf(10.0, float(spec["bullet_speed"]))
+			var r_pos: Vector3 = rt_ai["pos"]
+			var r_vel: Vector3 = rt_ai["vel"]
+			var r_dist := (r_pos - muzzle_node.global_position).length()
+			var r_tof := clampf(r_dist / b_spd, 0.0, 0.60)
+			var lead_pt := r_pos + r_vel * r_tof
+			var dv_r := lead_pt - muzzle_node.global_position
+			var horiz_r := Vector2(dv_r.x, dv_r.z).length()
+			var drop_r := 0.5 * 9.81 * pow(horiz_r / b_spd, 2.0)
+			var ryaw := atan2(-dv_r.x, -dv_r.z)
+			var rpitch := clampf(atan2(dv_r.y + drop_r, maxf(0.1, horiz_r)), deg_to_rad(-28.0), deg_to_rad(44.0))
+			_drive_gimbal_smooth(ryaw, rpitch, delta, 18.0, 1.0, 9.0, 7.5)
+			if absf(angle_difference(gimbal_yaw, ryaw)) < 0.055 and absf(gimbal_pitch - rpitch) < 0.055 and rl_ai_fire_accum >= 0.30 and (heat + 10.0 <= heat_limit):
+				if try_fire(0.004):
+					rl_ai_fire_accum = 0.0
+			return
 
 	# 1. Refresh physical LOS visibility for BOTH enemy robots and enemy Outpost/Base at 25 Hz (every 40ms)
 	_ai_scan_accum += delta
@@ -1780,7 +1924,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		var horiz := Vector2(dv.x, dv.z).length()
 		ref_yaw = atan2(-dv.x, -dv.z)
 		var drop_comp := 0.5 * 9.81 * pow(horiz / float(spec["bullet_speed"]), 2.0)
-		ref_pitch = clampf(atan2(dv.y + drop_comp, maxf(horiz, 0.01)), deg_to_rad(-28.0), deg_to_rad(36.0))
+		ref_pitch = clampf(atan2(dv.y + drop_comp, maxf(horiz, 0.01)), deg_to_rad(-28.0), deg_to_rad(44.0))
 
 	# 3. Pack live 250 Hz world positions & outward normals of ONLY the SINGLE locked target for C++ IPPE + V-APF/OutpostEKF + MPC!
 	if native_accel != null and (_ai_active_target_kind == "robot" or _ai_active_target_kind == "outpost") and has_ref:
@@ -1843,7 +1987,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			# Physical sanity cone around true 3D target center: rejects any transient EKF/IPPE spin-handoff spike!
 			var yaw_err_from_ref := angle_difference(ref_yaw, raw_yaw)
 			var clamped_yaw := wrapf(ref_yaw + clampf(yaw_err_from_ref, deg_to_rad(-15.0), deg_to_rad(15.0)), -PI, PI)
-			var clamped_pitch := clampf(ref_pitch + clampf(raw_pitch - ref_pitch, deg_to_rad(-11.0), deg_to_rad(11.0)), deg_to_rad(-28.0), deg_to_rad(36.0))
+			var clamped_pitch := clampf(ref_pitch + clampf(raw_pitch - ref_pitch, deg_to_rad(-11.0), deg_to_rad(11.0)), deg_to_rad(-28.0), deg_to_rad(44.0))
 
 			# Mild 1st-order command low-pass filter suppresses high-freq spinning-plate sawtooth jitter without hurting tracking!
 			if not _ai_smooth_cmd_inited:
@@ -1919,7 +2063,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		var rune_pt := GameConfig.rm_to_godot(14.0, 7.5, 2.55)
 		var dv_r := rune_pt - muzzle_node.global_position
 		var ryaw := atan2(-dv_r.x, -dv_r.z)
-		var rpitch := clampf(atan2(dv_r.y, maxf(0.1, Vector2(dv_r.x, dv_r.z).length())), deg_to_rad(-28.0), deg_to_rad(36.0))
+		var rpitch := clampf(atan2(dv_r.y, maxf(0.1, Vector2(dv_r.x, dv_r.z).length())), deg_to_rad(-28.0), deg_to_rad(44.0))
 		_drive_gimbal_smooth(ryaw, rpitch, delta, 14.0, 1.0, 6.0, 5.0)
 	else:
 		# Smoothly damp residual gimbal rate when no target is visible
@@ -2115,25 +2259,41 @@ func grant_xp(raw_xp: float) -> void:
 
 func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:
 	## Strict physical climbability check for Wheel-Leg jumps:
-	## 1) Must actually have a low step/ledge ahead (0.10..0.38m)
-	## 2) Peak clearance at y=0.50m and head clearance at y=0.78m MUST be clear (rejects >0.46m walls/pillars/skirts!)
-	## 3) Downward landing-deck probe ahead MUST find a flat walkable surface (normal.y>=0.85, dy in [0.10, 0.45])!
+	## 1) Must hit a TRUE vertical step riser (abs(normal.y) < 0.25) -> NEVER jumps on ramps or uneven slopes!
+	## 2) Landing point must NOT be on/near Base (1.55m) or Outpost (0.85m)!
+	## 3) Peak clearance at y=0.50m & y=0.78m MUST be clear (rejects >0.45m walls/pillars)
+	## 4) Landing deck MUST be flat (normal.y >= 0.90) and a real step height (dy in [0.15, 0.42])!
 	var space := get_world_3d().direct_space_state
 	if space == null or dir.length_squared() < 0.01:
 		return false
+	if is_on_floor() and get_floor_normal().y < 0.94:
+		return false # Never trigger step-jumps while driving on a ramp or sloped terrain!
 	var dn := Vector3(dir.x, 0.0, dir.z).normalized()
-	var hit_low := false
-	for ray_y: float in [0.12, 0.26, 0.36]:
+	var ahead_pt := global_position + dn * probe_dist
+	# Never jump onto Red/Blue Base or Outpost!
+	for b_id in ["R_BASE", "B_BASE"]:
+		var bp := GameConfig.get_node_godot_pos(b_id)
+		if Vector2(ahead_pt.x - bp.x, ahead_pt.z - bp.z).length() < 1.55:
+			return false
+	for o_id in ["R_OUTPOST", "B_OUTPOST"]:
+		var op := GameConfig.get_node_godot_pos(o_id)
+		if Vector2(ahead_pt.x - op.x, ahead_pt.z - op.z).length() < 0.85:
+			return false
+	var hit_vertical_step := false
+	for ray_y: float in [0.10, 0.22, 0.34]:
 		var q_low := PhysicsRayQueryParameters3D.create(
 			global_position + Vector3(0.0, ray_y, 0.0),
 			global_position + Vector3(0.0, ray_y, 0.0) + dn * probe_dist,
 			1
 		)
 		q_low.collide_with_areas = false
-		if not space.intersect_ray(q_low).is_empty():
-			hit_low = true
-			break
-	if not hit_low:
+		var low_hit := space.intersect_ray(q_low)
+		if not low_hit.is_empty():
+			# Reject ramps/slopes (normal.y >= 0.25); ONLY accept a true vertical step face!
+			if absf(float(low_hit["normal"].y)) < 0.25:
+				hit_vertical_step = true
+				break
+	if not hit_vertical_step:
 		return false
 	for clr_y: float in [0.50, 0.78]:
 		var q_clr := PhysicsRayQueryParameters3D.create(
@@ -2144,10 +2304,9 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:
 		q_clr.collide_with_areas = false
 		if not space.intersect_ray(q_clr).is_empty():
 			return false
-	var ahead_pt := global_position + dn * probe_dist
 	var q_land := PhysicsRayQueryParameters3D.create(
 		ahead_pt + Vector3(0.0, 0.52, 0.0),
-		ahead_pt + Vector3(0.0, 0.06, 0.0),
+		ahead_pt + Vector3(0.0, 0.08, 0.0),
 		1
 	)
 	q_land.collide_with_areas = false
@@ -2155,7 +2314,7 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:
 	if land_hit.is_empty():
 		return false
 	var dy := float(land_hit["position"].y) - global_position.y
-	return float(land_hit["normal"].y) >= 0.85 and dy >= 0.10 and dy <= 0.45
+	return float(land_hit["normal"].y) >= 0.90 and dy >= 0.15 and dy <= 0.42
 
 func _try_ai_step_jump(delta: float, desired_dir: Vector3, next_pt: Vector3) -> void:
 	## Wheel-leg AI jumps ONLY over verified climbable 200mm/400mm steps & low tunnel beams (NEVER into unjumpable walls/pillars!).
@@ -2192,7 +2351,7 @@ func _try_ai_step_jump(delta: float, desired_dir: Vector3, next_pt: Vector3) -> 
 					clear_vault = false
 					break
 			if clear_vault:
-				velocity.y = 4.00 # ~0.55m controlled vault -> cleanly clears low tunnel beam
+				velocity.y = 4.05 # Snappy weighted vault (g=22 up -> ~0.37m peak, cleanly clears low tunnel beam)
 				velocity.x = desired_dir.x * _effective_speed() * 0.85
 				velocity.z = desired_dir.z * _effective_speed() * 0.85
 				_ai_vault_dir = desired_dir
@@ -2208,10 +2367,11 @@ func _try_ai_step_jump(delta: float, desired_dir: Vector3, next_pt: Vector3) -> 
 		_ai_wall_block_time = 0.0
 		return
 	if climbing_step and _can_climb_ahead(desired_dir, 0.80):
-		velocity.y = 3.85
+		var step_dy := next_pt.y - global_position.y
+		velocity.y = 4.00 if step_dy > 0.25 else float(spec["jump_velocity"])
 		velocity.x = desired_dir.x * _effective_speed() * 0.85
 		velocity.z = desired_dir.z * _effective_speed() * 0.85
-		jump_cd = 0.80
+		jump_cd = 1.15
 		_ai_wall_block_time = 0.0
 		return
 	_ai_wall_block_time += delta
@@ -2219,11 +2379,48 @@ func _try_ai_step_jump(delta: float, desired_dir: Vector3, next_pt: Vector3) -> 
 		return
 	if not _can_climb_ahead(desired_dir, 0.66):
 		return # Wall, pillar, outpost skirt, or >0.45m ledge — NEVER jump into it!
-	velocity.y = 3.85
+	velocity.y = float(spec["jump_velocity"])
 	velocity.x = desired_dir.x * _effective_speed() * 0.80
 	velocity.z = desired_dir.z * _effective_speed() * 0.80
-	jump_cd = 0.90
+	jump_cd = 1.15
 	_ai_wall_block_time = 0.0
+
+func _step_powered_off(delta: float) -> void:
+	## Official RMUC In-Place Power-Off: robot stays visible where it died with LEDs dark,
+	## settles to ground if airborne, and droops gimbal / relaxes wheel-leg suspension!
+	_dead_droop_alpha = minf(1.0, _dead_droop_alpha + delta * 2.4)
+	if not is_on_floor() or velocity.length_squared() > 0.0004:
+		velocity.x = lerpf(velocity.x, 0.0, minf(1.0, delta * 8.0))
+		velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 8.0))
+		if not is_on_floor():
+			velocity.y -= 18.0 * delta
+		move_and_slide()
+		_enforce_above_walkable_floor()
+		if is_on_floor():
+			velocity = Vector3.ZERO
+
+	if DisplayServer.get_name() == "headless":
+		return
+
+	if is_instance_valid(chassis_visual):
+		_susp_pitch = lerpf(_susp_pitch, 0.0, minf(1.0, delta * 6.0))
+		_susp_roll = lerpf(_susp_roll, 0.0, minf(1.0, delta * 6.0))
+		chassis_visual.rotation.x = _susp_pitch
+		chassis_visual.rotation.z = _susp_roll
+		var sink_y := -0.042 if archetype == "leg_infantry" else -0.008
+		chassis_visual.position.y = lerpf(0.0, sink_y, _dead_droop_alpha)
+
+	if archetype == "leg_infantry":
+		for strut in leg_struts:
+			if is_instance_valid(strut):
+				strut.scale.y = lerpf(strut.scale.y, 0.78, minf(1.0, delta * 6.0))
+
+	if is_instance_valid(gimbal_pitch_node):
+		var droop_pitch := deg_to_rad(-22.0) * (1.0 - tunnel_fold_alpha)
+		gimbal_pitch = lerpf(gimbal_pitch, droop_pitch, minf(1.0, delta * 5.0))
+		gimbal_pitch_node.rotation.x = gimbal_pitch
+	if is_instance_valid(barrel_visual) and barrel_visual.position.z != 0.0:
+		barrel_visual.position.z = lerpf(barrel_visual.position.z, 0.0, minf(1.0, delta * 12.0))
 
 func _set_dead_collision(dead: bool) -> void:
 	collision_layer = 0 if dead else 2
@@ -2244,6 +2441,8 @@ func apply_damage(raw_dmg: float) -> void:
 	var hp_lost := maxf(0.0, prev_hp - hp)
 	if hp_lost > 0.0:
 		recent_dmg_taken_2s += hp_lost
+		_hit_flinch_pitch = clampf(_hit_flinch_pitch + randf_range(-0.032, 0.032), -0.055, 0.055)
+		_hit_flinch_roll = clampf(_hit_flinch_roll + randf_range(-0.032, 0.032), -0.055, 0.055)
 	if hp <= 0.0:
 		is_alive = false
 		weakened = false
@@ -2424,6 +2623,14 @@ func _update_hp_label() -> void:
 	hp_label_3d.visible = not hide_self
 	if hide_self:
 		return
+	if not is_alive:
+		hp_label_3d.modulate = Color(0.56, 0.60, 0.65, 0.88)
+		var off_txt := "%s · 已下电 (%.0fs)" % [_friendly_callsign(), ceil(maxf(0.0, respawn_timer))]
+		if off_txt != _last_hp_label_text:
+			_last_hp_label_text = off_txt
+			hp_label_3d.text = off_txt
+		return
+	hp_label_3d.modulate = Color(1.0, 0.44, 0.48) if team == "red" else Color(0.42, 0.76, 1.0)
 	var wk_tag := " · 虚弱" if weakened else (" · 买活无敌" if buyback_gun_lock_timer > 0.1 else "")
 	var lv_tag := (" Lv.%d" % level) if archetype != "tunnel_sentry" else ""
 	var st_cn: String = STANCE_CN.get(stance, stance)

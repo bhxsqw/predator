@@ -65,7 +65,7 @@ const ARCHETYPES := {
 		"chassis_length": 0.44,
 		"chassis_height": 0.34, # taller chassis; jumps over steps & vaults tunnels
 		"can_jump": true,
-		"jump_velocity": 3.85, # Grounded physics jump (g=14.5 up / 18.0 down -> ~0.51m peak, cleanly clears 400mm steps)
+		"jump_velocity": 3.65, # Snappy weighted RMUC wheel-leg hop (g=22.0 up / 28.0 down -> ~0.30m peak, zero moon-gravity float!)
 		"can_crawl_tunnel": false,
 		"heat_limit": 170.0, # Official RMUC Lv.1 Burst Priority (170 -> 260 heat pool)
 		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)

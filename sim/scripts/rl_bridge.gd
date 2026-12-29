@@ -7,8 +7,8 @@ extends Node
 @export var bridge_host: String = "127.0.0.1"
 @export var bridge_port: int = 19827
 @export var enabled: bool = true
-@export var decision_interval_s: float = 1.20 # Matches 1.5s training cadence cleanly without 2Hz micro-jitter
-@export var min_event_interval_s: float = 0.45 # Minimum debounce between event-triggered urgent re-decisions
+@export var decision_interval_s: float = 0.85 # Snappy tactical response in 3D sim without micro-jitter
+@export var min_event_interval_s: float = 0.30 # Fast event-triggered reaction to ambushes/low-HP/kills
 
 var peer: StreamPeerTCP = StreamPeerTCP.new()
 var connected: bool = false
@@ -115,13 +115,22 @@ func _physics_process(delta: float) -> void:
 	if _check_urgent_tactical_events():
 		urgent_pending = true
 
-	# Instant legal-zone auto-rearm for any RL AI Infantry with <=12 rounds (zero 1.2s wait on spawn/Tab/F3/F5!)
+	# Instant legal-zone auto-rearm for RL AI Infantry + emergency low-HP defense reflex for RL AI Sentry!
 	for r_ai in MatchRules.get_all_robots():
-		if is_instance_valid(r_ai) and r_ai.control_mode == "rl_ai" and r_ai.is_alive and r_ai.archetype != "tunnel_sentry":
-			if int(r_ai.ammo) <= 12 and MatchRules.is_at_legal_ammo_exchange_zone(r_ai):
-				var tg_now := float(MatchRules.team_state[r_ai.team]["gold"])
-				if tg_now >= 80.0 and int(MatchRules.team_state[r_ai.team].get("ammo_17mm_bought", 0)) <= 990:
-					MatchRules.try_buy_ammo(r_ai, 140 if tg_now >= 380.0 else 100)
+		if is_instance_valid(r_ai) and r_ai.control_mode == "rl_ai" and r_ai.is_alive:
+			if r_ai.archetype != "tunnel_sentry":
+				if int(r_ai.ammo) <= 12 and MatchRules.is_at_legal_ammo_exchange_zone(r_ai):
+					var tg_now := float(MatchRules.team_state[r_ai.team]["gold"])
+					if tg_now >= 80.0 and int(MatchRules.team_state[r_ai.team].get("ammo_17mm_bought", 0)) <= 990:
+						MatchRules.try_buy_ammo(r_ai, 140 if tg_now >= 380.0 else 100)
+			elif r_ai.tunnel_fold_state == "normal" and r_ai.stance_cd <= 0.0:
+				# Reflexive survival guard: never sit in +25% vulnerable mobile/attack when taking heavy fire at low HP!
+				var under_fire: bool = (float(r_ai.recent_dmg_taken_2s) >= 30.0) or (not r_ai._ai_visible_enemies.is_empty() and float(r_ai._ai_closest_enemy_dist) <= 4.8)
+				if under_fire and r_ai.hp <= 155.0 and r_ai.stance in ["mobile", "enh_mobile", "attack"]:
+					if float(r_ai.enh_budgets.get("enh_defense", 0.0)) >= 2.0 and r_ai.hp <= 120.0:
+						r_ai.try_switch_stance("enh_defense")
+					else:
+						r_ai.try_switch_stance("defense")
 
 	step_accum += delta
 	if step_accum >= decision_interval_s or (urgent_pending and step_accum >= min_event_interval_s):
@@ -413,7 +422,7 @@ func _apply_rl_action(act: Dictionary) -> void:
 	if r.archetype != "tunnel_sentry" and r.is_alive and not r.weakened and int(r.ammo) >= 20 and r.hp >= r.max_hp * 0.55 and MatchRules.is_rune_window_open(r.team):
 		var pref_id := ("red_tunnel_1" if r.team == "red" else "blue_tunnel_1")
 		var pref_r: Node = MatchRules.robots.get(pref_id, null)
-		var pref_ok: bool = is_instance_valid(pref_r) and pref_r.is_alive and not pref_r.weakened and int(pref_r.ammo) >= 20 and pref_r.hp >= pref_r.max_hp * 0.55
+		var pref_ok: bool = is_instance_valid(pref_r) and pref_r.control_mode == "rl_ai" and pref_r.is_alive and not pref_r.weakened and int(pref_r.ammo) >= 20 and pref_r.hp >= pref_r.max_hp * 0.55
 		var is_designated: bool = (r.robot_id == pref_id) or (not pref_ok)
 		var close_fight: bool = (not r._ai_visible_enemies.is_empty() and r._ai_closest_enemy_dist <= 3.5)
 		if is_designated and not close_fight:

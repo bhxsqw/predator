@@ -136,13 +136,16 @@ var territories := {
 }
 
 # Official RMUC 2027 Energy Mechanism (Small Rune / Large Rune) activation pads & windows
+# Ground-level (z=0.0) directly below the Central Highland edge, head-on facing each team's Energy Mechanism face!
 const RUNE_PAD_RM := {
-	"red": Vector3(11.6, 5.2, 0.35),
-	"blue": Vector3(16.4, 9.8, 0.35),
+	"red": Vector3(10.18, 11.32, 0.0),
+	"blue": Vector3(17.82, 3.68, 0.0),
 }
 const SMALL_RUNE_WINDOWS := [[5.0, 88.0], [92.0, 178.0]]
 const LARGE_RUNE_WINDOWS := [[182.0, 250.0], [257.0, 325.0], [332.0, 405.0]]
 var rune_state: Dictionary = {}
+var rune_rotor: Node3D = null
+var rune_rotor_omega: float = 1.047
 
 func _make_default_rune_state() -> Dictionary:
 	return {
@@ -151,6 +154,10 @@ func _make_default_rune_state() -> Dictionary:
 		"activated_keys": {},
 		"progress_s": 0.0,
 		"req_s": 5.0,
+		"lit_count": 0,
+		"lit_blades": [],
+		"active_blade": 0,
+		"last_hit_s": 0.0,
 		"buff_type": "",
 		"buff_remaining_s": 0.0,
 		"atk_mult": 1.0,
@@ -158,6 +165,89 @@ func _make_default_rune_state() -> Dictionary:
 		"cooling_mult": 1.0,
 		"activating_robot": "",
 	}
+
+func register_rune_mechanism(rotor: Node3D) -> void:
+	rune_rotor = rotor
+
+func is_robot_on_rune_pad(robot: Node) -> bool:
+	if not is_instance_valid(robot) or not robot.is_alive or robot.weakened:
+		return false
+	if robot.archetype == "tunnel_sentry":
+		return false
+	var pad_pos := get_rune_pad_godot_pos(robot.team)
+	var r_rm_z: float = GameConfig.godot_to_rm(robot.global_position).z
+	if r_rm_z > 0.25:
+		return false
+	var hdist: float = Vector2(robot.global_position.x - pad_pos.x, robot.global_position.z - pad_pos.z).length()
+	return hdist <= 1.45
+
+func get_active_rune_target(team: String) -> Dictionary:
+	if not is_instance_valid(rune_rotor) or not is_rune_window_open(team):
+		return {"valid": false}
+	var rs: Dictionary = rune_state.get(team, {})
+	var active_b: int = int(rs.get("active_blade", -1))
+	var blades: Array = rune_rotor.get_meta("red_blades" if team == "red" else "blue_blades", [])
+	for binfo in blades:
+		if int(binfo.get("idx", -1)) == active_b:
+			var b_root: Node3D = binfo.get("root", null)
+			if is_instance_valid(b_root):
+				var pivot := rune_rotor.global_position
+				var bpos := b_root.global_position
+				var rot_axis := rune_rotor.global_transform.basis.z.normalized()
+				var vel := (rot_axis * rune_rotor_omega).cross(bpos - pivot)
+				return {"valid": true, "pos": bpos, "vel": vel, "blade_idx": active_b}
+	return {"valid": false}
+
+func _pick_next_rune_blade(lit_blades: Array) -> int:
+	var cands: Array = []
+	for i in range(5):
+		if not lit_blades.has(i):
+			cands.append(i)
+	if cands.is_empty():
+		return -1
+	return int(cands[randi() % cands.size()])
+
+func apply_rune_blade_hit(target_team: String, blade_idx: int, shooter_id: String) -> bool:
+	if not is_authority() or not match_running:
+		return false
+	if not is_rune_window_open(target_team):
+		return false
+	if not robots.has(shooter_id):
+		return false
+	var shooter: Node = robots[shooter_id]
+	if not is_instance_valid(shooter) or shooter.team != target_team or not is_robot_on_rune_pad(shooter):
+		return false
+	var rs: Dictionary = rune_state.get(target_team, {})
+	if int(rs.get("active_blade", -1)) != blade_idx:
+		return false
+	var lit_blades: Array = rs.get("lit_blades", [])
+	if lit_blades.has(blade_idx):
+		return false
+	lit_blades.append(blade_idx)
+	rs["lit_blades"] = lit_blades
+	rs["lit_count"] = lit_blades.size()
+	rs["last_hit_s"] = elapsed_s
+	rs["progress_s"] = float(lit_blades.size())
+	rs["req_s"] = 5.0
+	if lit_blades.size() >= 5:
+		var cur_wkey: String = str(rs.get("window_key", ""))
+		var cur_wtype: String = str(rs.get("window_type", "small"))
+		var act_keys: Dictionary = rs.get("activated_keys", {})
+		act_keys[cur_wkey] = true
+		rs["activated_keys"] = act_keys
+		rs["active_blade"] = -1
+		rs["activating_robot"] = ""
+		rs["buff_type"] = cur_wtype
+		rs["buff_remaining_s"] = 45.0
+		rs["def_bonus"] = 0.25
+		rs["atk_mult"] = 2.0 if cur_wtype == "large" else 1.0
+		rs["cooling_mult"] = 2.0 if cur_wtype == "large" else 1.0
+		var t_lbl := "红方" if target_team == "red" else "蓝方"
+		var r_lbl := "大能量机关 (2×攻击/2×冷却/+25%%防御 45s)" if cur_wtype == "large" else "小能量机关 (+25%%防御 45s)"
+		emit_signal("econ_notice", "", "%s步兵打符完成 [5/5] 激活%s!" % [t_lbl, r_lbl], true)
+	else:
+		rs["active_blade"] = _pick_next_rune_blade(lit_blades)
+	return true
 
 var robots: Dictionary = {} # robot_id -> CharacterBody3D
 var outposts: Dictionary = {} # team -> { "root": Node3D, "rotor": Node3D, "plates": Array }
@@ -303,51 +393,43 @@ func _step_energy_mechanism(delta: float) -> void:
 		if str(rs.get("window_key", "")) != cur_wkey:
 			rs["window_type"] = cur_wtype
 			rs["window_key"] = cur_wkey
-			rs["req_s"] = req_s
+			rs["req_s"] = 5.0
 			rs["progress_s"] = 0.0
+			rs["lit_count"] = 0
+			rs["lit_blades"] = []
+			rs["active_blade"] = randi() % 5 if cur_wkey != "" else -1
+			rs["last_hit_s"] = elapsed_s
 			rs["activating_robot"] = ""
 
 		var act_keys: Dictionary = rs.get("activated_keys", {})
 		if cur_wkey == "" or act_keys.has(cur_wkey):
 			rs["activating_robot"] = ""
+			rs["active_blade"] = -1
 			continue
 
-		var pad_pos := get_rune_pad_godot_pos(t_key)
+		if int(rs.get("active_blade", -1)) < 0:
+			rs["active_blade"] = _pick_next_rune_blade(rs.get("lit_blades", []))
+
 		var activator: Node = null
 		for r in robots.values():
-			if not is_instance_valid(r) or r.team != t_key or not r.is_alive or r.weakened:
+			if not is_instance_valid(r) or r.team != t_key:
 				continue
-			if r.archetype == "tunnel_sentry" or int(r.ammo) < 5:
+			if int(r.ammo) < 1:
 				continue
-			var r_rm_z: float = GameConfig.godot_to_rm(r.global_position).z
-			if r_rm_z < 0.28:
-				continue
-			var hdist: float = Vector2(r.global_position.x - pad_pos.x, r.global_position.z - pad_pos.z).length()
-			var hspd: float = Vector2(r.velocity.x, r.velocity.z).length()
-			if hdist <= 1.55 and hspd <= 0.85:
+			if is_robot_on_rune_pad(r):
 				activator = r
 				break
 
 		if is_instance_valid(activator):
 			rs["activating_robot"] = str(activator.robot_id)
-			var prog: float = float(rs.get("progress_s", 0.0)) + delta
-			rs["progress_s"] = prog
-			if prog >= req_s:
-				rs["progress_s"] = 0.0
-				rs["activating_robot"] = ""
-				act_keys[cur_wkey] = true
-				activator.ammo = maxi(0, int(activator.ammo) - 5)
-				rs["buff_type"] = cur_wtype
-				rs["buff_remaining_s"] = 45.0
-				rs["def_bonus"] = 0.25
-				rs["atk_mult"] = 2.0 if cur_wtype == "large" else 1.0
-				rs["cooling_mult"] = 2.0 if cur_wtype == "large" else 1.0
-				var t_lbl := "红方" if t_key == "red" else "蓝方"
-				var r_lbl := "大能量机关 (2×攻击/2×冷却/+25%%防御 45s)" if cur_wtype == "large" else "小能量机关 (+25%%防御 45s)"
-				emit_signal("econ_notice", "", "%s步兵激活%s!" % [t_lbl, r_lbl], true)
 		else:
 			rs["activating_robot"] = ""
-			rs["progress_s"] = maxf(0.0, float(rs.get("progress_s", 0.0)) - delta * 0.6)
+			# If nobody is on the pad and no blade was hit for >5.5s, reset incomplete sequence
+			if int(rs.get("lit_count", 0)) > 0 and (elapsed_s - float(rs.get("last_hit_s", 0.0))) > 5.5:
+				rs["lit_count"] = 0
+				rs["lit_blades"] = []
+				rs["progress_s"] = 0.0
+				rs["active_blade"] = randi() % 5
 
 func get_tech_core_def_bonus(team: String) -> float:
 	var lv: int = clampi(int(team_state.get(team, {}).get("tech_core_level", 0)), 0, 4)

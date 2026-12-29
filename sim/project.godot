@@ -28,11 +28,11 @@ window/vsync/vsync_mode=0
 [physics]
 
 3d/default_gravity=9.81
-common/physics_ticks_per_second=250
-common/max_physics_steps_per_frame=12
+common/physics_ticks_per_second=100
+common/max_physics_steps_per_frame=4
 
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/msaa_3d=0

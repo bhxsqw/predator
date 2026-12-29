@@ -35,7 +35,10 @@ func build(parent: Node3D) -> Node3D:
 	rotor.name = "EnergyMechanismRotor"
 	rotor.position.y = height
 	frame.add_child(rotor)
+	var red_blades: Array = []
+	var blue_blades: Array = []
 	for face: float in [-1.0, 1.0]:
+		var tk := "blue" if face > 0.0 else "red"
 		var face_basis := Basis(Vector3.UP, 0.0 if face > 0.0 else PI)
 		var finish := _blue if face > 0.0 else _red
 		var center := Vector3(0, 0, face * 0.29)
@@ -45,11 +48,80 @@ func build(parent: Node3D) -> Node3D:
 		_cylinder(center + Vector3(0, 0, face * 0.069), 0.035, 0.009, finish, 6)
 		for i in range(5):
 			var angle := i * TAU / 5.0
-			_blade(Transform3D(face_basis * Basis(Vector3.BACK, angle), center), finish)
+			var b_pose := Transform3D(face_basis * Basis(Vector3.BACK, angle), center)
+			_blade(b_pose, finish)
+			var b_info := _create_blade_target(rotor, tk, i, b_pose)
+			if tk == "red":
+				red_blades.append(b_info)
+			else:
+				blue_blades.append(b_info)
 	_flush(rotor)
 	rotor.set_meta("red_mat", _red)
 	rotor.set_meta("blue_mat", _blue)
+	rotor.set_meta("red_blades", red_blades)
+	rotor.set_meta("blue_blades", blue_blades)
 	return rotor
+
+func _create_blade_target(rotor: Node3D, team_key: String, idx: int, b_pose: Transform3D) -> Dictionary:
+	var target_root := Node3D.new()
+	target_root.name = "RuneBlade_%s_%d" % [team_key, idx]
+	target_root.transform = b_pose * Transform3D(Basis.IDENTITY, Vector3(0.0, ARM_RADIUS, 0.056))
+	rotor.add_child(target_root)
+
+	# Authoritative Layer 4 Area3D hitbox for 17mm projectiles (real RMUC 350mm bullseye target!)
+	var area := Area3D.new()
+	area.name = "RuneHitbox_%s_%d" % [team_key, idx]
+	area.collision_layer = 4
+	area.collision_mask = 0
+	area.set_meta("team", team_key)
+	area.set_meta("owner_id", team_key + "_rune")
+	area.set_meta("target_type", "rune_blade")
+	area.set_meta("plate_idx", idx)
+	area.set_meta("plate_w", 0.38)
+	area.set_meta("plate_h", 0.38)
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = Vector3(0.38, 0.38, 0.075)
+	cs.shape = bs
+	area.add_child(cs)
+	target_root.add_child(area)
+
+	var mat := StandardMaterial3D.new()
+	var base_c := Color("ff1822") if team_key == "red" else Color("1278ff")
+	mat.albedo_color = Color(0.10, 0.11, 0.14)
+	mat.emission_enabled = true
+	mat.emission = base_c
+	mat.emission_energy_multiplier = 0.0
+	mat.roughness = 0.32
+
+	if DisplayServer.get_name() != "headless":
+		# Official RMUC hollow outer LED bezel ring + radial flow-arrow bar (keeps dark bullseye face visible, NEVER white blob!)
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var n_seg := 10
+		var ring_r := 0.168
+		for si in range(n_seg):
+			var a := float(si) * TAU / float(n_seg)
+			var seg_b := BoxMesh.new()
+			seg_b.size = Vector3(0.095, 0.018, 0.014)
+			var xp := Vector3(cos(a) * ring_r, sin(a) * ring_r, 0.008)
+			st.append_from(seg_b, 0, Transform3D(Basis(Vector3.BACK, a + PI * 0.5), xp))
+		for si2 in range(8):
+			var a2 := float(si2) * TAU / 8.0
+			var seg_i := BoxMesh.new()
+			seg_i.size = Vector3(0.054, 0.011, 0.012)
+			var xp2 := Vector3(cos(a2) * 0.082, sin(a2) * 0.082, 0.010)
+			st.append_from(seg_i, 0, Transform3D(Basis(Vector3.BACK, a2 + PI * 0.5), xp2))
+		var arm_bar := BoxMesh.new()
+		arm_bar.size = Vector3(0.036, 0.36, 0.014)
+		st.append_from(arm_bar, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, -0.36, -0.020)))
+		var mi := MeshInstance3D.new()
+		mi.mesh = st.commit()
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		target_root.add_child(mi)
+
+	return {"root": target_root, "area": area, "mat": mat, "idx": idx}
 
 func _support(s: float, height: float) -> void:
 	var x := POST_X * s

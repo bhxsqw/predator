@@ -627,6 +627,17 @@ func _draw_death_banner() -> void:
 		death_ctrl.draw_line(Vector2(wbox.position.x + 14, wbox.position.y + 2), Vector2(wbox.end.x - 14, wbox.position.y + 2), HEAT, 3.0)
 		_center(death_ctrl, wbox.position.x, wbox.position.y + 35, wbox.size.x, "虚弱状态 (禁开火 / 禁占点 / 保护无敌 %.0fs)" % maxf(0.0, r.invuln_timer), 18, HEAT, true)
 		_center(death_ctrl, wbox.position.x, wbox.position.y + 63, wbox.size.x, "请前往己方补给区 / 基地 / 友方前哨站解除虚弱", 14, TEXT, true)
+	elif r.archetype != "tunnel_sentry" and MatchRules.is_rune_window_open(r.team) and MatchRules.is_robot_on_rune_pad(r):
+		var rs: Dictionary = MatchRules.rune_state.get(r.team, {})
+		var lit_c: int = int(rs.get("lit_count", 0))
+		var rtype_cn := "大能量机关" if str(rs.get("window_type", "")) == "large" else "小能量机关"
+		var rbox := Rect2(35, 198, 520, 68)
+		death_ctrl.draw_style_box(_solid_panel_style, rbox)
+		var rcol := HEAT if r._player_rune_aim_active else CYAN
+		death_ctrl.draw_line(Vector2(rbox.position.x + 14, rbox.position.y + 2), Vector2(rbox.end.x - 14, rbox.position.y + 2), rcol, 3.0)
+		var status_str := "打符自瞄已锁定! [左键击打亮起扇叶]" if r._player_rune_aim_active else "按住 [右键] 开启打符自瞄  ·  [左键] 击打亮起扇叶"
+		_center(death_ctrl, rbox.position.x, rbox.position.y + 27, rbox.size.x, "%s激活区  [%d / 5]" % [rtype_cn, lit_c], 17, rcol, true)
+		_center(death_ctrl, rbox.position.x, rbox.position.y + 52, rbox.size.x, status_str, 13, TEXT, true)
 
 func _draw_toast() -> void:
 	if toast_timer <= 0.0 or toast_text == "":

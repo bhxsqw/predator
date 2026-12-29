@@ -98,33 +98,64 @@ func _process(delta: float) -> void:
 			if str(rs.get("window_type", "")) == "large" or str(rs.get("buff_type", "")) == "large":
 				any_large = true
 			var bmat: StandardMaterial3D = rune_rotor.get_meta("red_mat" if tk == "red" else "blue_mat", null)
+			var open_now: bool = MatchRules.is_rune_window_open(tk)
+			var buff_rem: float = float(rs.get("buff_remaining_s", 0.0))
+			var lit_count: int = int(rs.get("lit_count", 0))
 			if bmat != null:
-				var buff_rem: float = float(rs.get("buff_remaining_s", 0.0))
-				var prog_s: float = float(rs.get("progress_s", 0.0))
-				var open_now: bool = MatchRules.is_rune_window_open(tk)
 				if buff_rem > 0.0:
 					bmat.emission_energy_multiplier = 2.6
-				elif prog_s > 0.05:
-					bmat.emission_energy_multiplier = 1.6 + 1.1 * (0.5 + 0.5 * sin(_pulse_t * 14.0))
 				elif open_now:
-					bmat.emission_energy_multiplier = 0.95 + 0.75 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
+					bmat.emission_energy_multiplier = 0.85 + 0.45 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
 				else:
-					bmat.emission_energy_multiplier = 0.30
+					bmat.emission_energy_multiplier = 0.25
+
+			# Official RMUC pure Red/Blue blade illumination (NEVER white/yellow blowout!):
+			# - Active waiting blade: pulsing pure Red/Blue flow bar + hollow target ring
+			# - Already hit blade: steady pure Red/Blue
+			# - Unlit blade / window closed: dark off
+			var blades: Array = rune_rotor.get_meta("red_blades" if tk == "red" else "blue_blades", [])
+			var lit_blades: Array = rs.get("lit_blades", [])
+			var active_b: int = int(rs.get("active_blade", -1))
+			var base_c := Color("ff1822") if tk == "red" else Color("1278ff")
+			var off_c := Color(0.09, 0.10, 0.13)
+			for binfo in blades:
+				var bi: int = int(binfo.get("idx", -1))
+				var bm: StandardMaterial3D = binfo.get("mat", null)
+				if bm == null:
+					continue
+				if buff_rem > 0.0:
+					bm.albedo_color = base_c
+					bm.emission = base_c
+					bm.emission_energy_multiplier = 1.75
+				elif open_now and bi == active_b:
+					var fl := 0.5 + 0.5 * sin(_pulse_t * 10.0)
+					bm.albedo_color = base_c
+					bm.emission = base_c
+					bm.emission_energy_multiplier = 1.35 + 0.75 * fl
+				elif open_now and lit_blades.has(bi):
+					bm.albedo_color = base_c
+					bm.emission = base_c
+					bm.emission_energy_multiplier = 1.50
+				else:
+					bm.albedo_color = off_c
+					bm.emission = off_c
+					bm.emission_energy_multiplier = 0.0
+
 			if rune_pads.has(tk):
 				var pmat: StandardMaterial3D = rune_pads[tk].get("mat")
 				if pmat != null:
-					var open_p: bool = MatchRules.is_rune_window_open(tk)
-					var prog_p: float = float(rs.get("progress_s", 0.0))
-					var buff_p: float = float(rs.get("buff_remaining_s", 0.0))
-					if buff_p > 0.0:
+					if buff_rem > 0.0:
 						pmat.emission_energy_multiplier = 1.8
-					elif prog_p > 0.05:
-						pmat.emission_energy_multiplier = 1.4 + 1.0 * (0.5 + 0.5 * sin(_pulse_t * 12.0))
-					elif open_p:
+					elif lit_count > 0 or str(rs.get("activating_robot", "")) != "":
+						pmat.emission_energy_multiplier = 1.5 + 1.0 * (0.5 + 0.5 * sin(_pulse_t * 12.0))
+					elif open_now:
 						pmat.emission_energy_multiplier = 0.85 + 0.55 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
 					else:
 						pmat.emission_energy_multiplier = 0.25
-		rune_rotor.rotate_z((1.75 if any_large else 1.05) * delta)
+		# Official RMUC speed curves: Small Rune = 1.047 rad/s (10 RPM), Large Rune = 0.785*sin(1.884*t) + 1.305 rad/s!
+		var omega := (0.785 * sin(1.884 * _pulse_t) + 1.305) if any_large else 1.047
+		MatchRules.rune_rotor_omega = omega
+		rune_rotor.rotate_z(omega * delta)
 
 func toggle_node_debug() -> void:
 	show_node_debug = not show_node_debug
@@ -146,7 +177,9 @@ func build_arena() -> void:
 	set_meta("map_shapes", terrain.shapes)
 	if DisplayServer.get_name() != "headless":
 		preload("res://scripts/venue.gd").new().build(geo)
-		rune_rotor = Centerpiece.new().build(geo)
+	rune_rotor = Centerpiece.new().build(geo)
+	if is_instance_valid(rune_rotor):
+		MatchRules.register_rune_mechanism(rune_rotor)
 	for team in ["red", "blue"]:
 		var prefix := "R_" if team == "red" else "B_"
 		_build_outpost(geo, team, GameConfig.get_node_godot_pos(prefix+"OUTPOST") + Vector3.UP*0.05)
@@ -330,55 +363,123 @@ func _build_outpost(parent: Node3D, team: String, pos: Vector3) -> void:
 	MatchRules.outposts[team] = outposts[team]
 
 func _build_base(parent: Node3D, team: String, pos: Vector3) -> void:
+	## Authentic RMUC 2027 Hexagonal Armored Energy Tower Base (batched for zero FPS cost):
+	## - Stepped dark-carbon hexagonal plinth + 6 titanium structural buttress columns
+	## - 3 lower recessed large armor bays + articulated blast-shield petals (fold 74 deg open on breach/dart!)
+	## - Open mid energy core chamber with glowing hexagonal crystal column & 6 steel cage ribs
+	## - Cantilevered hexagonal upper canopy + 3 angled wing fins + top RMUC green dart-guidance beacon!
 	var root := Node3D.new()
 	root.name = "Base_" + team
 	root.position = pos
 	parent.add_child(root)
 
-	var col := Color(1.0, 0.18, 0.20) if team == "red" else Color(0.16, 0.58, 1.0)
-	var body_mat := _make_tex_mat("res://assets/textures/fortress_metal.png", Color(0.68, 0.74, 0.82), 0.38, 0.32, Vector3(1.4, 1.4, 1.4))
-	var shroud_mat := _make_mat(Color("303a47"), 0.42, 0.32)
-	var alloy_trim := _make_mat(Color("7d8c9b"), 0.28, 0.42)
-	var glow_mat := _make_emissive_mat(col, 0.55)
+	var col := Color("ff1e28") if team == "red" else Color("1876ff")
+	var dark_hull := _make_mat(Color("1c222b"), 0.48, 0.24)
+	var shroud_mat := _make_mat(Color("2b3440"), 0.38, 0.38)
+	var alloy_trim := _make_mat(Color("9aa8b8"), 0.26, 0.58)
+	var glow_mat := _make_emissive_mat(col, 0.85)
+	var accent_strip_mat := _make_emissive_mat(col, 1.45)
+	var dart_green_mat := _make_emissive_mat(Color("1ef268"), 1.65)
 
+	# 1. Core physics collider (Layer 1) + robot-only anti-climb barrier (Layer 32)
 	var body := StaticBody3D.new()
 	var cs := CollisionShape3D.new()
 	var cyl := CylinderShape3D.new()
 	cyl.radius = 0.66
-	cyl.height = 0.95
+	cyl.height = 1.28
 	cs.shape = cyl
-	cs.position.y = 0.475
+	cs.position.y = 0.64
 	body.add_child(cs)
-	var mi := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.55
-	cm.bottom_radius = 0.72
-	cm.height = 0.95
-	cm.radial_segments = 6
-	cm.rings = 1
-	mi.mesh = cm
-	mi.position.y = 0.475
-	mi.material_override = body_mat
-	body.add_child(mi)
 	root.add_child(body)
 
-	# Lower 3 large Base armor bays + beveled mechanical Shield Petals (zero floating gap!)
+	var base_barrier := StaticBody3D.new()
+	base_barrier.name = "BaseAntiClimbBarrier"
+	base_barrier.collision_layer = 32
+	base_barrier.collision_mask = 0
+	var bb_cs := CollisionShape3D.new()
+	var bb_cyl := CylinderShape3D.new()
+	bb_cyl.radius = 1.02
+	bb_cyl.height = 2.40
+	bb_cs.shape = bb_cyl
+	bb_cs.position.y = 1.15
+	base_barrier.add_child(bb_cs)
+	root.add_child(base_barrier)
+
+	# 2. Batched Multi-Tier Architectural Tower Meshes (dark carbon, gunmetal shroud, brushed alloy, LED accents)
+	if DisplayServer.get_name() != "headless":
+		var st_dark := SurfaceTool.new(); st_dark.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var st_shroud := SurfaceTool.new(); st_shroud.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var st_alloy := SurfaceTool.new(); st_alloy.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var st_led := SurfaceTool.new(); st_led.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var st_green := SurfaceTool.new(); st_green.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+		var add_cyl := func(st: SurfaceTool, rt: float, rb: float, h: float, segs: int, p: Vector3, r: Vector3 = Vector3.ZERO) -> void:
+			var m := CylinderMesh.new()
+			m.top_radius = rt; m.bottom_radius = rb; m.height = h; m.radial_segments = segs; m.rings = 1
+			st.append_from(m, 0, Transform3D(Basis.from_euler(r), p))
+		var add_box := func(st: SurfaceTool, sz: Vector3, p: Vector3, r: Vector3 = Vector3.ZERO) -> void:
+			var m := BoxMesh.new(); m.size = sz
+			st.append_from(m, 0, Transform3D(Basis.from_euler(r), p))
+
+		# Stepped hexagonal base plinth + CNC beveled skirt collar
+		add_cyl.call(st_dark, 0.78, 0.86, 0.14, 6, Vector3(0.0, 0.07, 0.0))
+		add_cyl.call(st_alloy, 0.74, 0.79, 0.05, 6, Vector3(0.0, 0.16, 0.0))
+		# Lower armored hexagonal core (y=0.18..0.72)
+		add_cyl.call(st_shroud, 0.56, 0.68, 0.54, 6, Vector3(0.0, 0.45, 0.0))
+		# Mid armored waist deck separating lower armor bays from upper energy core chamber
+		add_cyl.call(st_dark, 0.64, 0.60, 0.08, 6, Vector3(0.0, 0.74, 0.0))
+		add_cyl.call(st_alloy, 0.66, 0.66, 0.025, 6, Vector3(0.0, 0.78, 0.0))
+		# Glowing central energy core crystal column (y=0.78..1.08) + 6 steel protective cage ribs
+		add_cyl.call(st_led, 0.30, 0.34, 0.30, 6, Vector3(0.0, 0.93, 0.0))
+		for ci in range(6):
+			var a := float(ci) * TAU / 6.0 + PI / 6.0
+			var rib_rot := Vector3(0.0, -a, 0.0)
+			# Lower corner buttress pillars + glowing vertical energy slits on the 3 non-armor faces
+			add_box.call(st_dark, Vector3(0.11, 0.58, 0.14), Vector3(cos(a) * 0.64, 0.45, sin(a) * 0.64), Vector3(0.0, PI * 0.5 - a, 0.0))
+			add_box.call(st_alloy, Vector3(0.036, 0.54, 0.15), Vector3(cos(a) * 0.65, 0.45, sin(a) * 0.65), Vector3(0.0, PI * 0.5 - a, 0.0))
+			# Upper energy chamber cage struts
+			add_box.call(st_shroud, Vector3(0.055, 0.34, 0.075), Vector3(cos(a) * 0.46, 0.94, sin(a) * 0.46), rib_rot)
+			if ci % 2 == 1:
+				var mid_a := float(ci) * TAU / 6.0
+				add_box.call(st_led, Vector3(0.024, 0.42, 0.018), Vector3(cos(mid_a) * 0.65, 0.46, sin(mid_a) * 0.65), Vector3(deg_to_rad(-12.0), PI * 0.5 - mid_a, 0.0))
+		# Cantilevered RMUC upper hexagonal canopy/crown (y=1.08..1.30) + 3 sloped armor wings
+		add_cyl.call(st_dark, 0.56, 0.74, 0.14, 6, Vector3(0.0, 1.15, 0.0))
+		add_cyl.call(st_shroud, 0.38, 0.54, 0.10, 6, Vector3(0.0, 1.26, 0.0))
+		add_cyl.call(st_alloy, 0.40, 0.42, 0.026, 6, Vector3(0.0, 1.31, 0.0))
+		for wi in range(3):
+			var wa := float(wi) * TAU / 3.0 + PI / 3.0
+			var w_yaw := PI * 0.5 - wa
+			add_box.call(st_shroud, Vector3(0.46, 0.06, 0.24), Vector3(cos(wa) * 0.66, 1.14, sin(wa) * 0.66), Vector3(deg_to_rad(22.0), w_yaw, 0.0))
+			add_box.call(st_alloy, Vector3(0.48, 0.022, 0.04), Vector3(cos(wa) * 0.76, 1.10, sin(wa) * 0.76), Vector3(deg_to_rad(22.0), w_yaw, 0.0))
+		# Official RMUC top aerial Dart-guidance green optical beacon ring (y=1.35m)
+		add_cyl.call(st_dark, 0.22, 0.26, 0.05, 8, Vector3(0.0, 1.34, 0.0))
+		add_cyl.call(st_green, 0.17, 0.17, 0.024, 16, Vector3(0.0, 1.372, 0.0))
+
+		for pair in [[st_dark, dark_hull, true], [st_shroud, shroud_mat, true], [st_alloy, alloy_trim, false], [st_led, accent_strip_mat, false], [st_green, dart_green_mat, false]]:
+			var mi_b := MeshInstance3D.new()
+			mi_b.mesh = (pair[0] as SurfaceTool).commit()
+			mi_b.material_override = pair[1]
+			if not bool(pair[2]):
+				mi_b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(mi_b)
+
+	# 3. Lower 3 Large Base Armor Bays + Articulated Mechanical Blast-Shield Petals (fold open 74 deg on breach/dart!)
 	var base_plates: Array = []
 	var shield_petals: Array = []
-	var petal_mat := _make_mat(Color("394554"), 0.36, 0.36)
-	var accent_strip_mat := _make_emissive_mat(col, 1.35)
+	var petal_mat := _make_mat(Color("262e39"), 0.36, 0.42)
 	for i in range(3):
 		var angle := i * TAU / 3.0
 		var bay_yaw := PI * 0.5 - angle
 
-		# Recessed armored bay housing connecting the hexagonal core flush to the armor plate at r=0.73m
+		# Recessed armored bay housing connecting core flush to armor plate at r=0.73m
 		var bay_mi := MeshInstance3D.new()
 		var bay_bm := BoxMesh.new()
-		bay_bm.size = Vector3(0.42, 0.36, 0.16)
+		bay_bm.size = Vector3(0.42, 0.34, 0.15)
 		bay_mi.mesh = bay_bm
-		bay_mi.position = Vector3(cos(angle) * 0.65, 0.39, sin(angle) * 0.65)
+		bay_mi.position = Vector3(cos(angle) * 0.64, 0.40, sin(angle) * 0.64)
 		bay_mi.rotation = Vector3(deg_to_rad(-14.0), bay_yaw, 0.0)
-		bay_mi.material_override = shroud_mat
+		bay_mi.material_override = dark_hull
+		bay_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(bay_mi)
 
 		var armor := RobotMesh.build_official_armor_plate(team, "base", team + "_base", "base", i, true)
@@ -398,12 +499,13 @@ func _build_base(parent: Node3D, team: String, pos: Vector3) -> void:
 		var hinge_mi := MeshInstance3D.new()
 		var hm := CylinderMesh.new()
 		hm.radial_segments = 10
-		hm.top_radius = 0.024
-		hm.bottom_radius = 0.024
+		hm.top_radius = 0.022
+		hm.bottom_radius = 0.022
 		hm.height = 0.44
 		hinge_mi.mesh = hm
 		hinge_mi.rotation.z = PI * 0.5
 		hinge_mi.material_override = alloy_trim
+		hinge_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		petal_holder.add_child(hinge_mi)
 
 		var petal_pivot := Node3D.new()
@@ -412,45 +514,46 @@ func _build_base(parent: Node3D, team: String, pos: Vector3) -> void:
 
 		var petal_mi := MeshInstance3D.new()
 		var pm := BoxMesh.new()
-		pm.size = Vector3(0.46, 0.42, 0.036)
+		pm.size = Vector3(0.46, 0.40, 0.034)
 		petal_mi.mesh = pm
-		petal_mi.position = Vector3(0.0, 0.21, 0.022)
+		petal_mi.position = Vector3(0.0, 0.20, 0.022)
 		petal_mi.material_override = petal_mat
+		petal_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		petal_pivot.add_child(petal_mi)
 
 		var rib_mi := MeshInstance3D.new()
 		var rbm := BoxMesh.new()
-		rbm.size = Vector3(0.48, 0.036, 0.048)
+		rbm.size = Vector3(0.48, 0.034, 0.046)
 		rib_mi.mesh = rbm
-		rib_mi.position = Vector3(0.0, 0.39, 0.024)
+		rib_mi.position = Vector3(0.0, 0.38, 0.024)
 		rib_mi.material_override = alloy_trim
+		rib_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		petal_pivot.add_child(rib_mi)
 
 		var p_strip := MeshInstance3D.new()
 		var psm := BoxMesh.new()
-		psm.size = Vector3(0.36, 0.014, 0.046)
+		psm.size = Vector3(0.36, 0.014, 0.044)
 		p_strip.mesh = psm
-		p_strip.position = Vector3(0.0, 0.22, 0.024)
+		p_strip.position = Vector3(0.0, 0.21, 0.024)
 		p_strip.material_override = accent_strip_mat
 		p_strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		petal_pivot.add_child(p_strip)
 		shield_petals.append(petal_pivot)
 
+	# 4. Dynamic status halo ring under upper canopy (brightens dramatically when Base armor opens!)
 	var ring := MeshInstance3D.new()
 	var rm := CylinderMesh.new()
-	rm.top_radius = 0.62
-	rm.bottom_radius = 0.62
-	rm.height = 0.08
+	rm.top_radius = 0.66
+	rm.bottom_radius = 0.68
+	rm.height = 0.048
 	rm.radial_segments = 6
 	rm.rings = 1
 	ring.mesh = rm
-	ring.position.y = 0.98
+	ring.position.y = 1.07
 	ring.material_override = glow_mat
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(ring)
-	_cap(root, 0.56, 1.04, 0.06, 6)
-	_cap(root, 0.37, 1.12, 0.14, 6)
-	_cap(root, 0.24, 1.21, 0.06, 6)
-	_cap(root, 0.75, 0.12, 0.07, 6)
+
 	bases[team] = {"root": root, "plates": base_plates, "petals": shield_petals, "ring": ring, "_vis_armor_open": false}
 	MatchRules.bases[team] = bases[team]
 

@@ -328,6 +328,8 @@ struct TeamState {
   int rune_buff_type = 0;          // 0=none, 1=small (+25% def), 2=large (2x atk, 2x cool, +25% def)
   int rune_last_win = -1;
   float rune_try_delay = 10.0f;
+  // v15.6: Dual-Pitch Tunnel Wheel-Leg Domain Randomization (jumps slopes/steps AND crawls <260mm tunnels!)
+  bool has_dual_pitch_leg = false;
 };
 
 struct MatchEnv {
@@ -465,7 +467,8 @@ struct MatchEnv {
       r.ammo = skirmish_ammo ? 260.0f : 300.0f;
     } else if (slot_id == 1) {
       // Unified Power Priority + Burst Priority Wheel-Leg Infantry (Lv.1 start: 150HP, 60W, 200 heat, 5/s cooling!)
-      r.is_leg = true; r.can_crawl = false; r.can_move_spin = false;
+      // v15.6: Dual-Pitch Tunnel Wheel-Leg variant can BOTH jump slopes/steps AND crawl <260mm tunnels!
+      r.is_leg = true; r.can_crawl = team[t_id].has_dual_pitch_leg; r.can_move_spin = false;
       r.level = 1; r.xp = 0.0f;
       r.base_speed_lv1 = 2.95f;
       r.ammo_max = 250.0f; r.ammo_per_s = 2.8f;
@@ -614,6 +617,7 @@ struct MatchEnv {
       team[ti].dart_win_start[1] = rng.uniform(195.0f, 245.0f);
       team[ti].dart_win_dur = 25.0f;
       team[ti].dart_direct_base = (rng.uniform() < 0.20f);
+      team[ti].has_dual_pitch_leg = (rng.uniform() < 0.45f);
       team[ti].rune_buff_s = 0.0f;
       team[ti].rune_buff_type = 0;
       team[ti].rune_last_win = -1;
@@ -2006,7 +2010,16 @@ struct MatchEnv {
           r.hold_time_s = 0.0f;
         }
       } else {
-        int nh = g_map.next_hop(r.cell, r.target_cell, r.is_leg);
+        // Dual-Pitch Tunnel Wheel-Leg (is_leg && can_crawl) dynamically takes whichever route is shorter: jump/slope OR tunnel crawl!
+        bool use_leg_route = r.is_leg;
+        if (r.is_leg && r.can_crawl) {
+          float d_leg = g_map.path_dist(r.cell, r.target_cell, true);
+          float d_tun = g_map.path_dist(r.cell, r.target_cell, false);
+          if (d_tun > 0.0f && (d_leg <= 0.0f || d_tun + 0.5f < d_leg)) {
+            use_leg_route = false;
+          }
+        }
+        int nh = g_map.next_hop(r.cell, r.target_cell, use_leg_route);
         if (nh < 0 || nh >= N) {
           r.target_cell = r.cell;
           r.is_moving = false;
@@ -2031,7 +2044,7 @@ struct MatchEnv {
         r.is_moving = (r.spin_down_timer <= 0.0f);
         r.hold_time_s = 0.0f;
         if (step >= dist) {
-          uint8_t flg = g_map.hop_flag(r.cell, r.target_cell, r.is_leg);
+          uint8_t flg = g_map.hop_flag(r.cell, r.target_cell, use_leg_route);
           bool was_low = (r.z < 0.25f);
           r.x = tx; r.y = ty; r.z = tz;
           r.cell = nh;
@@ -2039,7 +2052,7 @@ struct MatchEnv {
           // - Crawling tunnel: ONLY 120s cooling boost, ZERO defense buff (official FAQ!)
           // - Wheel-Leg vaulting/jumping: 30s 25% defense buff (stacks to 50% with 2nd crossing type!)
           if (flg != 0) {
-            if (r.can_crawl) {
+            if (!use_leg_route && r.can_crawl) {
               r.tunnel_cool_timer = 120.0f;
             } else if (r.is_leg) {
               if (r.cross_def_timer > 0.0f) r.cross_combo = true;
