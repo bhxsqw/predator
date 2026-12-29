@@ -56,13 +56,13 @@ func _process(delta: float) -> void:
 		var owner: String = str(ter.get("owner", "red"))
 		var contested: bool = bool(ter.get("contested", false))
 		var cap_prog: float = float(ter.get("progress", 0.0))
-		var base_col := Color(1.0, 0.22, 0.26) if owner == "red" else Color(0.20, 0.62, 1.0)
-		var energy := 0.75
+		var base_col := _zone_color(owner)
+		var energy := 0.06
 		if contested or cap_prog > 0.1:
 			var pulse := 0.5 + 0.5 * sin(_pulse_t * 7.5)
 			base_col = base_col.lerp(Color(1.0, 0.76, 0.22), 0.65 + 0.35 * pulse)
-			energy = 1.05 + 0.55 * pulse
-		rmat.albedo_color = Color(base_col, 0.85)
+			energy = 0.38 + 0.45 * pulse
+		rmat.albedo_color = base_col
 		rmat.emission = base_col
 		rmat.emission_energy_multiplier = energy
 
@@ -120,13 +120,13 @@ func _process(delta: float) -> void:
 				var pmat: StandardMaterial3D = rune_pads[tk].get("mat")
 				if pmat != null:
 					if buff_rem > 0.0:
-						pmat.emission_energy_multiplier = 1.8
+						pmat.emission_energy_multiplier = 0.95
 					elif lit_count > 0 or str(rs.get("activating_robot", "")) != "":
-						pmat.emission_energy_multiplier = 1.5 + 1.0 * (0.5 + 0.5 * sin(_pulse_t * 12.0))
+						pmat.emission_energy_multiplier = 0.76 + 0.55 * (0.5 + 0.5 * sin(_pulse_t * 12.0))
 					elif open_now:
-						pmat.emission_energy_multiplier = 0.85 + 0.55 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
+						pmat.emission_energy_multiplier = 0.24 + 0.3 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
 					else:
-						pmat.emission_energy_multiplier = 0.25
+						pmat.emission_energy_multiplier = 0.06
 		# Official RMUC speed curves: Small Rune = 1.047 rad/s (10 RPM), Large Rune = 0.785*sin(1.884*t) + 1.305 rad/s!
 		var omega := (0.785 * sin(1.884 * _pulse_t) + 1.305) if any_large else 1.047
 		MatchRules.rune_rotor_omega = omega
@@ -188,6 +188,9 @@ func build_arena() -> void:
 	nav_region.bake_navigation_mesh(false)
 	_build_wheel_leg_jump_links(nav_region)
 
+func _zone_color(team: String) -> Color:
+	return Color("ba3c36") if team == "red" else Color("356cb4")
+
 func _build_territory_zone_rings(parent: Node3D) -> void:
 	## Territory status indicators follow the CAD plinths and fortress crowns.
 	zone_rings.clear()
@@ -200,18 +203,13 @@ func _build_territory_zone_rings(parent: Node3D) -> void:
 	for d in defs:
 		var torus := TorusMesh.new()
 		var rad := float(d["rad"])
-		torus.inner_radius = rad - 0.026
-		torus.outer_radius = rad + 0.026
+		torus.inner_radius = rad - 0.015
+		torus.outer_radius = rad + 0.015
 		torus.rings = 24
 		torus.ring_segments = 8
-		var rmat := StandardMaterial3D.new()
 		var is_red := str(d["tid"]).begins_with("red_")
-		var col := Color(1.0, 0.22, 0.26) if is_red else Color(0.20, 0.62, 1.0)
-		rmat.albedo_color = col
-		rmat.emission_enabled = true
-		rmat.emission = col
-		rmat.emission_energy_multiplier = 0.75
-		rmat.roughness = 0.25
+		var rmat := _make_emissive_mat(_zone_color("red" if is_red else "blue"), 0.06)
+		rmat.roughness = 0.75
 		var mi := MeshInstance3D.new()
 		mi.name = "ZoneRing_" + str(d["key"])
 		mi.mesh = torus
@@ -228,11 +226,11 @@ func _build_territory_zone_rings(parent: Node3D) -> void:
 	rune_pads.clear()
 	for tk in ["red", "blue"]:
 		var pad_pos: Vector3 = MatchRules.get_rune_pad_godot_pos(tk) + Vector3(0.0, 0.012, 0.0)
-		var pcol := Color(1.0, 0.24, 0.28) if tk == "red" else Color(0.22, 0.64, 1.0)
-		var pmat := _make_emissive_mat(pcol, 0.75)
+		var pmat := _make_emissive_mat(_zone_color(tk), 0.06)
+		pmat.roughness = 0.75
 		var pring := TorusMesh.new()
-		pring.inner_radius = 0.62
-		pring.outer_radius = 0.68
+		pring.inner_radius = 0.632
+		pring.outer_radius = 0.668
 		pring.rings = 28
 		pring.ring_segments = 8
 		var pmi := MeshInstance3D.new()

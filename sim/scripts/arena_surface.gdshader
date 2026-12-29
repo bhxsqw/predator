@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_burley, specular_schlick_ggx;
+render_mode diffuse_burley, specular_schlick_ggx, cull_disabled;
 
 uniform vec4 tint : source_color;
 uniform float panel = 1.0;
@@ -39,17 +39,30 @@ float filtered_noise(vec2 p, float frequency, float pixel_size) {
 void fragment() {
 	vec3 n = abs(world_normal);
 	vec2 p = n.y > 0.65 ? world_pos.xz : vec2(n.x > n.z ? world_pos.z : world_pos.x, world_pos.y);
-	vec2 tile = p / panel;
-	vec2 dist = abs(fract(tile + 0.5) - 0.5);
-	vec2 footprint = max(fwidth(tile), vec2(0.0001));
-	vec2 seam = (1.0 - smoothstep(vec2(0.0), footprint + 0.002, dist)) * min(vec2(1.0), vec2(0.005) / footprint);
-	float pixel_size = max(footprint.x, footprint.y) * panel;
-	float brushed = 0.48 * filtered_noise(p, 3.5, pixel_size)
-		+ 0.34 * filtered_noise(p, 14.0, pixel_size)
-		+ 0.18 * filtered_noise(p, 82.0, pixel_size);
-	float variation = 1.0 + grain * (brushed - 0.5 + 0.4 * (hash(floor(tile)) - 0.5));
-	ALBEDO = tint.rgb * variation * (1.0 - 0.28 * max(seam.x, seam.y));
-	ROUGHNESS = 0.88 - sheen * 0.37 + 0.09 * (brushed - 0.5);
-	METALLIC = sheen * 0.42;
-	SPECULAR = 0.26;
+	// Work in metres so the same print and PVC grain continue across ramps.
+	vec2 footprint = max(fwidth(p), vec2(0.00001));
+	float pitch = max(footprint.x, footprint.y);
+	float seam = 0.0;
+	float sheet = 0.0;
+	if (panel > 0.0) {
+		vec2 span = vec2(panel * 2.0, panel);
+		vec2 uv = p / span;
+		vec2 dist = abs(fract(uv + 0.5) - 0.5) * span;
+		vec2 joint = (1.0 - smoothstep(vec2(0.0004), footprint + 0.0018, dist))
+				* min(vec2(1.0), vec2(0.0025) / footprint);
+		seam = max(joint.x, joint.y);
+		sheet = hash(floor(uv)) - 0.5;
+	}
+
+	float patches = filtered_noise(p, 2.4, pitch) - 0.5;
+	float flecks = filtered_noise(p, 47.0, pitch) - 0.5;
+	float tooth = filtered_noise(p, 164.0, pitch) - 0.5;
+	vec2 scuff = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * p;
+	float wear = filtered_noise(scuff * vec2(0.18, 1.0), 11.0, pitch) - 0.5;
+	float grain_mix = 0.15 * patches + 0.21 * flecks + 0.46 * tooth + 0.08 * wear;
+	float variation = 1.0 + grain * (grain_mix + 0.095 * sheet);
+	ALBEDO = tint.rgb * variation * (1.0 - 0.24 * seam);
+	ROUGHNESS = clamp(0.87 - sheen * 0.45 + grain * (0.065 * patches + 0.09 * wear + 0.06 * tooth), 0.52, 0.98);
+	METALLIC = 0.0;
+	SPECULAR = 0.17 + sheen * 0.21;
 }

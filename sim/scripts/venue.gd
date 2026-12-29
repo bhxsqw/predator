@@ -51,5 +51,5 @@ func _wall(side: Node3D, width: float, index: int) -> void:
 		var label := _label(text,0.62 if i==0 else 0.46)
 		label.layers = ROOM_LAYER
 		label.position = Vector3(i*width*0.33,3.56,0.03)
-		label.modulate = Color("a0afc0") if i == 0 else Color("71859c")
+		label.modulate = Color("747e8a") if i == 0 else Color("555e6d")
 		side.add_child(label)

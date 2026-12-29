@@ -59,70 +59,57 @@ func _setup_environment() -> void:
 	var world_env := WorldEnvironment.new()
 	var env := Environment.new()
 	var sky := Sky.new()
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.10, 0.16, 0.26)
-	sky_mat.sky_horizon_color = Color(0.24, 0.32, 0.44)
-	sky_mat.ground_bottom_color = Color(0.08, 0.10, 0.14)
-	sky_mat.ground_horizon_color = Color(0.18, 0.22, 0.30)
-	sky.sky_material = sky_mat
+	var ceiling := ShaderMaterial.new()
+	ceiling.shader = preload("res://scripts/venue_sky.gdshader")
+	sky.sky_material = ceiling
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_white = 1.15
-	# Sky-based ambient and reflections keep dark PBR metals readable in Forward+.
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.75
-	env.ambient_light_color = Color("c8d8ec")
-	env.ambient_light_energy = 0.56
-	# Forward+ post-processing: keep emissive team lights readable without a heavy full-screen stack.
+	env.tonemap_white = 1.85
+	# Neutral light from the rest of the hall fills the shaded faces.
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("e2e7ef")
+	env.ambient_light_energy = 0.385
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.glow_enabled = true
-	env.glow_intensity = 0.78
-	env.glow_bloom = 0.08
-	env.glow_hdr_threshold = 1.0
-	env.glow_hdr_scale = 1.35
-	env.set_glow_level(1, 0.48)
-	env.set_glow_level(2, 0.30)
-	env.set_glow_level(3, 0.12)
-	env.set_glow_level(4, 0.0)
-	env.set_glow_level(5, 0.0)
-	# Half-resolution SSAO is enabled in project settings, giving robots and terrain stable contact shading.
+	env.glow_bloom = 0.0
+	env.glow_intensity = 0.36
+	env.glow_hdr_threshold = 1.12
+	env.glow_hdr_scale = 0.80
+	for level in 7:
+		env.set_glow_level(level, 0.45 if level == 1 else (0.22 if level == 2 else 0.0))
+	# Small, local contact shading under wheels and along the bases of steps.
 	env.ssao_enabled = true
-	env.ssao_radius = 1.15
-	env.ssao_intensity = 1.25
-	env.ssao_power = 1.35
-	env.ssao_detail = 0.35
-	env.ssao_horizon = 0.06
-	env.ssao_sharpness = 0.95
+	env.ssao_radius = 0.43
+	env.ssao_intensity = 1.5
+	env.ssao_power = 1.18
+	env.ssao_detail = 0.28
+	env.ssao_horizon = 0.07
+	env.ssao_sharpness = 0.65
+	env.ssao_light_affect = 0.54
 	world_env.environment = env
 	add_child(world_env)
 
-	# Stadium overhead key light (4-split shadow cascade keeps the 28x15m field crisp).
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-56.0, 34.0, 0.0)
-	sun.light_color = Color(1.0, 0.98, 0.95)
-	sun.light_energy = 1.08
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 38.0
-	sun.shadow_blur = 1.0
-	sun.light_angular_distance = 0.035
-	sun.shadow_enabled = true
-	add_child(sun)
-
-	# Cool stadium rim/fill light so shadows and dark alloy panels stay crisp & three-dimensional
-	var fill := DirectionalLight3D.new()
-	fill.rotation_degrees = Vector3(-38.0, -146.0, 0.0)
-	fill.light_color = Color(0.72, 0.86, 1.0)
-	fill.light_energy = 0.44
-	fill.shadow_enabled = false
-	add_child(fill)
-
-	# Subtle upward floor-bounce fill so wheel-leg linkages & under-chassis details are clearly legible
-	var bounce := DirectionalLight3D.new()
-	bounce.rotation_degrees = Vector3(24.0, 118.0, 0.0)
-	bounce.light_color = Color(0.76, 0.82, 0.92)
-	bounce.light_energy = 0.20
-	bounce.shadow_enabled = false
-	add_child(bounce)
+	# Only the overhead bank casts shadows. Side banks model the diffuse
+	# cross-lighting of an indoor arena with no long diagonal silhouettes.
+	var overhead := DirectionalLight3D.new()
+	overhead.rotation_degrees = Vector3(-85.0, 25.0, 0.0)
+	overhead.light_color = Color("fffdf9")
+	overhead.light_energy = 0.49
+	overhead.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	overhead.directional_shadow_max_distance = 38.0
+	overhead.shadow_enabled = true
+	overhead.shadow_opacity = 0.48
+	overhead.shadow_blur = 1.35
+	overhead.light_angular_distance = 3.5
+	add_child(overhead)
+	for angle in [35.0, -145.0]:
+		var fill := DirectionalLight3D.new()
+		fill.rotation_degrees = Vector3(-33.0, angle, 0.0)
+		fill.light_color = Color("edf3ff")
+		fill.light_energy = 0.20
+		fill.shadow_enabled = false
+		add_child(fill)
 
 func _setup_subsystems() -> void:
 	arena_node = Node3D.new()

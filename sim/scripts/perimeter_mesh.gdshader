@@ -17,6 +17,6 @@ void fragment() {
 	vec2 wire = (1.0 - smoothstep(vec2(0.01), vec2(0.01) + pixel, d))
 			* min(vec2(1.0), vec2(0.045) / pixel);
 	float fade = 1.0 - smoothstep(0.24, 0.95, max(pixel.x, pixel.y));
-	ALBEDO = vec3(0.08, 0.105, 0.14);
-	ALPHA = max(wire.x, wire.y) * fade * 0.80;
+	ALBEDO = vec3(0.052, 0.058, 0.066);
+	ALPHA = max(wire.x, wire.y) * fade * 0.66;
 }

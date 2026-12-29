@@ -2,8 +2,16 @@ extends "res://scripts/field_mesh.gd"
 ## Rendered terrain and driving collision are baked from the same RMUC model.
 ## Only the perimeter and continuous PVC sheet are procedural.
 
+const Finishes = preload("res://scripts/arena_finishes.gd")
 const COURSE = preload("res://assets/models/rmuc2027/course.glb")
 const FIELD = "res://assets/models/rmuc2027/field.glb"
+
+# CAD swatches identify the cut panels, edge guards and non-luminous floor print.
+const FINISH := {
+	"CAD_C8C8B4": "board", "CAD_BFBFBF": "edge", "CAD_00FFFF": "vent",
+	"CAD_FFFFFF": "white", "CAD_FF0000": "red", "CAD_FF0707": "red",
+	"CAD_0000FF": "blue", "CAD_110197": "blue"
+}
 
 func build(parent: Node3D) -> void:
 	if _render:
@@ -26,11 +34,19 @@ func build(parent: Node3D) -> void:
 	source.free()
 	finish(parent)
 	if _render:
-		var wire_mesh: MeshInstance3D = parent.get_node("Field/wire")
-		wire_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# The perimeter is outside the overhead lighting grid.
+		for section in parent.get_node("Field").get_children():
+			if section is MeshInstance3D:
+				section.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var model: Node3D = load(FIELD).instantiate()
+		Finishes.apply(model)
 		var paved: MeshInstance3D = model.find_child("DrivingSurface")
 		paved.material_override = _materials["deck"]
+		var structure: MeshInstance3D = model.find_child("Architecture")
+		for i in structure.mesh.get_surface_count():
+			var swatch := structure.mesh.surface_get_material(i).resource_name
+			if FINISH.has(swatch):
+				structure.set_surface_override_material(i, _materials[FINISH[swatch]])
 		parent.add_child(model)
 
 func _perimeter() -> void:

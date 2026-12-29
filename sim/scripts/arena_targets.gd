@@ -1,5 +1,6 @@
 extends RefCounted
 ## CAD visuals and gameplay hitboxes use the same local metre coordinates.
+const Finishes = preload("res://scripts/arena_finishes.gd")
 const BASE_MODEL := "res://assets/models/rmuc2027/base.glb"
 const POST_MODEL := "res://assets/models/rmuc2027/outpost.glb"
 const SHIELDS := {"Shield_R": 60.0, "Shield_L": -60.0, "Shield_Rear": 180.0}
@@ -80,6 +81,7 @@ static func build_base(parent: Node3D, team: String, render: bool) -> Dictionary
 	var led := team_light(team)
 	if render:
 		model = load(BASE_MODEL).instantiate()
+		Finishes.apply(model)
 		root.add_child(model)
 		model.find_child("Body_LED").material_override = led
 		var column := StandardMaterial3D.new()
@@ -185,6 +187,7 @@ static func build_outpost(parent: Node3D, team: String, render: bool) -> Diction
 	var strips := []
 	if render:
 		var model: Node3D = load(POST_MODEL).instantiate()
+		Finishes.apply(model)
 		root.add_child(model)
 		for key in ["Rotor", "RotorLED"]:
 			var moving: MeshInstance3D = model.find_child(key)

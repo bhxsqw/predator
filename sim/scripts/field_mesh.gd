@@ -12,12 +12,16 @@ var _collision := PackedVector3Array()
 var _render := DisplayServer.get_name() != "headless"
 
 func _init() -> void:
+	if not _render:
+		return
+	# Albedo, sheet width in metres (zero for unjointed finishes), grain, sheen.
 	for spec in [
-		["pvc", "34373e", 2.0, 0.16, 0.0], ["deck", "565858", 1.20, 0.24, 0.13],
-		["top", "646666", 1.0, 0.21, 0.10], ["slope", "4d5154", 0.8, 0.23, 0.25],
-		["side", "393f49", 0.6, 0.15, 0.3], ["steel", "73736d", 0.6, 0.16, 0.55],
-		["dark", "1c222c", 1.0, 0.18, 0.35], ["rubber", "40434b", 2.0, 0.18, 0.0],
-		["pit", "10151e", 3.0, 0.10, 0.0]
+		["pvc", "3a3b3e", 2.0, 0.64, 0.24], ["deck", "4f5053", 1.22, 0.61, 0.18],
+		["board", "626366", 0.0, 0.40, 0.12], ["edge", "6a6b6d", 0.0, 0.34, 0.20],
+		["side", "393c41", 0.0, 0.24, 0.34], ["dark", "202227", 0.0, 0.20, 0.32],
+		["pit", "151619", 0.0, 0.18, 0.0], ["vent", "424f54", 0.0, 0.3, 0.35],
+		["white", "a9a9a6", 0.0, 0.52, 0.08], ["red", "ac3b33", 0.0, 0.50, 0.08],
+		["blue", "2e5fa2", 0.0, 0.50, 0.08]
 	]:
 		var mat := ShaderMaterial.new()
 		mat.shader = SURFACE
@@ -26,13 +30,6 @@ func _init() -> void:
 		mat.set_shader_parameter("grain", spec[3])
 		mat.set_shader_parameter("sheen", spec[4])
 		_materials[spec[0]] = mat
-	for key in ["white", "red", "blue", "amber", "ink"]:
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color({"white":"e4ebea","red":"ff3949","blue":"236dff","amber":"ffc271","ink":"151b24"}[key])
-		mat.emission_enabled = true
-		mat.emission = mat.albedo_color
-		mat.emission_energy_multiplier = 0.16 if key in ["red","blue"] else 0.08
-		_materials[key] = mat
 
 func finish(parent: Node3D) -> void:
 	var body := StaticBody3D.new()

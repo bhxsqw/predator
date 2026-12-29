@@ -1,5 +1,6 @@
 extends RefCounted
 ## The CAD arms, LEDs and the ten target planes rotate in one common frame.
+const Finishes = preload("res://scripts/arena_finishes.gd")
 const RUNE_MODEL := "res://assets/models/rmuc2027/rune.glb"
 const PIVOT_Y := 2.60
 const ARM_RADIUS := 0.70
@@ -16,6 +17,7 @@ func build(parent: Node3D) -> Node3D:
 	var model: Node3D
 	if DisplayServer.get_name() != "headless":
 		model = load(RUNE_MODEL).instantiate()
+		Finishes.apply(model)
 		frame.add_child(model)
 		model.find_child("Rotor").reparent(rotor, false)
 	for face: float in [-1.0, 1.0]:
