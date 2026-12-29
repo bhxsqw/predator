@@ -36,6 +36,7 @@ static var _armor_mat_cache: Dictionary = {}
 static var _glb_scene_cache: Dictionary = {}
 static var _loading_models: Dictionary = {}
 static var _wheel_mesh_cache: Dictionary = {}
+static var _chassis_shadow_cache: Dictionary = {}
 static var _muzzle_flash_mesh: ArrayMesh = null
 
 class MeshBatcher:
@@ -230,6 +231,34 @@ static func _bake_wheel(
 			wb.add_box("alloy", alloy_mat, Vector3(wheel_w + 0.006, 0.008, wheel_r * 0.54), Vector3(0.0, sin(a2) * wheel_r * 0.26, cos(a2) * wheel_r * 0.26), Vector3(a2, 0.0, 0.0), false)
 	return wb.bake_mesh()
 
+static func _add_chassis_shadow(chassis: Node3D, archetype: String, wheels: Array, plates: Array) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	# One shadow surface per chassis. Leave open space beneath the wheel-leg
+	# body and use the same wheel and plate locations as the visible model.
+	if not _chassis_shadow_cache.has(archetype):
+		var leg := archetype == "leg_infantry"
+		var batch := MeshBatcher.new()
+		var deck := Vector3(0.27, 0.11, 0.29) if leg else Vector3(0.30, 0.08, 0.34)
+		var top := 0.32 if leg else 0.148
+		batch.add_box("shadow", null, deck, Vector3(0.0, top - deck.y * 0.5, 0.0))
+		for wheel in wheels:
+			var center: Vector3 = wheel.position
+			var radius: float = wheel.get_meta("wheel_r")
+			if leg:
+				center = wheel.get_parent().transform * center
+				batch.add_box("shadow", null, Vector3(0.028, 0.19, 0.04), Vector3(center.x, 0.17, center.z))
+			batch.add_cyl("shadow", null, radius, radius, 0.038 if leg else 0.044,
+				center, Vector3(0.0, 0.0, PI * 0.5), false, 10)
+		for plate in plates:
+			var size := Vector3(plate.get_meta("plate_w"), ARMOR_HOUSING_H_M, 0.018)
+			batch.add_box("shadow", null, size, plate.position, plate.rotation)
+		_chassis_shadow_cache[archetype] = batch.bake_mesh()
+	var shadow := MeshInstance3D.new()
+	shadow.mesh = _chassis_shadow_cache[archetype]
+	shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	chassis.add_child(shadow)
+
 static func build_robot_visuals(
 	robot: Node3D,
 	archetype: String,
@@ -238,7 +267,6 @@ static func build_robot_visuals(
 ) -> Dictionary:
 	var w := float(spec["chassis_width"])
 	var l := float(spec["chassis_length"])
-	var h := float(spec["chassis_height"])
 	var is_leg := archetype == "leg_infantry"
 	var is_sentry := archetype == "tunnel_sentry"
 
@@ -259,16 +287,6 @@ static func build_robot_visuals(
 	var chassis_visual := Node3D.new()
 	chassis_visual.name = "ChassisVisual"
 	robot.add_child(chassis_visual)
-
-	# Ultra-cheap 12-triangle shadow-only proxy box (cuts shadow-pass GPU cost by 99.9% while keeping crisp ground shadows!)
-	if DisplayServer.get_name() != "headless":
-		var sh_mi := MeshInstance3D.new()
-		var sh_bm := BoxMesh.new()
-		sh_bm.size = Vector3(w * 0.88, h * 0.85, l * 0.88)
-		sh_mi.mesh = sh_bm
-		sh_mi.position = Vector3(0.0, h * 0.52, 0.0)
-		sh_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-		chassis_visual.add_child(sh_mi)
 
 	var chassis_batch := MeshBatcher.new()
 	var leg_struts: Array = []
@@ -379,6 +397,7 @@ static func build_robot_visuals(
 		armor_plates.append(plate)
 
 	chassis_batch.flush(chassis_visual, accent_nodes)
+	_add_chassis_shadow(chassis_visual, archetype, wheel_nodes, armor_plates)
 
 	# =========================================================================
 	# 3. Official RMUA19 Gimbal Yaw & Pitch + 17mm Referee Speed Monitor (Exact CAD!)
@@ -427,7 +446,7 @@ static func build_robot_visuals(
 		},
 		accent_nodes,
 		Vector3(1.05, 1.04, 1.05) if is_sentry else Vector3.ONE,
-		false
+		true
 	)
 
 	if is_sentry:

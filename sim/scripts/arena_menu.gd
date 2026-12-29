@@ -392,7 +392,9 @@ func _frame_preview() -> void:
 	var meters_per_px := maxf(w / maxf(area.x, 1.0), h / maxf(area.y, 1.0))
 	preview.size = meters_per_px * _root.size.y
 	var offset := Vector2(215, -9)
-	preview.transform = Transform3D(axis, Vector3(14, 0.4, 7.5) + axis.z * 43.0 + (axis.y * offset.y - axis.x * offset.x) * meters_per_px)
+	# Keep the entire field within the sun's 38 m shadow range. Orthographic
+	# framing depends on preview.size, so zoom and screen alignment stay fixed.
+	preview.transform = Transform3D(axis, Vector3(14, 0.4, 7.5) + axis.z * 21.0 + (axis.y * offset.y - axis.x * offset.x) * meters_per_px)
 
 func build_settings(host: Node) -> void:
 	host.settings_layer = CanvasLayer.new()
