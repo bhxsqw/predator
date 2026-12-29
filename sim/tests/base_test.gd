@@ -1,6 +1,7 @@
 extends Node3D
 ## Exercise the actual aiming code, moving cover and projectile queries on both teams.
 const Targets = preload("res://scripts/arena_targets.gd")
+const Terrain = preload("res://scripts/arena_terrain.gd")
 const Robot = preload("res://scripts/robot_controller.gd")
 const Shot = preload("res://scripts/projectile.gd")
 var failed := 0
@@ -12,11 +13,56 @@ func check(ok: bool, label: String) -> void:
 		push_error(label)
 		failed += 1
 
+# With a GPU, sample the simulator's own 640x480 aiming camera at the two
+# projected LED centres. This catches wrong team colours and hidden CAD bars.
+func check_camera(robot: Node, plate: Area3D, team: String, label: String) -> void:
+	var camera: Camera3D = robot.aim_camera
+	camera.global_transform = robot.aim_cam_anchor.global_transform
+	await RenderingServer.frame_post_draw
+	var img: Image = robot.get_aim_camera_image()
+	check(img != null and not img.is_empty(), label + " aiming camera")
+	if img == null or img.is_empty():
+		return
+	for offset in [-0.063, 0.063]:
+		var px := Vector2i(camera.unproject_position(plate.to_global(Vector3(offset,0,0))))
+		var pixels := 0
+		for y in range(-6, 7):
+			for x in range(-2, 3):
+				var p := px + Vector2i(x,y)
+				if not Rect2i(Vector2i.ZERO, img.get_size()).has_point(p):
+					continue
+				var c := img.get_pixelv(p)
+				var primary := c.r if team == "red" else c.b
+				var other := c.b if team == "red" else c.r
+				if primary > 0.7 and primary > other * 1.9:
+					pixels += 1
+		check(pixels >= 12, "%s light guide %.3f, pixels %d" % [label, offset, pixels])
+	await get_tree().physics_frame
+
+func point_camera(robot: Node, start: Vector3, target: Vector3) -> void:
+	var dir := start.direction_to(target)
+	# Turn around the actual camera position on successive lock attempts.
+	robot.gimbal_yaw_node.global_position = start
+	robot.gimbal_yaw = atan2(-dir.x, -dir.z)
+	robot.gimbal_pitch = asin(dir.y)
+	robot.gimbal_yaw_rate = 0.0
+	robot.gimbal_pitch_rate = 0.0
+	robot._sync_gimbal_rotation()
+	robot.gimbal_pitch_node.global_position = start
+	robot.aim_cam_anchor.global_position = start
+	robot.muzzle_node.global_position = start
+
 func _ready() -> void:
+	# Include the actual pedestal and sloped field in sight and damage queries.
+	Terrain.new().build(self)
 	var robot := Robot.new()
 	robot.robot_id = "plate_tester"
 	add_child(robot)
 	robot.set_physics_process(false)
+	var render := DisplayServer.get_name() != "headless"
+	if render:
+		robot.ensure_aim_viewport()
+		robot.enable_aim_camera(true)
 	var shot := Shot.new()
 	add_child(shot)
 	shot.set_physics_process(false)
@@ -28,8 +74,15 @@ func _ready() -> void:
 		state.base_armor_temp_open_s = 0.0
 		robot.team = "red" if team == "blue" else "blue"
 		shot.team = robot.team
-		var info := Targets.build_base(self, team, false)
+		var info := Targets.build_base(self, team, render)
 		MatchRules.bases[team] = info
+		var post := Targets.build_outpost(self, team, render)
+		MatchRules.outposts[team] = post
+		check(post.plates.size() == 3, team + " outpost count")
+		for i in 3:
+			var p: Area3D = post.plates[i]
+			check(absf(p.position.y - (i-1)*0.102) < 0.0001, team + " outpost plate height")
+			check(p.get_meta("team") == team and p.collision_layer == 4, team + " outpost plate team")
 		check(info.plates.size() == 3 and info.petals.size() == 3, team + " count")
 		check(info.root.global_basis.z.dot(Vector3.RIGHT if team == "red" else Vector3.LEFT) > 0.999, team + " forward")
 		for stage in ["closed", "dart", "expired", "permanent", "destroyed"]:
@@ -50,24 +103,24 @@ func _ready() -> void:
 				var label := "%s %s %s" % [team,stage,plate.name]
 				var normal := plate.global_basis.z
 				var pt := plate.global_position
-				var start := pt + normal * 1.2
-				var end := pt - normal * 0.03
+				var start := pt + normal * 1.6
+				start.y = 0.30 # Ground robot sight line, below the armor centre.
+				var dir := start.direction_to(pt)
+				var end := pt + dir * 0.03
 				check(absf(pt.y-0.5612155) < 0.0001, label+" height")
 				check(plate.visible == live and plate.collision_layer == (4 if live else 0),label+" state")
 				var ray := PhysicsRayQueryParameters3D.create(start,end,4)
 				ray.collide_with_areas = true
 				var hit := space.intersect_ray(ray)
 				check(hit.get("collider") == plate if live else hit.is_empty(),label+" layer 4")
-				robot.muzzle_node.global_position = start
-				robot.gimbal_pitch_node.global_position = start
-				robot.gimbal_pitch_node.look_at(pt)
-				robot.aim_cam_anchor.global_position = start
-				robot.muzzle_node.global_position = start
+				point_camera(robot, start, pt)
+				if render and stage == "dart":
+					await check_camera(robot, plate, team, label)
 				robot._step_player_builtin_autoaim(0.01)
 				check((robot._player_locked_target_id == "base:"+team) == live,label+" player lock")
 				check(robot._visible_base_plate(team,start) == (plate if live else null),label+" AI lock")
 				var before := float(state.base_hp)
-				shot._check_segment_hit(space,start,end,-normal)
+				shot._check_segment_hit(space,start,end,dir)
 				check((float(state.base_hp) < before) == live,label+" projectile")
 				check(not shot._validate_and_score_armor(plate,pt,normal),label+" back face")
 				if stage == "permanent":
@@ -75,14 +128,25 @@ func _ready() -> void:
 					var cs := CollisionShape3D.new()
 					cs.shape = BoxShape3D.new()
 					cs.shape.size = Vector3.ONE * 0.24
-					wall.position = pt + normal * 0.7
+					wall.position = pt.lerp(start, 0.5)
 					wall.add_child(cs)
 					add_child(wall)
 					await get_tree().physics_frame
 					before = float(state.base_hp)
-					shot._check_segment_hit(space,start,end,-normal)
+					shot._check_segment_hit(space,start,end,dir)
 					check(before == state.base_hp,label+" cover blocks damage")
 					check(robot._visible_base_plate(team,start) == null,label+" cover blocks AI")
+					robot._step_player_builtin_autoaim(0.01)
+					check(robot._player_locked_target_id != "base:"+team,label+" cover blocks player")
 					wall.free()
+			if stage == "dart":
+				# From the deck the exposed base and the live outpost share the aiming cone.
+				var eye := Vector3(15.0,0.52,11.75) if team == "red" else Vector3(13.0,0.52,3.25)
+				point_camera(robot, eye, post.rotor.global_position)
+				robot._step_player_builtin_autoaim(0.01)
+				check(robot._player_locked_target_id == "outpost:"+team, team+" post centred")
+				point_camera(robot, eye, info.plates[0].global_position)
+				robot._step_player_builtin_autoaim(0.01)
+				check(robot._player_locked_target_id == "base:"+team, team+" base centred")
 	print("Base checks: %d, failures: %d" % [checks, failed])
 	get_tree().quit(1 if failed else 0)

@@ -1458,7 +1458,12 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	# 2. Fallback to Enemy Outpost spinning armor plates (with rotor tangential lead!) or vulnerable Base armor plates
 	if not found:
 		var opp := "blue" if team == "red" else "red"
-		if float(MatchRules.team_state.get(opp, {}).get("outpost_hp", 0.0)) > 0.0 and MatchRules.outposts.has(opp):
+		# A dart can expose the base while the outpost is still standing. Let
+		# the reticle choose between the two visible structures.
+		var building_angle := INF
+		var site: Dictionary = MatchRules.team_state.get(opp, {})
+		var post_owner := str(site.get("outpost_owner", opp))
+		if float(site.get("outpost_hp", 0.0)) > 0.0 and post_owner != team and MatchRules.outposts.has(opp):
 			var o_info: Dictionary = MatchRules.outposts[opp]
 			var o_plates: Array = o_info.get("plates", [])
 			var o_root: Node3D = o_info.get("rotor")
@@ -1483,8 +1488,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 						# Track Outpost rotor front plane smoothly and predict plate rotation over bullet TOF!
 						var to_me_h := Vector3(cam_origin.x - o_ctr.x, 0.0, cam_origin.z - o_ctr.z).normalized()
 						var tof_o: float = clampf(dist_o / bullet_spd, 0.0, 0.70)
-						var o_owner: String = str(MatchRules.team_state.get(opp, {}).get("outpost_owner", opp))
-						var rot_dir_o := -1.0 if o_owner == "red" else 1.0
+						var rot_dir_o := -1.0 if post_owner == "red" else 1.0
 						var lead_angle_o := rot_dir_o * 0.8 * PI * tof_o
 						var best_fut_dot_o := -1.0
 						for op_f in o_plates:
@@ -1496,12 +1500,12 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 								best_fut_dot_o = fdf
 								o_ctr.y = op_f.global_position.y
 						best_pt = o_ctr + to_me_h * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_o)
+						building_angle = ang_o
 						best_id = "outpost:" + opp
 						best_fire_window = (best_fut_dot_o >= 0.82)
 						found = true
-		if not found and MatchRules.is_base_vulnerable(opp) and MatchRules.bases.has(opp):
+		if MatchRules.is_base_vulnerable(opp) and MatchRules.bases.has(opp):
 			var b_plates: Array = MatchRules.bases[opp].get("plates", [])
-			var best_bp_score := 999.0
 			for bp in b_plates:
 				if not is_instance_valid(bp) or not bp.visible or bp.collision_layer != 4:
 					continue
@@ -1512,9 +1516,9 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 				var dv_b: Vector3 = bp_pt - cam_origin
 				var dist_b: float = dv_b.length()
 				var ang_b: float = acos(clampf(aim_fwd.dot(dv_b / maxf(0.01, dist_b)), -1.0, 1.0))
-				if dist_b <= 15.0 and ang_b <= deg_to_rad(38.0) and ang_b < best_bp_score:
+				if dist_b <= 15.0 and ang_b <= deg_to_rad(38.0) and ang_b < building_angle:
 					if space == null or space.intersect_ray(PhysicsRayQueryParameters3D.create(cam_origin, bp_pt, 1)).is_empty():
-						best_bp_score = ang_b
+						building_angle = ang_b
 						var tof_b: float = clampf(dist_b / bullet_spd, 0.0, 0.70)
 						best_pt = bp_pt - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_b)
 						best_id = "base:" + opp
