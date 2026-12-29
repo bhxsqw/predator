@@ -1,7 +1,6 @@
 extends RefCounted
 ## Non-colliding stage dressing. The lobby's orthographic camera omits
 ## the room surrounding the field, but keeps all floor lettering.
-const F = preload("res://scripts/field_layout.gd")
 const ROOM_LAYER := 16
 var font := SystemFont.new()
 
@@ -9,10 +8,7 @@ func build(parent: Node3D) -> void:
 	font.font_names = PackedStringArray(["Lato","DejaVu Sans","Arial"])
 	font.font_weight = 900
 	font.font_italic = true
-	for blue in [false,true]:
-		_floor_type(parent, Vector2(4.98,14.59),0.20,"ROBOMASTER  2027",0.335,blue)
-		_floor_type(parent, F.VANTAGE,0.80,"R",1.08,blue)
-		_floor_type(parent, Vector2(1.4,11.63),0.80,"0",0.28,blue)
+	# Floor lettering is included in the CAD field.
 	var room := Node3D.new()
 	room.name = "Venue"
 	parent.add_child(room)
@@ -35,13 +31,6 @@ func _label(txt: String, height: float) -> Label3D:
 	label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	label.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return label
-
-func _floor_type(parent: Node3D, pos: Vector2, z: float, txt: String, height: float, blue: bool) -> void:
-	var point := F.side(pos,blue)
-	var label := _label(txt,height)
-	label.rotation = Vector3(-PI/2-deg_to_rad(F.CROSS_FALL_DEG),PI if blue else 0.0,0)
-	label.position = GameConfig.rm_to_godot(point.x,point.y,z+0.005)
-	parent.add_child(label)
 
 func _wall(side: Node3D, width: float, index: int) -> void:
 	var wall := MeshInstance3D.new()

@@ -166,3 +166,35 @@ static func update_base(info: Dictionary, team: String, dt: float) -> void:
 			petal.body.transform = petal.closed.interpolate_with(Transform3D.IDENTITY, amount)
 	if is_instance_valid(info.stays):
 		info.stays.visible = info.travel >= 0.98
+
+static func build_outpost(parent: Node3D, team: String, render: bool) -> Dictionary:
+	var root := Node3D.new()
+	root.name = "Outpost_" + team
+	var red := team == "red"
+	# Mounted normal to the 1.5 degree platform, 453 mm above the local PVC.
+	root.position = GameConfig.get_node_godot_pos("R_OUTPOST" if red else "B_OUTPOST")
+	root.position.y += 0.453 - GameConfig.Field.DECK_HEIGHT
+	root.basis = Basis(Vector3.UP, 0.0 if red else PI) * Basis(Vector3.RIGHT, deg_to_rad(1.5))
+	parent.add_child(root)
+	_cylinder(root, 0.225, 0.36, 0.18)
+	_cylinder(root, 0.15, 1.10, 0.91)
+	var rotor := Node3D.new()
+	rotor.name = "PostRotor"
+	rotor.position.y = POST_HEIGHT
+	root.add_child(rotor)
+	var strips := []
+	if render:
+		var model: Node3D = load(POST_MODEL).instantiate()
+		root.add_child(model)
+		for key in ["Rotor", "RotorLED"]:
+			var moving: MeshInstance3D = model.find_child(key)
+			moving.reparent(rotor, false)
+			moving.position.y = -POST_HEIGHT
+		strips = [model.find_child("MastLED"), rotor.get_node("RotorLED")]
+	var plates := []
+	for i in 3:
+		var yaw := Basis(Vector3.UP, -PI / 2.0 - i * TAU / 3.0)
+		var pos := yaw * Vector3(0, (i - 1) * 0.102, POST_RADIUS)
+		var pose := Transform3D(yaw * Basis(Vector3.RIGHT, deg_to_rad(15.0)), pos)
+		plates.append(_plate(rotor, team, "outpost", i, pose, render))
+	return {"root": root, "rotor": rotor, "plates": plates, "strips": strips}

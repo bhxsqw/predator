@@ -1186,7 +1186,7 @@ func _pick_safe_unstuck_dir(desired_dir: Vector3) -> Vector3:
 
 func _is_on_intermediate_step(rm_pos: Vector3) -> bool:
 	## Exact 1:1 check for intermediate 1st-tier steps where NO robot should ever stand/hold:
-	## 1) Red & Blue Central Highland 2-tier 1st step (z=0.20m narrow shelf between ground z=0 and highland z=0.35)
+	## 1) Red & Blue Central Highland 2-tier 1st step (z=0.20m narrow shelf between ground z=0 and highland z=0.30)
 	## 2) Red & Blue High Vantage intermediate stair treads (z=0.40m / 0.60m between base z=0.20 and top z=0.80)
 	for flip in [false, true]:
 		var px: float = (28.0 - rm_pos.x) if flip else rm_pos.x
@@ -1259,7 +1259,7 @@ func _is_standing_on_robot() -> bool:
 	return false
 
 func _enforce_above_walkable_floor() -> void:
-	## Anti-floor-clipping guard for hollow ConcavePolygonShape3D raised decks (0.20m Trapezoid/Highway, 0.35m Highland):
+	## Anti-floor-clipping guard for hollow ConcavePolygonShape3D raised decks (0.20m Trapezoid/Highway, 0.30m Highland):
 	## If a robot ever slips through a thin ramp seam under a deck, pop it cleanly back onto the walkable top surface!
 	var rm := GameConfig.godot_to_rm(global_position)
 	var pvc_y := GameConfig.Field.ground(rm.y)
@@ -1461,9 +1461,9 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 		if float(MatchRules.team_state.get(opp, {}).get("outpost_hp", 0.0)) > 0.0 and MatchRules.outposts.has(opp):
 			var o_info: Dictionary = MatchRules.outposts[opp]
 			var o_plates: Array = o_info.get("plates", [])
-			var o_root: Node3D = o_info.get("root")
+			var o_root: Node3D = o_info.get("rotor")
 			if is_instance_valid(o_root):
-				var o_ctr: Vector3 = o_root.global_position + Vector3(0.0, 0.96, 0.0)
+				var o_ctr: Vector3 = o_root.global_position
 				var dv_o: Vector3 = o_ctr - cam_origin
 				var dist_o: float = dv_o.length()
 				var ang_o: float = acos(clampf(aim_fwd.dot(dv_o / maxf(0.01, dist_o)), -1.0, 1.0))
@@ -1494,6 +1494,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 							var fdf: float = pnf.dot(to_me_h)
 							if fdf > best_fut_dot_o:
 								best_fut_dot_o = fdf
+								o_ctr.y = op_f.global_position.y
 						best_pt = o_ctr + to_me_h * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_o)
 						best_id = "outpost:" + opp
 						best_fire_window = (best_fut_dot_o >= 0.82)
@@ -1720,12 +1721,12 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		for site_t in ["red", "blue"]:
 			var sts: Dictionary = MatchRules.team_state.get(site_t, {})
 			if float(sts.get("outpost_hp", 0.0)) > 0.0 and str(sts.get("outpost_owner", site_t)) != team:
-				var op := GameConfig.get_node_godot_pos("R_OUTPOST" if site_t == "red" else "B_OUTPOST") + Vector3(0.0, 0.96, 0.0)
-				if MatchRules.outposts.has(site_t) and is_instance_valid(MatchRules.outposts[site_t].get("root")):
-					op = MatchRules.outposts[site_t]["root"].global_position + Vector3(0.0, 0.96, 0.0)
+				if not MatchRules.outposts.has(site_t) or not is_instance_valid(MatchRules.outposts[site_t].get("rotor")):
+					continue
+				var op: Vector3 = MatchRules.outposts[site_t]["rotor"].global_position
 				var d_op_horiz := Vector2(global_position.x - op.x, global_position.z - op.z).length()
 				var d_op := global_position.distance_to(op)
-				# Official Outpost rotating armor sits +0.96m high: hugging pillar (<1.8m) exceeds gimbal pitch limit!
+				# Hugging the rotating armor pillar (<1.8m) exceeds gimbal pitch limit!
 				if d_op_horiz >= 1.8 and d_op <= best_op_dist:
 					var op_front := op + (muzzle_node.global_position - op).normalized() * 0.34
 					if _has_los(op_front):
@@ -1889,6 +1890,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 				var fd_op: float = pn_fut.dot(to_me_op_n)
 				if fd_op > best_op_fut_dot:
 					best_op_fut_dot = fd_op
+					ref_pt.y = opl.global_position.y
 			outpost_plate_ready = (best_op_fut_dot >= 0.82)
 		has_ref = true
 	elif _ai_active_target_kind == "base" and _ai_has_base_los:
@@ -2521,15 +2523,15 @@ func _respawn_in_place(is_buyback: bool = false) -> void:
 	visible = true
 
 func _resolve_nav_target_pos(node_idx: int) -> Vector3:
-	## Route Outpost targets cleanly onto the official Central Highland on-deck maintenance pad (z=0.35m, 0.86m from mast),
+	## Route Outpost targets cleanly onto the official Central Highland on-deck maintenance pad (on the CAD deck),
 	## and offset Base targets away from the solid central column so NavMesh never slips off cliffs or rams columns!
 	var pos := GameConfig.get_node_godot_pos_by_idx(node_idx)
 	if node_idx >= 0 and node_idx < GameConfig.nodes.size():
 		var nid: String = str(GameConfig.nodes[node_idx].get("id", ""))
 		if nid == "R_OUTPOST":
-			return GameConfig.rm_to_godot(11.82, 3.78, 0.35)
+			return GameConfig.rm_to_godot(11.82, 3.78, GameConfig.Field.DECK_HEIGHT)
 		elif nid == "B_OUTPOST":
-			return GameConfig.rm_to_godot(16.18, 11.22, 0.35)
+			return GameConfig.rm_to_godot(16.18, 11.22, GameConfig.Field.DECK_HEIGHT)
 		elif nid == "R_BASE" or nid == "B_BASE":
 			var away := Vector3(global_position.x - pos.x, 0.0, global_position.z - pos.z)
 			if away.length_squared() < 0.04:

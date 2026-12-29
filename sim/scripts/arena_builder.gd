@@ -6,7 +6,6 @@ const Centerpiece = preload("res://scripts/arena_centerpiece.gd")
 const RobotMesh = preload("res://scripts/robot_mesh_builder.gd")
 
 const OUTPOST_ROTATION_SPEED := 0.8 * PI # Official RMUC / Daedalus 0.8*PI rad/s (2.513 rad/s)
-const OUTPOST_ARMOR_RADIUS := 0.2765     # Official RMUC / Daedalus OUTPOST.glb rotor radius (276.5 mm)
 
 var outposts: Dictionary = {}
 var bases: Dictionary = {}
@@ -36,16 +35,9 @@ func _process(delta: float) -> void:
 		if cur_owner != prev_owner or alive != prev_alive:
 			info["_vis_owner"] = cur_owner
 			info["_vis_alive"] = alive
-			var col := Color(1.0, 0.18, 0.20) if cur_owner == "red" else Color(0.16, 0.58, 1.0)
-			var off_mat := _make_mat(Color(0.18, 0.21, 0.26), 0.72, 0.24)
-			var on_mat := _make_emissive_mat(col, 1.15)
-			var beacon: MeshInstance3D = info.get("beacon")
-			if is_instance_valid(beacon):
-				beacon.visible = true
-				beacon.material_override = on_mat if alive else off_mat
-			for strip_mi in info.get("strips", []):
-				if is_instance_valid(strip_mi):
-					strip_mi.material_override = on_mat if alive else off_mat
+			var light := Targets.team_light(cur_owner, alive)
+			for strip in info.strips:
+				strip.material_override = light
 			for p in info.get("plates", []):
 				RobotMesh.set_armor_plate_team(p, cur_owner, alive)
 
@@ -164,8 +156,8 @@ func build_arena() -> void:
 	if is_instance_valid(rune_rotor):
 		MatchRules.register_rune_mechanism(rune_rotor)
 	for team in ["red", "blue"]:
-		var prefix := "R_" if team == "red" else "B_"
-		_build_outpost(geo, team, GameConfig.get_node_godot_pos(prefix+"OUTPOST") + Vector3.UP*0.05)
+		outposts[team] = Targets.build_outpost(geo, team, DisplayServer.get_name() != "headless")
+		MatchRules.outposts[team] = outposts[team]
 		bases[team] = Targets.build_base(geo, team, DisplayServer.get_name() != "headless")
 		MatchRules.bases[team] = bases[team]
 	if DisplayServer.get_name() != "headless":
@@ -173,7 +165,8 @@ func build_arena() -> void:
 	_build_central_highland_solid_core(geo)
 	_build_tunnel_cliff_guardrails(geo)
 	_build_tech_core_nav_exclusion(geo)
-	_build_node_debug_overlay()
+	if DisplayServer.get_name() != "headless":
+		_build_node_debug_overlay()
 
 	# Retain the 250 mm soffits and 200 mm steps through rasterization.
 	# agent_max_climb = 0.045 (< 50mm highland curb) + geometry_collision_mask = 1|16|32 ensures
@@ -195,163 +188,12 @@ func build_arena() -> void:
 	nav_region.bake_navigation_mesh(false)
 	_build_wheel_leg_jump_links(nav_region)
 
-func _build_outpost(parent: Node3D, team: String, pos: Vector3) -> void:
-	## 1:1 Official RoboMaster Outpost Tower (matched to Daedalus OUTPOST.glb):
-	##   - Armored titanium-slate octagonal base + brushed-steel structural ribs + tapered mast (height 1.38m)
-	##   - 3-spoke rotor hub at y = 0.96m, radius = 0.2765m, speed = 0.8*PI rad/s (Red CW / Blue CCW)
-	##   - 3 official 1:1 Outpost small armor modules (15 deg downward tilt preserved!)
-	var root := Node3D.new()
-	root.name = "Outpost_" + team
-	root.position = pos
-	parent.add_child(root)
-
-	var col := Color(1.0, 0.18, 0.20) if team == "red" else Color(0.16, 0.58, 1.0)
-	var dark_steel := _make_mat(Color("2f3946"), 0.42, 0.30)
-	var mast_steel := _make_mat(Color("455364"), 0.35, 0.36)
-	var trim_alloy := _make_mat(Color("7d8b99"), 0.28, 0.42)
-	var glow_mat := _make_emissive_mat(col, 1.15)
-
-	var body := StaticBody3D.new()
-	var cs := CollisionShape3D.new()
-	var cyl := CylinderShape3D.new()
-	cyl.radius = 0.22
-	cyl.height = 1.38
-	cs.shape = cyl
-	cs.position.y = 0.69
-	body.add_child(cs)
-
-	# 1. Lower armored octagonal skirt + brushed alloy corner ribs + chamfered slip-ring collar + central pylon
-	var skirt := MeshInstance3D.new()
-	var sm := CylinderMesh.new()
-	sm.radial_segments = 8
-	sm.rings = 1
-	sm.top_radius = 0.26
-	sm.bottom_radius = 0.36
-	sm.height = 0.56
-	skirt.mesh = sm
-	skirt.position.y = 0.28
-	skirt.material_override = dark_steel
-	body.add_child(skirt)
-
-	var strips: Array = []
-	for ri in range(4):
-		var r_ang := float(ri) * PI * 0.5 + PI * 0.25
-		var rib := MeshInstance3D.new()
-		var rbm := BoxMesh.new()
-		rbm.size = Vector3(0.036, 0.54, 0.045)
-		rib.mesh = rbm
-		rib.position = Vector3(cos(r_ang) * 0.305, 0.29, sin(r_ang) * 0.305)
-		rib.rotation = Vector3(deg_to_rad(-10.0), PI * 0.5 - r_ang, 0.0)
-		rib.material_override = trim_alloy
-		body.add_child(rib)
-
-		var led_strip := MeshInstance3D.new()
-		var lsm := BoxMesh.new()
-		lsm.size = Vector3(0.016, 0.44, 0.014)
-		led_strip.mesh = lsm
-		led_strip.position = Vector3(cos(r_ang + PI * 0.25) * 0.308, 0.30, sin(r_ang + PI * 0.25) * 0.308)
-		led_strip.rotation = Vector3(deg_to_rad(-10.0), PI * 0.5 - (r_ang + PI * 0.25), 0.0)
-		led_strip.material_override = glow_mat
-		led_strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		body.add_child(led_strip)
-		strips.append(led_strip)
-
-	var collar := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.radial_segments = 12
-	cm.rings = 1
-	cm.top_radius = 0.205
-	cm.bottom_radius = 0.265
-	cm.height = 0.14
-	collar.mesh = cm
-	collar.position.y = 0.63
-	collar.material_override = trim_alloy
-	body.add_child(collar)
-
-	var mast := MeshInstance3D.new()
-	var mm := CylinderMesh.new()
-	mm.radial_segments = 16
-	mm.rings = 1
-	mm.top_radius = 0.145
-	mm.bottom_radius = 0.175
-	mm.height = 0.72
-	mast.mesh = mm
-	mast.position.y = 1.02
-	mast.material_override = mast_steel
-	body.add_child(mast)
-	root.add_child(body)
-
-	# 2. 3-Arm Rotating Outpost Armor Assembly (r = 0.2765m, 15-deg downward tilt)
-	var rotor := Node3D.new()
-	rotor.name = "ArmorRotor"
-	rotor.position.y = 0.96
-	root.add_child(rotor)
-	var hub := MeshInstance3D.new()
-	var hm := CylinderMesh.new()
-	hm.radial_segments = 16
-	hm.rings = 1
-	hm.top_radius = 0.180
-	hm.bottom_radius = 0.180
-	hm.height = 0.145
-	hub.mesh = hm
-	hub.material_override = dark_steel
-	hub.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	rotor.add_child(hub)
-
-	var hub_trim := MeshInstance3D.new()
-	var htm := CylinderMesh.new()
-	htm.radial_segments = 16
-	htm.top_radius = 0.185
-	htm.bottom_radius = 0.185
-	htm.height = 0.022
-	hub_trim.mesh = htm
-	hub_trim.material_override = trim_alloy
-	hub_trim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	rotor.add_child(hub_trim)
-
-	var plates: Array = []
-	for i in range(3):
-		var angle := i * TAU / 3.0
-		var spoke := MeshInstance3D.new()
-		var spm := BoxMesh.new()
-		spm.size = Vector3(0.058, 0.070, OUTPOST_ARMOR_RADIUS * 0.92)
-		spoke.mesh = spm
-		spoke.position = Vector3(cos(angle) * OUTPOST_ARMOR_RADIUS * 0.46, 0.0, sin(angle) * OUTPOST_ARMOR_RADIUS * 0.46)
-		spoke.rotation.y = PI * 0.5 - angle
-		spoke.material_override = trim_alloy
-		spoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		rotor.add_child(spoke)
-
-		var armor := RobotMesh.build_official_armor_plate(team, "outpost", team + "_outpost", "outpost", i, false)
-		armor.position = Vector3(cos(angle) * OUTPOST_ARMOR_RADIUS, 0.0, sin(angle) * OUTPOST_ARMOR_RADIUS)
-		armor.rotation = Vector3(deg_to_rad(15.0), PI * 0.5 - angle, 0.0)
-		rotor.add_child(armor)
-		plates.append(armor)
-
-	# 3. Top team beacon ring & armored dome cap
-	var top_ring := MeshInstance3D.new()
-	var tm := CylinderMesh.new()
-	tm.radial_segments = 16
-	tm.rings = 1
-	tm.top_radius = 0.225
-	tm.bottom_radius = 0.245
-	tm.height = 0.070
-	top_ring.mesh = tm
-	top_ring.position.y = 1.38
-	top_ring.material_override = glow_mat
-	root.add_child(top_ring)
-	_cap(root, 0.255, 1.43, 0.045, 8)
-	_cap(root, 0.165, 1.48, 0.040, 8)
-	_cap(root, 0.385, 0.05, 0.07, 8)
-	outposts[team] = {"root": root, "rotor": rotor, "plates": plates, "beacon": top_ring, "strips": strips}
-	MatchRules.outposts[team] = outposts[team]
-
 func _build_territory_zone_rings(parent: Node3D) -> void:
-	## Embedded LED territory status collars mounted flush on Outpost plinths (r=0.45m) & Fortress crowns (r=0.61m) — zero cliff overhang!
+	## Territory status indicators follow the CAD plinths and fortress crowns.
 	zone_rings.clear()
 	var defs := [
-		{"key": "r_out", "node": "R_OUTPOST", "tid": "red_outpost", "rad": 0.45, "dy": 0.055},
-		{"key": "b_out", "node": "B_OUTPOST", "tid": "blue_outpost", "rad": 0.45, "dy": 0.055},
+		{"key": "r_out", "node": "R_OUTPOST", "tid": "red_outpost", "rad": 0.298, "dy": 0.158},
+		{"key": "b_out", "node": "B_OUTPOST", "tid": "blue_outpost", "rad": 0.298, "dy": 0.158},
 		{"key": "r_fort", "node": "R_FORTRESS", "tid": "red_base", "rad": 0.61, "dy": 0.008},
 		{"key": "b_fort", "node": "B_FORTRESS", "tid": "blue_base", "rad": 0.61, "dy": 0.008},
 	]
@@ -376,6 +218,8 @@ func _build_territory_zone_rings(parent: Node3D) -> void:
 		mi.material_override = rmat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.position = GameConfig.get_node_godot_pos(str(d["node"])) + Vector3(0.0, float(d["dy"]), 0.0)
+		if str(d["key"]).ends_with("_out"):
+			mi.rotation.x = deg_to_rad(1.5 if is_red else -1.5)
 		mi.scale.y = 0.22
 		parent.add_child(mi)
 		zone_rings[str(d["key"])] = {"mesh": mi, "mat": rmat, "tid": str(d["tid"])}
@@ -400,7 +244,7 @@ func _build_territory_zone_rings(parent: Node3D) -> void:
 		pmi.scale.y = 0.18
 		parent.add_child(pmi)
 		# Inner directional crosshair chevron pointing directly toward central Energy Mechanism (14.0, 7.5)
-		var center_g := GameConfig.rm_to_godot(14.0, 7.5, 0.35)
+		var center_g := GameConfig.rm_to_godot(14.0, 7.5, GameConfig.Field.DECK_HEIGHT)
 		var dir_v := Vector3(center_g.x - pad_pos.x, 0.0, center_g.z - pad_pos.z).normalized()
 		var bar := MeshInstance3D.new()
 		var bmesh := BoxMesh.new()
@@ -412,43 +256,6 @@ func _build_territory_zone_rings(parent: Node3D) -> void:
 		bar.rotation.y = atan2(dir_v.x, dir_v.z)
 		parent.add_child(bar)
 		rune_pads[tk] = {"mesh": pmi, "mat": pmat}
-
-	# Supply Zone & Central Buff recessed floor perimeter LED strips for instant spatial readability
-	var floor_frames := [
-		{"pos": GameConfig.get_node_godot_pos("R_SUPPLY"), "sz": Vector2(3.6, 2.8), "col": Color(1.0, 0.24, 0.28)},
-		{"pos": GameConfig.get_node_godot_pos("B_SUPPLY"), "sz": Vector2(3.6, 2.8), "col": Color(0.22, 0.64, 1.0)},
-		{"pos": GameConfig.get_node_godot_pos("R_CENTRAL_BUFF"), "sz": Vector2(1.85, 1.85), "col": Color(1.0, 0.72, 0.20)},
-		{"pos": GameConfig.get_node_godot_pos("B_CENTRAL_BUFF"), "sz": Vector2(1.85, 1.85), "col": Color(1.0, 0.72, 0.20)},
-	]
-	for ff in floor_frames:
-		var fpos: Vector3 = ff["pos"] + Vector3(0.0, 0.012, 0.0)
-		var fsz: Vector2 = ff["sz"]
-		var fmat := _make_emissive_mat(ff["col"], 0.48)
-		for edge_i in range(4):
-			var emi := MeshInstance3D.new()
-			var eb := BoxMesh.new()
-			var is_x := (edge_i < 2)
-			eb.size = Vector3(fsz.x if is_x else 0.045, 0.010, 0.045 if is_x else fsz.y)
-			emi.mesh = eb
-			emi.material_override = fmat
-			emi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			var off := Vector3(0.0, 0.0, (fsz.y * 0.5) * (-1.0 if edge_i == 0 else 1.0)) if is_x else Vector3((fsz.x * 0.5) * (-1.0 if edge_i == 2 else 1.0), 0.0, 0.0)
-			emi.position = fpos + off
-			parent.add_child(emi)
-
-func _cap(root: Node3D, radius: float, h: float, depth: float, facets: int) -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	var mi := MeshInstance3D.new()
-	var mesh := CylinderMesh.new()
-	mesh.radial_segments = facets
-	mesh.top_radius = radius*0.91
-	mesh.bottom_radius = radius
-	mesh.height = depth
-	mesh.material = _make_mat(Color("526173"), 0.36, 0.36)
-	mi.mesh = mesh
-	mi.position.y = h
-	root.add_child(mi)
 
 func _build_node_debug_overlay() -> void:
 	node_debug_root = Node3D.new()
@@ -630,25 +437,6 @@ func _build_tech_core_nav_exclusion(parent: Node3D) -> void:
 	cs.shape = shape
 	body.add_child(cs)
 	parent.add_child(body)
-
-func _make_tex_mat(path: String, tint: Color, roughness: float, metallic: float, uv_scale: Vector3) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	if ResourceLoader.exists(path):
-		m.albedo_texture = load(path)
-	m.albedo_color = tint
-	m.roughness = roughness
-	m.metallic = metallic
-	m.uv1_triplanar = true
-	m.uv1_world_triplanar = true
-	m.uv1_scale = uv_scale
-	return m
-
-func _make_mat(col: Color, roughness: float = 0.75, metallic: float = 0.1) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.roughness = roughness
-	m.metallic = metallic
-	return m
 
 func _make_emissive_mat(col: Color, energy: float = 2.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
