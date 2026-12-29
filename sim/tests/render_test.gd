@@ -37,6 +37,7 @@ func _ready() -> void:
 	var drive := OS.get_cmdline_user_args().has("--drive")
 	var origin: Vector3 = controlled_robot.global_position
 	if drive:
+		_check_mouse_look()
 		_drive(true)
 	await _measure("fpv")
 	if drive:
@@ -50,6 +51,8 @@ func _ready() -> void:
 	if get_viewport().get_camera_3d() != controlled_robot.cam_tpv:
 		push_error("Chase camera did not activate.")
 		_failed = true
+	elif drive:
+		_check_mouse_look()
 	await _measure("chase")
 	var switch_view := InputEventKey.new()
 	switch_view.pressed = true
@@ -69,6 +72,16 @@ func _drive(pressed: bool) -> void:
 	forward.pressed = pressed
 	Input.parse_input_event(forward)
 
+func _check_mouse_look() -> void:
+	var camera := get_viewport().get_camera_3d()
+	var before := camera.global_basis
+	var motion := Vector2(12, 8)
+	controlled_robot.apply_mouse_look(motion)
+	if before.is_equal_approx(camera.global_basis):
+		push_error("Mouse look did not update the camera before the next physics tick.")
+		_failed = true
+	controlled_robot.apply_mouse_look(-motion)
+
 func _measure(view: String) -> void:
 	# Time draw intervals independently of physics ticks and screenshot readback.
 	for i in 60:
@@ -78,6 +91,11 @@ func _measure(view: String) -> void:
 		count *= 5
 	var samples := PackedInt64Array()
 	samples.resize(count)
+	var track_motion := view == "fpv" and OS.get_cmdline_user_args().has("--drive")
+	var camera := get_viewport().get_camera_3d()
+	var previous := camera.global_position
+	var moving := 0
+	var repeats := 0
 	var start := Time.get_ticks_usec()
 	var last := start
 	for i in count:
@@ -85,11 +103,19 @@ func _measure(view: String) -> void:
 		var now := Time.get_ticks_usec()
 		samples[i] = now - last
 		last = now
+		if track_motion:
+			if controlled_robot.get_real_velocity().length() > 0.8:
+				moving += 1
+				if camera.global_position.distance_squared_to(previous) < 1e-8:
+					repeats += 1
+			previous = camera.global_position
 	samples.sort()
 	print("%s %.1f FPS, median %.2f ms, p95 %.2f ms, p99 %.2f ms, max %.2f ms, draws %d" % [
 		view, count * 1e6 / (last - start), samples[count >> 1] / 1000.0,
 		samples[ceili(count * 0.95) - 1] / 1000.0, samples[ceili(count * 0.99) - 1] / 1000.0,
 		samples[-1] / 1000.0, Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)])
+	if track_motion:
+		print("Repeated camera positions while moving: %d/%d" % [repeats, moving])
 	if OS.get_cmdline_user_args().has("--capture"):
 		var path := "user://render_%s.png" % view
 		var err := get_viewport().get_texture().get_image().save_png(path)

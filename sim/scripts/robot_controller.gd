@@ -6,6 +6,8 @@ extends CharacterBody3D
 
 const PROJECTILE_SCRIPT = preload("res://scripts/projectile.gd")
 const MESH_BUILDER = preload("res://scripts/robot_mesh_builder.gd")
+const FPV_MOUNT := Vector3(0.0, 0.098, -0.120)
+const FPV_FOLDED_MOUNT := Vector3(0.0, 0.018, -0.235)
 
 @export var robot_id: String = "red_infantry_1"
 @export var team: String = "red"
@@ -176,6 +178,7 @@ var lidar_rotor: Node3D
 var aim_cam_anchor: Node3D
 var cam_fpv: Camera3D
 var cam_tpv: Camera3D
+var _previous_player_position := Vector3.ZERO
 var aim_viewport: SubViewport
 var aim_camera: Camera3D
 var nav_agent: NavigationAgent3D
@@ -183,6 +186,7 @@ var hp_label_3d: Label3D
 var spec: Dictionary = {}
 
 func _ready() -> void:
+	set_process(false)
 	name = robot_id
 	ai_aim_slot_id = _next_ai_slot_id
 	_next_ai_slot_id += 1
@@ -254,7 +258,7 @@ func _build_visual_and_cameras() -> void:
 
 	# First-Person Operator Camera (positioned cleanly above the short official 17mm barrel & speed monitor!)
 	cam_fpv = Camera3D.new()
-	cam_fpv.position = Vector3(0.0, 0.098, -0.120)
+	cam_fpv.position = FPV_MOUNT
 	cam_fpv.fov = 72.0
 	cam_fpv.near = 0.08
 	cam_fpv.current = false
@@ -362,6 +366,8 @@ func _build_armor_plate(glyph: String, plate_idx: int) -> Area3D:
 func set_active_camera(enabled: bool) -> void:
 	if not is_instance_valid(cam_fpv) or not is_instance_valid(cam_tpv):
 		return
+	set_process(enabled and first_person)
+	_previous_player_position = global_position
 	if not enabled:
 		cam_fpv.current = false
 		cam_tpv.current = false
@@ -381,6 +387,21 @@ func get_aim_camera_image() -> Image:
 	if not is_instance_valid(aim_viewport):
 		return null
 	return aim_viewport.get_texture().get_image()
+
+func _process(_delta: float) -> void:
+	# Smooth only the operator view between 100 Hz movement steps. Muzzle,
+	# collision shapes and the separate aiming sensor stay at the physics pose.
+	var mount := FPV_MOUNT.lerp(FPV_FOLDED_MOUNT, tunnel_fold_alpha)
+	var offset := _previous_player_position - global_position
+	# Snap to the new position on respawn or a large network correction.
+	if is_alive and control_mode == "player" and offset.length_squared() < 0.01:
+		offset *= 1.0 - clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
+		mount += gimbal_pitch_node.global_basis.inverse() * offset
+	cam_fpv.position = mount
+
+func _sync_gimbal_rotation() -> void:
+	gimbal_yaw_node.rotation.y = gimbal_yaw
+	gimbal_pitch_node.rotation.x = clampf(gimbal_pitch * (1.0 - tunnel_fold_alpha), deg_to_rad(-28.0), deg_to_rad(44.0))
 
 func _physics_process(delta: float) -> void:
 	_update_timers_and_heat(delta)
@@ -428,27 +449,19 @@ func _physics_process(delta: float) -> void:
 
 	match control_mode:
 		"player":
+			_previous_player_position = global_position
 			_step_player(delta)
 		"rl_ai":
 			_step_rl_ai(delta)
 		"remote":
 			_step_remote(delta)
 
-	gimbal_yaw_node.rotation.y = gimbal_yaw
+	_sync_gimbal_rotation()
 	if bool(spec["can_crawl_tunnel"]):
 		gimbal_yaw_node.rotation.z = deg_to_rad(80.0 * tunnel_fold_alpha)
 		gimbal_yaw_node.position.y = lerpf(_gimbal_base_y, _gimbal_base_y - 0.042, tunnel_fold_alpha)
-		gimbal_pitch_node.rotation.x = clampf(gimbal_pitch * (1.0 - tunnel_fold_alpha), deg_to_rad(-28.0), deg_to_rad(44.0))
-		# Stabilize FPV nose camera during 80-deg tunnel roll-fold: keep horizon level & slide clear ahead of barrel/chassis (ZERO mesh clipping!)
-		if is_instance_valid(cam_fpv):
-			cam_fpv.rotation.z = -gimbal_yaw_node.rotation.z
-			cam_fpv.position = Vector3(0.0, 0.098, -0.120).lerp(Vector3(0.0, 0.018, -0.235), tunnel_fold_alpha)
-	else:
-		gimbal_yaw_node.rotation.z = 0.0
-		gimbal_pitch_node.rotation.x = clampf(gimbal_pitch, deg_to_rad(-28.0), deg_to_rad(44.0))
-		if is_instance_valid(cam_fpv):
-			cam_fpv.rotation.z = 0.0
-			cam_fpv.position = Vector3(0.0, 0.098, -0.120)
+		# Keep the horizon level during the 80-degree tunnel roll.
+		cam_fpv.rotation.z = -gimbal_yaw_node.rotation.z
 
 	# Wheel-leg realistic suspension & jump telescoping animation (extends on takeoff, tucks at apex, spring-compresses on landing!)
 	if archetype == "leg_infantry":
@@ -2075,6 +2088,9 @@ func apply_mouse_look(rel: Vector2, sensitivity: float = 0.0028) -> void:
 		return
 	gimbal_yaw -= rel.x * sensitivity
 	gimbal_pitch = clampf(gimbal_pitch - rel.y * sensitivity, deg_to_rad(-28.0), deg_to_rad(32.0))
+	# Apply mouse input before the next draw, including frames between ticks.
+	if is_alive:
+		_sync_gimbal_rotation()
 
 func try_switch_stance(new_stance: String) -> void:
 	if archetype != "tunnel_sentry" or weakened or stance_cd > 0.0:
