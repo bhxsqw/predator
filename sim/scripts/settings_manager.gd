@@ -25,22 +25,27 @@ func _ready() -> void:
 
 func _detect_defaults() -> void:
 	var project_dir := ProjectSettings.globalize_path("res://").rstrip("/")
-	var sim_venv := project_dir + "/.venv/bin/python"
-	var rl_venv := project_dir.get_base_dir() + "/core/.venv/bin/python"
-	if not FileAccess.file_exists(rl_venv):
-		rl_venv = project_dir.get_base_dir() + "/sentry-rl-decision/.venv/bin/python"
-	# Prefer sim .venv (onnxruntime: 0.25s cold start on v8.0 ONNX); fallback to sentry-rl-decision .venv (PyTorch).
-	if FileAccess.file_exists(sim_venv):
-		rl_python_bin = sim_venv
-	elif FileAccess.file_exists(rl_venv):
-		rl_python_bin = rl_venv
-	elif OS.get_name() == "Windows":
-		if FileAccess.file_exists("D:/anaconda/python.exe"):
-			rl_python_bin = "D:/anaconda/python.exe"
-		else:
-			rl_python_bin = "python"
-	else:
+	var repo_dir := project_dir.get_base_dir()
+	var python_candidates := PackedStringArray([
+		project_dir + "/.venv/bin/python",
+		project_dir + "/.venv/Scripts/python.exe",
+		repo_dir + "/core/.venv/bin/python",
+		repo_dir + "/core/.venv/Scripts/python.exe",
+		repo_dir + "/sentry-rl-decision/.venv/bin/python",
+		repo_dir + "/sentry-rl-decision/.venv/Scripts/python.exe",
+	])
+	# Prefer a project-local interpreter so the RL bridge uses the dependencies installed for this checkout.
+	for candidate in python_candidates:
+		if FileAccess.file_exists(candidate):
+			rl_python_bin = candidate
+			break
+	if rl_python_bin == "":
 		rl_python_bin = "python3"
+		if OS.get_name() == "Windows":
+			rl_python_bin = "python"
+	var sim_venv := project_dir + "/.venv/bin/python"
+	if not FileAccess.file_exists(sim_venv):
+		sim_venv = project_dir + "/.venv/Scripts/python.exe"
 	aim_python_bin = sim_venv if FileAccess.file_exists(sim_venv) else rl_python_bin
 	aim_script_path = project_dir + "/bridges/szu_autoaim_bridge.py"
 
