@@ -4,29 +4,29 @@ extends RefCounted
 
 const SIZE := Vector2(28.0, 15.0)
 const CROSS_FALL_DEG := 1.5 # midpoint of the specified 1°–2° range
-const BASE := Vector2(2.411, 7.5)
+const BASE := Vector2(2.4145, 7.5)
 const FORT := Vector2(6.571, 7.5)
-const OUTPOST := Vector2(10.976, 3.600)
-const VANTAGE := Vector2(1.4, 12.20)
+const OUTPOST := Vector2(10.9, 3.6354)
+const VANTAGE := Vector2(1.4, 12.157)
 const HALF_DECK := 7.740 / 2.0
 const HALF_LENGTH := 10.820 / 2.0
 const DECK_EDGE := 7.5 - HALF_LENGTH
-const DECK_START := DECK_EDGE + 0.150 / tan(deg_to_rad(12.0))
-const TRAP_X := 3.202
-const FAR_START := TRAP_X + 6.682 + 2.717
-const ROAD_X := 3.880
-const HIGHWAY_X := ROAD_X + 3.902 + 1.148 + 0.6
-const ROOF_DEPTH := 0.350
-const FAR_X := FAR_START + 1.350 + ROOF_DEPTH / 2.0
-const NEAR_X := FAR_X + 0.950
-const NEAR_END := NEAR_X + ROOF_DEPTH / 2.0 + 0.400
+const DECK_HEIGHT := 0.30
+const DECK_START := 2.642
+const TRAP_X := 3.10
+const FAR_START := 12.601
+const ROAD_X := 3.7
+const ROAD_END := 7.665
+const HIGHWAY_X := 9.314
+const FAR_X := 13.976
+const NEAR_X := 14.926
+const NEAR_END := 13.301
 
-# Position along the road is read from Figs. 4-5, 4-35, 4-38.
-# 'across' is the width direction. Only the main road uses section A.
+# Measured at the crossing centre. The highway descends inside its portal.
 const PORTALS := [
-	{"id": "highway", "p": Vector2(HIGHWAY_X, 2.615), "across": Vector2.RIGHT, "gap": 0.260, "depth": 0.390, "cap": 0.098},
-	{"id": "far", "p": Vector2(FAR_X, 0.570), "across": Vector2.UP, "gap": 0.250, "depth": ROOF_DEPTH, "cap": 0.020},
-	{"id": "near", "p": Vector2(NEAR_X, 1.540), "across": Vector2.UP, "gap": 0.250, "depth": ROOF_DEPTH, "cap": 0.020},
+	{"id": "highway", "p": Vector2(HIGHWAY_X, 2.258), "across": Vector2.RIGHT, "depth": 0.350, "floor": 0.155, "soffit": 0.460},
+	{"id": "far", "p": Vector2(FAR_X, 0.57), "across": Vector2.UP, "depth": 0.350, "floor": 0.200, "soffit": 0.450},
+	{"id": "near", "p": Vector2(NEAR_X, 1.54), "across": Vector2.UP, "depth": 0.350, "floor": 0.0, "soffit": 0.250},
 ]
 
 static func ground(y: float) -> float:
@@ -55,8 +55,8 @@ static func near_portal(p: Vector2, depth_pad: float = 0.58, width_pad: float = 
 # here so re-running the graph importer cannot replace the architectural plan.
 static func align_nodes(nodes: Array) -> void:
 	var anchors := {
-		"BASE": [BASE, 0.0], "FORTRESS": [FORT, 0.15], "OUTPOST": [OUTPOST, 0.35],
-		"VANTAGE": [VANTAGE, 0.8], "CENTRAL_BUFF": [Vector2(11.48, 7.50), 0.35],
+		"BASE": [BASE, 0.0], "FORTRESS": [FORT, 0.15], "OUTPOST": [OUTPOST, DECK_HEIGHT],
+		"VANTAGE": [VANTAGE, 0.8], "CENTRAL_BUFF": [Vector2(11.48, 7.50), DECK_HEIGHT],
 		"HW_SOUTH": [Vector2(HIGHWAY_X, 1.65), 0.20], "HW_NORTH": [Vector2(HIGHWAY_X, 3.18), 0.0],
 		"CENTRAL_RAMP": [Vector2(12.15, DECK_EDGE), 0.2],
 		"NEAR_EXIT": [Vector2(28.0 - NEAR_END - 1.22, 13.46), 0.0],

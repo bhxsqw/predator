@@ -723,11 +723,11 @@ func is_at_own_vantage(robot: Node) -> bool:
 	return Vector2(robot.global_position.x - vpos.x, robot.global_position.z - vpos.z).length() <= 1.65
 
 func is_on_central_highland_deck(robot: Node) -> bool:
-	## Official RMUC 2027 Central Highland deck is at RM z = 0.35m (strictly excludes ground z=0.0m & highway/ramp z<=0.20m!).
-	return is_instance_valid(robot) and GameConfig.godot_to_rm(robot.global_position).z >= 0.30
+	## Allow for the contact margin on the 300 mm CAD deck.
+	return is_instance_valid(robot) and GameConfig.godot_to_rm(robot.global_position).z >= GameConfig.Field.DECK_HEIGHT - 0.005
 
 func is_at_central_highland_buff(robot: Node) -> bool:
-	## Official Sec 5.6.4.4: 25% defense on Central Highland buff strip (MUST be on 0.35m deck y>=0.30m, <=1.65m, exclusive!).
+	## Official Sec 5.6.4.4: 25% defense on Central Highland buff strip (on the deck, <=1.65m, exclusive!).
 	if not is_instance_valid(robot) or not robot.is_alive or robot.weakened or not is_on_central_highland_deck(robot):
 		return false
 	for nid in ["R_CENTRAL_BUFF", "B_CENTRAL_BUFF"]:
@@ -975,13 +975,13 @@ func _step_territories(delta: float) -> void:
 		for nid in ter["nodes"]:
 			var npos := GameConfig.get_node_godot_pos(nid)
 			var n_rm_z: float = GameConfig.godot_to_rm(npos).z
-			var needs_highland: bool = n_rm_z >= 0.30
+			var needs_highland: bool = n_rm_z >= GameConfig.Field.DECK_HEIGHT - 0.005
 			var node_rad: float = 1.45 if nid.ends_with("_OUTPOST") else (1.65 if nid.ends_with("_CENTRAL_BUFF") else (1.28 if nid.ends_with("_FORTRESS") else 2.2))
 			for r in robots.values():
 				if not is_instance_valid(r) or not r.is_alive or r.weakened:
 					continue
 				var r_rm_z: float = GameConfig.godot_to_rm(r.global_position).z
-				if needs_highland and r_rm_z < 0.30:
+				if needs_highland and r_rm_z < GameConfig.Field.DECK_HEIGHT - 0.005:
 					continue
 				if nid.ends_with("_FORTRESS") and r_rm_z < 0.08:
 					continue

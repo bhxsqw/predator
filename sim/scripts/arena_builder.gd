@@ -730,16 +730,16 @@ func _build_wheel_leg_jump_links(parent: Node3D) -> void:
 	## 200mm Highway step, and 3-tier High Vantage steps (exact 180-deg mirror!).
 	var pairs := [
 		# Red 2-tier Central Highland steps (direct + intermediate 1st-tier step in/out bridges)
-		[Vector3(9.05, 7.50, 0.00), Vector3(11.15, 7.50, 0.35)],
+		[Vector3(9.05, 7.50, 0.00), Vector3(11.15, 7.50, 0.30)],
 		[Vector3(8.90, 7.50, 0.00), Vector3(9.60, 7.50, 0.20)],
-		[Vector3(9.60, 7.50, 0.20), Vector3(10.65, 7.50, 0.35)],
+		[Vector3(9.60, 7.50, 0.20), Vector3(10.65, 7.50, 0.30)],
 		# Red 200mm Highway step & 3-tier Vantage steps
 		[Vector3(8.45, 2.55, 0.00), Vector3(8.45, 1.65, 0.20)],
 		[Vector3(4.10, 12.20, 0.20), Vector3(1.55, 12.20, 0.80)],
 		# Exact 180-deg Blue mirrors
-		[Vector3(18.95, 7.50, 0.00), Vector3(16.85, 7.50, 0.35)],
+		[Vector3(18.95, 7.50, 0.00), Vector3(16.85, 7.50, 0.30)],
 		[Vector3(19.10, 7.50, 0.00), Vector3(18.40, 7.50, 0.20)],
-		[Vector3(18.40, 7.50, 0.20), Vector3(17.35, 7.50, 0.35)],
+		[Vector3(18.40, 7.50, 0.20), Vector3(17.35, 7.50, 0.30)],
 		[Vector3(19.55, 12.45, 0.00), Vector3(19.55, 13.35, 0.20)],
 		[Vector3(23.90, 2.80, 0.20), Vector3(26.45, 2.80, 0.80)],
 	]
@@ -758,7 +758,7 @@ func _build_wheel_leg_jump_links(parent: Node3D) -> void:
 
 func _build_central_highland_solid_core(parent: Node3D) -> void:
 	## Solid interior ConvexPolygonShape3D volumes (Layer 1) filling BOTH the Central Highland deck cavity
-	## (z=-0.05..0.345m) AND the Central Ramp underside cavity (y=DECK_EDGE..DECK_START) so NO CharacterBody3D
+	## (z=-0.05..0.295m) AND the Central Ramp underside cavity (y=DECK_EDGE..DECK_START) so NO CharacterBody3D
 	## can ever clip or get sandwiched beneath the ConcavePolygonShape3D shell!
 	var a := 14.0 - GameConfig.Field.HALF_DECK + 0.03
 	var b := 14.0 + GameConfig.Field.HALF_DECK - 0.03
@@ -772,8 +772,8 @@ func _build_central_highland_solid_core(parent: Node3D) -> void:
 	var ramp_poly := [
 		[Vector2(10.16, y_e), 0.19],
 		[Vector2(15.32, y_e), 0.19],
-		[Vector2(15.80, y_s), 0.345],
-		[Vector2(10.66, y_s), 0.345],
+		[Vector2(15.80, y_s), 0.295],
+		[Vector2(10.66, y_s), 0.295],
 	]
 	var body := StaticBody3D.new()
 	body.name = "CentralHighlandSolidCore"
@@ -784,7 +784,7 @@ func _build_central_highland_solid_core(parent: Node3D) -> void:
 		for p: Vector2 in south_poly:
 			var q := GameConfig.Field.side(p, is_blue)
 			pts.append(GameConfig.rm_to_godot(q.x, q.y, -0.05))
-			pts.append(GameConfig.rm_to_godot(q.x, q.y, 0.345))
+			pts.append(GameConfig.rm_to_godot(q.x, q.y, 0.295))
 		var shape := ConvexPolygonShape3D.new()
 		shape.points = pts
 		var cs := CollisionShape3D.new()
@@ -814,7 +814,7 @@ func _build_tunnel_cliff_guardrails(parent: Node3D) -> void:
 	var y_deck := GameConfig.Field.DECK_START
 	var y_edge := GameConfig.Field.DECK_EDGE
 	var hx := GameConfig.Field.HIGHWAY_X
-	var road_end := GameConfig.Field.ROAD_X + 3.902
+	var road_end := GameConfig.Field.ROAD_END
 
 	# Authored on Red side; automatically mirrored 180 deg to Blue side!
 	# Each segment is [p0, p1, z_lo, z_hi, thickness]
@@ -835,7 +835,7 @@ func _build_tunnel_cliff_guardrails(parent: Node3D) -> void:
 		# Narrow gap between Highway tunnel east pillar (hx+0.4) and Central Ramp corner (a=10.13)
 		[Vector2(hx + 0.44, y_edge + 0.04), Vector2(a - 0.02, y_edge + 0.04), 0.12, 0.85, 0.08],
 		# Highway west open diagonal 200mm edge (between road apron & ground)
-		[Vector2(GameConfig.Field.ROAD_X + 3.125, 3.801), Vector2(road_end, y_edge), 0.12, 0.85, 0.08],
+		[Vector2(6.65, 3.801), Vector2(road_end, y_edge), 0.12, 0.85, 0.08],
 	]
 
 	var body := StaticBody3D.new()
