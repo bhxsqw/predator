@@ -7,7 +7,8 @@ config_version=5
 
 config/name="Predator 3D Tactical Arena"
 run/main_scene="res://scenes/main.tscn"
-config/features=PackedStringArray("4.3", "GL Compatibility")
+run/max_fps=0
+config/features=PackedStringArray("4.3", "Forward Plus")
 
 [autoload]
 
@@ -23,7 +24,7 @@ window/size/viewport_height=900
 window/size/resizable=true
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
-window/vsync/vsync_mode=0
+window/vsync/vsync_mode=2
 
 [physics]
 
@@ -33,6 +34,25 @@ common/max_physics_steps_per_frame=4
 
 [rendering]
 
-renderer/rendering_method="gl_compatibility"
-renderer/rendering_method.mobile="gl_compatibility"
-anti_aliasing/quality/msaa_3d=0
+renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="mobile"
+renderer/rendering_method.web="gl_compatibility"
+anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/screen_space_aa=0
+anti_aliasing/quality/use_debanding=true
+anti_aliasing/quality/use_taa=false
+anti_aliasing/screen_space_roughness_limiter/enabled=true
+anti_aliasing/screen_space_roughness_limiter/amount=0.25
+driver/depth_prepass/enable=true
+lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
+lights_and_shadows/tighter_shadow_caster_culling=true
+rendering_device/pipeline_cache/enable=true
+rendering_device/pipeline_cache/save_chunk_size_mb=3.0
+scaling_3d/mode=0
+scaling_3d/scale=1.0
+shader_compiler/shader_cache/enabled=true
+shader_compiler/shader_cache/compress=true
+textures/default_filters/anisotropic_filtering_level=4
+textures/default_filters/texture_mipmap_bias=-0.15
+textures/default_filters/use_nearest_mipmap_filter=false
