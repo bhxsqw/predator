@@ -43,6 +43,7 @@ var client_push_accum: float = 0.0
 var mouse_locked_in_match: bool = false
 
 func _ready() -> void:
+	ROBOT_SCRIPT.MESH_BUILDER.request_match_models()
 	_setup_environment()
 	_setup_subsystems()
 	_build_lobby_ui()

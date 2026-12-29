@@ -23,21 +23,19 @@ const ARMOR_TILT_DEG := 15.0
 
 const MODEL_PATHS := {
 	"chassis": "res://assets/models/rm_chassis.glb",
-	"wheel_l": "res://assets/models/rm_wheel_l.glb",
-	"wheel_r": "res://assets/models/rm_wheel_r.glb",
 	"gimbal_yaw": "res://assets/models/rm_gimbal_yaw.glb",
 	"gimbal_pitch": "res://assets/models/rm_gimbal_pitch.glb",
 	"mid360": "res://assets/models/rm_mid360.glb",
 	"leg_chassis": "res://assets/models/rm_leg_chassis.glb",
 	"leg_left": "res://assets/models/rm_leg_left.glb",
 	"leg_right": "res://assets/models/rm_leg_right.glb",
-	"leg_wheel_l": "res://assets/models/rm_leg_wheel_l.glb",
-	"leg_wheel_r": "res://assets/models/rm_leg_wheel_r.glb",
 }
 
 static var _armor_mesh_cache: Dictionary = {}
 static var _armor_mat_cache: Dictionary = {}
 static var _glb_scene_cache: Dictionary = {}
+static var _loading_models: Dictionary = {}
+static var _wheel_mesh_cache: Dictionary = {}
 static var _muzzle_flash_mesh: ArrayMesh = null
 
 class MeshBatcher:
@@ -85,6 +83,27 @@ class MeshBatcher:
 				accent_out.append(mi)
 		buckets.clear()
 
+	# Parts with the same transform and shadow flags can share a single instance.
+	func bake_mesh() -> ArrayMesh:
+		var mesh := ArrayMesh.new()
+		for bucket in buckets.values():
+			var st: SurfaceTool = bucket["st"]
+			st.set_material(bucket["mat"])
+			st.commit(mesh)
+		buckets.clear()
+		return mesh
+
+static func request_match_models() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	# Let the loader read the seven vehicle parts while the arena and lobby build.
+	for key in MODEL_PATHS:
+		if _glb_scene_cache.has(key) or _loading_models.has(key):
+			continue
+		var path: String = MODEL_PATHS[key]
+		if ResourceLoader.exists(path) and ResourceLoader.load_threaded_request(path, "PackedScene") == OK:
+			_loading_models[key] = true
+
 static func _load_glb_scene(key: String) -> PackedScene:
 	if DisplayServer.get_name() == "headless":
 		return null
@@ -94,7 +113,7 @@ static func _load_glb_scene(key: String) -> PackedScene:
 	if path == "" or not ResourceLoader.exists(path):
 		_glb_scene_cache[key] = null
 		return null
-	var res = load(path)
+	var res := ResourceLoader.load_threaded_get(path) if _loading_models.erase(key) else load(path)
 	if res is PackedScene:
 		_glb_scene_cache[key] = res
 		return res
@@ -176,11 +195,27 @@ static func _build_clean_wheel(
 	alloy_mat: Material,
 	gunmetal_mat: Material
 ) -> Node3D:
-	## Ultra-fast (~160 tris), perfectly round wheel with crisp hub & mecanum rollers (30x lighter than 5k-tri CAD wheel!).
-	var w_node := Node3D.new()
+	# Only the transform rotates independently. Both teams use the same wheel materials.
+	var w_node: Node3D
+	if DisplayServer.get_name() == "headless":
+		w_node = Node3D.new()
+	else:
+		var key := Vector3(wheel_r, wheel_w, 1.0 if is_mecanum else 0.0)
+		if not _wheel_mesh_cache.has(key):
+			_wheel_mesh_cache[key] = _bake_wheel(wheel_r, wheel_w, is_mecanum, tire_mat, alloy_mat, gunmetal_mat)
+		var instance := MeshInstance3D.new()
+		instance.mesh = _wheel_mesh_cache[key]
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		w_node = instance
 	w_node.position = pos
 	w_node.set_meta("wheel_r", wheel_r)
 	parent.add_child(w_node)
+	return w_node
+
+static func _bake_wheel(
+	wheel_r: float, wheel_w: float, is_mecanum: bool,
+	tire_mat: Material, alloy_mat: Material, gunmetal_mat: Material
+) -> ArrayMesh:
 	var wb := MeshBatcher.new()
 	wb.add_cyl("tire", tire_mat, wheel_r, wheel_r, wheel_w, Vector3.ZERO, Vector3(0.0, 0.0, PI * 0.5), false, 18)
 	wb.add_cyl("alloy", alloy_mat, wheel_r * 0.62, wheel_r * 0.62, wheel_w + 0.004, Vector3.ZERO, Vector3(0.0, 0.0, PI * 0.5), false, 14)
@@ -193,8 +228,7 @@ static func _build_clean_wheel(
 		for si in range(4):
 			var a2 := float(si) * TAU / 4.0
 			wb.add_box("alloy", alloy_mat, Vector3(wheel_w + 0.006, 0.008, wheel_r * 0.54), Vector3(0.0, sin(a2) * wheel_r * 0.26, cos(a2) * wheel_r * 0.26), Vector3(a2, 0.0, 0.0), false)
-	wb.flush(w_node)
-	return w_node
+	return wb.bake_mesh()
 
 static func build_robot_visuals(
 	robot: Node3D,
