@@ -6,6 +6,10 @@ const COURSE = preload("res://assets/models/rmuc2027/course.glb")
 const FIELD = "res://assets/models/rmuc2027/field.glb"
 
 func build(parent: Node3D) -> void:
+	if _render:
+		var wire := ShaderMaterial.new()
+		wire.shader = preload("res://scripts/perimeter_mesh.gdshader")
+		_materials["wire"] = wire
 	slab(rect(-60,-60,88,75), -0.55, -0.54, "pit", "", false, false, "")
 	# Tuck the sheet beneath the sill. The collision boundary stays at 0..28 / 0..15.
 	slab(rect(-0.03,-0.03,28.03,15.03), -0.45, 0.0, "pvc")
@@ -22,13 +26,15 @@ func build(parent: Node3D) -> void:
 	source.free()
 	finish(parent)
 	if _render:
+		var wire_mesh: MeshInstance3D = parent.get_node("Field/wire")
+		wire_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var model: Node3D = load(FIELD).instantiate()
 		var paved: MeshInstance3D = model.find_child("DrivingSurface")
 		paved.material_override = _materials["deck"]
 		parent.add_child(model)
 
 func _perimeter() -> void:
-	# Black steel perimeter. Open upper frame keeps the overview readable.
+	# Steel posts and light rails frame the mesh above the solid kickboard.
 	for segment in [[Vector2(-0.075,-0.15),Vector2(-0.075,15.15),15],
 					[Vector2(0,-0.075),Vector2(28,-0.075),28]]:
 		var a: Vector2 = segment[0]
@@ -38,6 +44,9 @@ func _perimeter() -> void:
 		slab(strip(a,b,0.15), -0.45, 0.48, "dark", "", true, false, "dark")
 		slab(strip(a,b,0.15), 0.48, 2.4, "", "", true, false, "")
 		slab(strip(a-axis*0.075,b+axis*0.075,0.06), 2.36, 2.4, "side", "", false)
+		if _render:
+			_face([Vector3(a.x,a.y,0.48), Vector3(b.x,b.y,0.48),
+				Vector3(b.x,b.y,2.36), Vector3(a.x,a.y,2.36)], "wire", false)
 		for i in range(0, length+1):
 			var p := a.lerp(b, float(i)/length)
 			if i % 2 == 0 or i == length:

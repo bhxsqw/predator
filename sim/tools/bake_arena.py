@@ -62,7 +62,7 @@ class Source:
             yield v, t, self.doc["materials"][prim["material"]]["name"]
 
 
-def indexed(v, t, ratio):
+def indexed(v, t, ratio, collision=False):
     # Weld only within one material. Never decimate drivable surfaces or markings.
     ids, inv = np.unique(t.ravel(), return_inverse=True)
     v, t = v[ids], inv.reshape(-1, 3)
@@ -71,9 +71,37 @@ def indexed(v, t, ratio):
     if ratio < 1 and len(t) > 260:
         v, t = fast_simplification.simplify(v, t, target_count=max(140, int(len(t) * ratio)),
                                              agg=5., preserve_border=False)
-    a, b, c = v[t].transpose(1, 0, 2)
-    valid = np.linalg.norm(np.cross(b - a, c - a), axis=1) > 1e-10
-    return v, t[valid]
+    a, b, c = (v if collision else v.astype(np.float32))[t].transpose(1, 0, 2)
+    normal = np.cross(b - a, c - a)
+    size = np.linalg.norm(normal, axis=1)
+    valid = size > 1e-10
+    if not collision:
+        # After clipping and conversion to float32, some CAD slivers have no
+        # stable normal. Keep a minimum 10 micron altitude for the LOD baker.
+        longest = np.maximum.reduce([np.linalg.norm(edge, axis=1) for edge in (b-a, c-a, c-b)])
+        valid &= size > longest * 1e-5
+    t = t[valid]
+    if collision or not len(t):
+        return v, t
+    # Keep creases at the edges of large planar panels. Smoothing across the
+    # vertical skirt used to smear bands of shadow over the whole deck.
+    unit = normal[valid] / size[valid, None]
+    face = np.rint(unit * 4).astype(np.int64) @ np.array([81, 9, 1])
+    corners = t.ravel()
+    keys = corners.astype(np.int64) * 729 + face.repeat(3)
+    _, take, remap = np.unique(keys, return_index=True, return_inverse=True)
+    return v[corners[take]], remap.reshape(-1, 3)
+
+
+def vertex_normals(verts, indices):
+    # Godot 4.3 leaves the normal channel empty when the glTF omits it.
+    # Use area weighting within each crease group, including all planar faces.
+    a, b, c = verts[indices.reshape(-1, 3)].transpose(1, 0, 2)
+    normals = np.zeros_like(verts)
+    np.add.at(normals, indices, np.cross(b - a, c - a).repeat(3, axis=0))
+    length = np.linalg.norm(normals, axis=1, keepdims=True)
+    assert np.all(np.isfinite(length) & (length > 0))
+    return normals / length
 
 
 class Asset:
@@ -85,18 +113,18 @@ class Asset:
 
     def add(self, node, color, v, t, ratio=1.):
         if len(t):
-            v, t = indexed(v, t, ratio)
+            v, t = indexed(v, t, ratio, node == "Course")
             if len(t):
                 self.groups[node][color].append((v, t))
 
-    def accessor(self, array, position):
-        meta = dict(bufferView=len(self.views), componentType=5126 if position else
+    def accessor(self, array, vector):
+        meta = dict(bufferView=len(self.views), componentType=5126 if vector else
                     (5123 if array.itemsize == 2 else 5125), count=len(array),
-                    type="VEC3" if position else "SCALAR")
-        if position:
+                    type="VEC3" if vector else "SCALAR")
+        if vector:
             meta.update(min=array.min(0).tolist(), max=array.max(0).tolist())
         self.views.append(dict(buffer=0, byteLength=array.nbytes, byteOffset=len(self.data),
-                               target=34962 if position else 34963))
+                               target=34962 if vector else 34963))
         self.data.extend(array.tobytes())
         self.data.extend(b"\0" * (-len(self.data) % 4))
         self.accessors.append(meta)
@@ -122,11 +150,17 @@ class Asset:
                     rgb = np.where(rgb < .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
                     pbr = dict(baseColorFactor=rgb.tolist() + [1.], roughnessFactor=.8, metallicFactor=.06)
                     mat = dict(name="CAD_" + color[1:], doubleSided=True, pbrMetallicRoughness=pbr)
+                    if color in ("#333333", "#191919", "#1A1A1A", "#141A1C"):
+                        # Preserve the dark-metal finish in the stadium's shaded half.
+                        mat["emissiveFactor"] = [.016, .021, .029]
                     if color in TEAM or color == "#11FA10":
                         mat["emissiveFactor"] = (rgb * .33).tolist()
                     palette[color] = mat
-                primitives.append(dict(attributes=dict(POSITION=self.accessor(v, True)),
-                                       indices=self.accessor(t, False), material=list(palette).index(color)))
+                attrs = dict(POSITION=self.accessor(v, True))
+                if node != "Course":
+                    attrs["NORMAL"] = self.accessor(vertex_normals(v, t), True)
+                primitives.append(dict(attributes=attrs, indices=self.accessor(t, False),
+                                       material=list(palette).index(color)))
             nodes[0]["children"].append(len(nodes))
             nodes.append(dict(name=node, mesh=len(meshes)))
             meshes.append(dict(name=node, primitives=primitives))
@@ -167,6 +201,7 @@ def course(src):
             if i in (10, 11, 12, 23, 25, 26, 37, 39, 40, 50, 54, 74, 76) and color == "#414141":
                 node = "DrivingSurface"
             elif i in track or i == 1:
+                # The import preset keeps this mesh at full detail to preserve thin lettering.
                 node = "Architecture"
             else:
                 node = "Hardware" + ("Red" if v[:, 0].mean() < 14 else "Blue")
