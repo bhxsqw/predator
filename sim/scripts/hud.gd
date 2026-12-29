@@ -1,6 +1,6 @@
 extends CanvasLayer
-## Esports Broadcast HUD: Crisp Windows CJK/Tabular Typography, 4-Territory Live Tug-of-War Strip,
-## Sentry Tactical Stance Badges, Dynamic Auto-Aim Reticle & Full Post-Match Settlement Scoreboard.
+## Routes the spectator overlay and operator HUD. Both views share notices,
+## the help overlay, tactical map, and end-of-match results.
 
 const INK := Color("091420f0")
 const INK_SOLID := Color("08121df8")
@@ -19,14 +19,7 @@ const MAP_COLORS := {
 	"wall": Color("8aa0ab"), "ramp": Color("547784"), "tunnel": Color("c4a162"),
 	"fortress": Color("698795"), "road": Color("415865"), "vantage": Color("6b8494"),
 }
-const STANCE_LABELS := {
-	"mobile": "机动",
-	"attack": "进攻",
-	"defense": "防御",
-	"enh_mobile": "强机动",
-	"enh_attack": "强进攻",
-	"enh_defense": "强防御",
-}
+const OperatorHUD = preload("res://scripts/operator_hud.gd")
 const TACTICAL_LABELS := {
 	"auto": "自动",
 	"balanced": "均衡",
@@ -45,8 +38,26 @@ const HELP_ROWS := [
 	["Esc", "释放鼠标", "F2 / F11", "设置 / 全屏"],
 ]
 
-var controlled_robot: Node = null
-var is_ob_mode: bool = false
+var controlled_robot: Node = null:
+	set(robot):
+		if robot != controlled_robot and is_node_ready():
+			toast_timer = 0.0
+			toast_ctrl.queue_redraw()
+		controlled_robot = robot
+		hit_flash_timer = 0.0
+		if is_node_ready():
+			operator.queue_redraw()
+			status.queue_redraw()
+var is_ob_mode := false:
+	set(observing):
+		if is_ob_mode != observing:
+			hit_flash_timer = 0.0
+			toast_timer = 0.0
+		is_ob_mode = observing
+		if is_node_ready():
+			_apply_mode()
+var _ob_help := true
+var _player_help := false
 var hit_flash_timer: float = 0.0
 var last_hit_damage: float = 0.0
 var toast_text: String = ""
@@ -57,7 +68,7 @@ var score: Control
 var perf_ctrl: Control
 var tactic_ctrl: Control
 var status: Control
-var reticle_ctrl: Control
+var operator: OperatorHUD
 var death_ctrl: Control
 var toast_ctrl: Control
 var help_panel: Control
@@ -71,7 +82,6 @@ var _panel_style := StyleBoxFlat.new()
 var _solid_panel_style := StyleBoxFlat.new()
 var _key_style := StyleBoxFlat.new()
 var _previous_score: Array = []
-var _previous_stats: Array = []
 var _perf_accum: float = 0.0
 var _perf_text: String = ""
 var _tactic_sig: String = ""
@@ -113,6 +123,10 @@ func _ready() -> void:
 	_key_style.set_border_width_all(1)
 	_key_style.set_corner_radius_all(4)
 
+	operator = OperatorHUD.new()
+	operator.name = "Operator"
+	add_child(operator)
+	operator.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	score = _control("Score", Vector2(0.5, 0), Rect2(-416, 14, 832, 92), _draw_score)
 	perf_ctrl = _control("Perf", Vector2(0, 0), Rect2(20, 14, 204, 32), _draw_perf)
 	tactic_ctrl = _control("Tactics", Vector2(0, 0), Rect2(20, 52, 204, 36), _draw_tactics)
@@ -120,22 +134,30 @@ func _ready() -> void:
 	help_panel = _control("Help", Vector2.ONE, Rect2(-374, -298, 354, 278), _draw_help)
 	map_background = _control("Field", Vector2(1, 0), Rect2(-296, 14, 276, 158), _draw_field)
 	minimap_ctrl = _control("Markers", Vector2(1, 0), Rect2(Vector2(-286, 24), MAP_SIZE), _draw_minimap)
-	reticle_ctrl = _control("Reticle", Vector2.ZERO, Rect2(), _draw_reticle)
-	reticle_ctrl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	death_ctrl = _control("DeathBanner", Vector2(0.5, 0.5), Rect2(-295, -142, 590, 284), _draw_death_banner)
 	toast_ctrl = _control("EconToast", Vector2(0.5, 0), Rect2(-250, 114, 500, 40), _draw_toast)
 	get_viewport().size_changed.connect(_layout)
-	_layout()
+	_apply_mode()
 	MatchRules.hit_event.connect(_on_hit_event)
 	MatchRules.econ_notice.connect(_on_econ_notice)
 
 func _on_hit_event(_target_id: String, attacker_id: String, dmg: float, _ttype: String) -> void:
-	if is_instance_valid(controlled_robot) and attacker_id == controlled_robot.robot_id:
+	if not is_ob_mode and is_instance_valid(controlled_robot) and attacker_id == controlled_robot.robot_id:
 		hit_flash_timer = 0.20
 		last_hit_damage = dmg
+		operator.queue_redraw()
+
+func begin_match(robot: Node, observing: bool) -> void:
+	_player_help = false
+	_ob_help = true
+	toast_timer = 0.0
+	toast_ctrl.queue_redraw()
+	controlled_robot = robot
+	is_ob_mode = observing
+	visible = true
 
 func _on_econ_notice(rid: String, msg: String, ok: bool) -> void:
-	if rid == "" or (is_instance_valid(controlled_robot) and rid == controlled_robot.robot_id):
+	if rid == "" or (not is_ob_mode and is_instance_valid(controlled_robot) and rid == controlled_robot.robot_id):
 		toast_text = msg
 		toast_ok = ok
 		toast_timer = 3.4 if rid == "" else 2.6
@@ -157,27 +179,58 @@ func _control(title: String, anchor: Vector2, rect: Rect2, painter: Callable) ->
 	add_child(ctrl)
 	return ctrl
 
+func _apply_mode() -> void:
+	operator.visible = not is_ob_mode
+	for panel in [score, status, perf_ctrl, tactic_ctrl]:
+		panel.visible = is_ob_mode
+	help_panel.visible = _ob_help if is_ob_mode else _player_help
+	map_background.visible = is_ob_mode or _player_help
+	minimap_ctrl.visible = map_background.visible
+	toast_ctrl.set_anchors_preset(Control.PRESET_CENTER_TOP if is_ob_mode else Control.PRESET_BOTTOM_LEFT)
+	toast_ctrl.offset_left = -250.0 if is_ob_mode else 28.0
+	toast_ctrl.offset_right = toast_ctrl.offset_left + 500.0
+	toast_ctrl.offset_top = 114.0 if is_ob_mode else -276.0
+	toast_ctrl.offset_bottom = toast_ctrl.offset_top + 40.0
+	toast_ctrl.queue_redraw()
+	_layout()
+	status.queue_redraw()
+	operator.queue_redraw()
+
 func _layout() -> void:
 	var viewport_size := get_viewport().get_visible_rect().size
 	var map_top := 14.0 if viewport_size.x >= 1410.0 else 112.0
+	if not is_ob_mode:
+		map_top = 168.0
 	map_background.offset_top = map_top
 	map_background.offset_bottom = map_top + 158.0
 	minimap_ctrl.offset_top = map_top + 10.0
 	minimap_ctrl.offset_bottom = map_top + 10.0 + MAP_SIZE.y
 
 func toggle_help() -> void:
-	help_panel.visible = not help_panel.visible
+	if is_ob_mode:
+		_ob_help = not _ob_help
+	else:
+		_player_help = not _player_help
+	_apply_mode()
 
 func _process(delta: float) -> void:
 	if hit_flash_timer > 0.0:
 		hit_flash_timer = maxf(0.0, hit_flash_timer - delta)
 	if toast_timer > 0.0:
 		toast_timer = maxf(0.0, toast_timer - delta)
-		toast_ctrl.queue_redraw()
+		if toast_timer <= 0.0:
+			toast_ctrl.queue_redraw()
 	if not visible:
 		return
 
-	var remaining := int(maxf(0.0, MatchRules.duration_s - MatchRules.elapsed_s))
+	death_ctrl.queue_redraw()
+	if minimap_ctrl.visible:
+		minimap_ctrl.queue_redraw()
+	if not is_ob_mode:
+		operator.refresh(delta)
+		return
+
+	var remaining := ceili(maxf(0.0, MatchRules.duration_s - MatchRules.elapsed_s))
 	var values: Array = [remaining]
 	for team in ["red", "blue"]:
 		var state: Dictionary = MatchRules.team_state[team]
@@ -211,36 +264,6 @@ func _process(delta: float) -> void:
 	if values != _previous_score:
 		_previous_score = values
 		score.queue_redraw()
-
-	var stats: Array = []
-	if not is_ob_mode and is_instance_valid(controlled_robot):
-		var r: Node = controlled_robot
-		var on_fort: bool = MatchRules.is_at_own_active_fortress(r)
-		var fort_res: int = int(MatchRules.get_fortress_reserve_remaining(r.team)) if on_fort else 0
-		stats = [
-			r.robot_id, r.archetype, r.first_person, r.is_alive, r.weakened,
-			int(ceil(r.respawn_timer)), int(ceil(r.invuln_timer)), int(ceil(r.buyback_gun_lock_timer * 10.0)),
-			int(r.hp), int(r.max_hp), int(r.heat), int(r.heat_limit), r.overheat_active,
-			int(r.ammo), fort_res, int(r.level), int(r.xp),
-			r.spin_top_enabled, r.tunnel_fold_state, int(round(r.tunnel_cooling_timer)),
-			r.active_crossing_types.size(), r.crossing_def_timer > 0.0,
-			r.auto_aim_active, r.ext_aim_valid or r._player_builtin_aim_locked,
-			MatchRules.is_team_double_vulnerable(r.team),
-		]
-		if r.archetype == "tunnel_sentry":
-			stats.append_array([
-				r.stance, int(round(r.stance_cd * 10.0)), r.is_stance_decayed(),
-				int(r.sentry_free_ammo_bank),
-				int(round(r.enh_budgets.enh_mobile)),
-				int(round(r.enh_budgets.enh_attack)),
-				int(round(r.enh_budgets.enh_defense)),
-			])
-	if stats != _previous_stats:
-		_previous_stats = stats
-		status.queue_redraw()
-	death_ctrl.queue_redraw()
-	reticle_ctrl.queue_redraw()
-	minimap_ctrl.queue_redraw()
 
 	_perf_accum += delta
 	if _perf_accum >= 0.25:
@@ -426,110 +449,12 @@ func _draw_score() -> void:
 	_center(score, 256.0, 79.0, 320.0, alert_txt, 13, alert_col, alert_col != MUTED)
 
 func _draw_status() -> void:
-	if is_ob_mode or not is_instance_valid(controlled_robot):
-		status.draw_style_box(_panel_style, Rect2(0, 114, 392, 86))
-		_text(status, 18, 146, "自由观战视角", 20, TEXT, true)
-		_draw_pill(status, Rect2(148, 128, 46, 22), Color(MINT, 0.16), Color(MINT, 0.5), 4)
-		_center(status, 148, 144, 46, "OB", 13, MINT, true)
-		var hint := "F2 打开设置" if NetworkManager.is_lan_active and not is_instance_valid(controlled_robot) else "F3 返回控车"
-		_text(status, 18, 178, "WASD + E/C 升降漫游   ·   鼠标转向   ·   %s" % hint, 14, MUTED)
-		return
-
-	var r: Node = controlled_robot
-	var sentry: bool = r.archetype == "tunnel_sentry"
-	var y := 0.0 if sentry else 28.0
-	var card_w := 444.0
-	status.draw_style_box(_panel_style, Rect2(0, y, card_w, 200.0 - y))
-	var team_col := RED if r.team == "red" else BLUE
-	status.draw_line(Vector2(10, y + 1.5), Vector2(card_w - 10, y + 1.5), team_col, 2.5)
-
-	var label := str(GameConfig.ARCHETYPES[r.archetype].label).get_slice(" ", 0)
-	if not sentry:
-		label += "  Lv.%d" % int(r.level)
-	_text(status, 18, y + 31, label, 20, TEXT, true)
-
-	# Dynamic non-overlapping callsign placement right after title!
-	var title_px := bold.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
-	var unit_id := str(r.robot_id).trim_suffix("_" + str(r.archetype))
-	var id_x := 18.0 + title_px + 12.0
-	_draw_pill(status, Rect2(id_x, y + 13, 98, 22), Color(team_col, 0.14), Color(team_col, 0.40), 4)
-	_center(status, id_x, y + 29, 98, unit_id, 13, team_col, true)
-
-	var view_tag := "FPV 第一人称" if r.first_person else "TPV 第三人称"
-	_text(status, card_w - 132, y + 30, view_tag, 14, MINT, true, 114, HORIZONTAL_ALIGNMENT_RIGHT)
-	status.draw_line(Vector2(18, y + 44), Vector2(card_w - 18, y + 44), LINE)
-
-	# HP & Heat Bars
-	var hp_col := RED if (r.hp / maxf(1.0, r.max_hp)) < 0.30 else MINT
-	_bar(y + 68, "生命", r.hp, r.max_hp, hp_col)
-	var cool_s: float = r.get_effective_cooling_rate() if r.has_method("get_effective_cooling_rate") else float(r.cooling_rate)
-	var cool_tag := "0热无限" if (sentry and r.stance == "enh_attack") else ("-%d/s" % int(round(cool_s)))
-	_bar(y + 96, "超热!" if r.overheat_active else "热量", r.heat, r.heat_limit, RED if r.overheat_active else HEAT, cool_tag)
-
-	# Right-side Ammo Box
-	var ammo_box := Rect2(336, y + 51, 90, 54)
-	_draw_pill(status, ammo_box, Color("112232"), LINE, 6)
-	var on_fort: bool = MatchRules.is_at_own_active_fortress(r)
-	var fort_res: int = int(MatchRules.get_fortress_reserve_remaining(r.team)) if on_fort else 0
-	var ammo_cap_txt := ("备弹+%d" % fort_res) if fort_res > 0 else "允许发弹"
-	_center(status, ammo_box.position.x, y + 68, ammo_box.size.x, ammo_cap_txt, 12, MINT if fort_res > 0 else MUTED, fort_res > 0)
-	var ammo_col := RED if int(r.ammo) <= 0 else (HEAT if int(r.ammo) < 30 else TEXT)
-	_center(status, ammo_box.position.x, y + 97, ammo_box.size.x, str(r.ammo), 25, ammo_col, true, true)
-
-	# Row 1 of tactical badges: Chassis/Spin + Tunnel/Crossing buffs
-	var bonus := "跨越+50%" if r.active_crossing_types.size() >= 2 else ("跨越+25%" if r.crossing_def_timer > 0.0 else "无增益")
-	var spin_txt := "倒云台过洞" if r.tunnel_fold_state != "normal" else ("小陀螺·开" if r.spin_top_enabled else "常规行驶")
-	var spin_col := HEAT if r.tunnel_fold_state != "normal" else (MINT if r.spin_top_enabled else MUTED)
-	_text(status, 18, y + 125, "底盘: %s" % spin_txt, 14, spin_col, r.spin_top_enabled or r.tunnel_fold_state != "normal")
-	var cool_buff_txt := ("隧道冷却 %.0fs" % r.tunnel_cooling_timer) if r.tunnel_cooling_timer > 0.5 else "隧道冷却 0s"
-	_text(status, 156, y + 125, "%s   ·   %s" % [cool_buff_txt, bonus], 14, MINT if (r.tunnel_cooling_timer > 0.5 or r.crossing_def_timer > 0.0) else MUTED)
-
-	# Row 2: Auto-Aim + Invuln / Double-Vuln / Quick Economy keys
-	var aim_locked: bool = r.auto_aim_active and (r.ext_aim_valid or r._player_builtin_aim_locked)
-	var aim_txt := "右键自瞄: 已锁定" if aim_locked else ("右键自瞄: 搜敌中" if r.auto_aim_active else "右键自瞄: 待机")
-	var aim_col := CYAN if aim_locked else (HEAT if r.auto_aim_active else MUTED)
-	_text(status, 18, y + 149, aim_txt, 14, aim_col, r.auto_aim_active)
-
-	var extra_tag := "[B]买弹  [G]远程回血"
-	var extra_col := MUTED
-	if r.buyback_gun_lock_timer > 0.1:
-		extra_tag = "买活无敌禁火 %.1fs" % r.buyback_gun_lock_timer
-		extra_col = HEAT
-	elif r.invuln_timer > 0.1:
-		extra_tag = "复活无敌保护 %.0fs" % r.invuln_timer
-		extra_col = MINT
-	elif MatchRules.is_team_double_vulnerable(r.team):
-		extra_tag = "警告: 承受双倍易伤!"
-		extra_col = VULN
-	_text(status, 176, y + 149, extra_tag, 14, extra_col, extra_col != MUTED)
-
-	# Row 3 (Sentry Only): Clean Chinese Stance Badge + Cooldown + Free Ammo Bank + 15s Enhanced Budgets
-	if sentry:
-		status.draw_line(Vector2(18, 159), Vector2(card_w - 18, 159), Color(1, 1, 1, 0.07))
-		var st_cn: String = STANCE_LABELS.get(r.stance, r.stance)
-		var is_enh := str(r.stance).begins_with("enh_")
-		var dec_tag := "·衰减" if r.is_stance_decayed() else ""
-		var st_col := CYAN if is_enh else (HEAT if dec_tag != "" else MINT)
-		_draw_pill(status, Rect2(18, 166, 82, 22), Color(st_col, 0.16), Color(st_col, 0.55), 4)
-		_center(status, 18, 182, 82, st_cn + dec_tag, 13, st_col, true)
-		var cd_txt := ("CD %.1fs" % r.stance_cd) if r.stance_cd > 0.05 else "就绪"
-		var sentry_info := "%s  |  补给弹库 %d  |  强化 机%.0f 攻%.0f 防%.0f" % [
-			cd_txt, int(r.sentry_free_ammo_bank),
-			r.enh_budgets.enh_mobile, r.enh_budgets.enh_attack, r.enh_budgets.enh_defense
-		]
-		_text(status, 108, 182, sentry_info, 13, TEXT if is_enh else MUTED, false)
-
-func _bar(y: float, caption: String, value: float, maximum: float, color: Color, suffix: String = "") -> void:
-	_text(status, 18, y, caption, 14, MUTED, true)
-	var track := Rect2(60, y - 10, 140, 9)
-	_draw_pill(status, track, Color("223545"), Color.TRANSPARENT, 4)
-	var fill_ratio := clampf(value / maxf(maximum, 0.001), 0.0, 1.0)
-	if fill_ratio > 0.005:
-		_draw_pill(status, Rect2(60, y - 10, maxf(6.0, 140.0 * fill_ratio), 9), color, Color.TRANSPARENT, 4)
-	var txt := "%d/%d" % [int(value), int(maximum)]
-	if suffix != "":
-		txt += " (%s)" % suffix
-	_text(status, 208, y, txt, 14, TEXT, true, -1, HORIZONTAL_ALIGNMENT_LEFT, true)
+	status.draw_style_box(_panel_style, Rect2(0, 114, 392, 86))
+	_text(status, 18, 146, "自由观战视角", 20, TEXT, true)
+	_draw_pill(status, Rect2(148, 128, 46, 22), Color(MINT, 0.16), Color(MINT, 0.5), 4)
+	_center(status, 148, 144, 46, "OB", 13, MINT, true)
+	var hint := "F2 打开设置" if NetworkManager.is_lan_active and not is_instance_valid(controlled_robot) else "F3 返回控车"
+	_text(status, 18, 178, "WASD + E/C 升降漫游   ·   鼠标转向   ·   %s" % hint, 14, MUTED)
 
 func _draw_help() -> void:
 	help_panel.draw_style_box(_panel_style, Rect2(Vector2.ZERO, help_panel.size))
@@ -620,9 +545,12 @@ func _draw_death_banner() -> void:
 		var bb_cost := MatchRules.get_buyback_cost(r)
 		var gold := int(MatchRules.team_state.get(r.team, {}).get("gold", 0.0))
 		var bb_col := MINT if gold >= bb_cost else HEAT
-		_center(death_ctrl, dbox.position.x, dbox.position.y + 118, dbox.size.x, "[R] 立即买活满血无虚弱 (%d 金币 / 当前 %d)   ·   [Tab] 切换队友" % [bb_cost, gold], 14, bb_col, true)
+		var buyback := "[R] 买活并回满血量（需要 %d 金币，现有 %d）" % [bb_cost, gold]
+		if not NetworkManager.is_lan_active:
+			buyback += "   ·   [Tab] 切换队友"
+		_center(death_ctrl, dbox.position.x, dbox.position.y + 118, dbox.size.x, buyback, 14, bb_col, true)
 	elif r.weakened:
-		var wbox := Rect2(45, 92, 500, 84)
+		var wbox := Rect2(45, 228, 500, 84)
 		death_ctrl.draw_style_box(_solid_panel_style, wbox)
 		death_ctrl.draw_line(Vector2(wbox.position.x + 14, wbox.position.y + 2), Vector2(wbox.end.x - 14, wbox.position.y + 2), HEAT, 3.0)
 		_center(death_ctrl, wbox.position.x, wbox.position.y + 35, wbox.size.x, "虚弱状态 (禁开火 / 禁占点 / 保护无敌 %.0fs)" % maxf(0.0, r.invuln_timer), 18, HEAT, true)
@@ -631,7 +559,7 @@ func _draw_death_banner() -> void:
 		var rs: Dictionary = MatchRules.rune_state.get(r.team, {})
 		var lit_c: int = int(rs.get("lit_count", 0))
 		var rtype_cn := "大能量机关" if str(rs.get("window_type", "")) == "large" else "小能量机关"
-		var rbox := Rect2(35, 198, 520, 68)
+		var rbox := Rect2(35, 248, 520, 68)
 		death_ctrl.draw_style_box(_solid_panel_style, rbox)
 		var rcol := HEAT if r._player_rune_aim_active else CYAN
 		death_ctrl.draw_line(Vector2(rbox.position.x + 14, rbox.position.y + 2), Vector2(rbox.end.x - 14, rbox.position.y + 2), rcol, 3.0)
@@ -642,57 +570,16 @@ func _draw_death_banner() -> void:
 func _draw_toast() -> void:
 	if toast_timer <= 0.0 or toast_text == "":
 		return
-	toast_ctrl.draw_style_box(_solid_panel_style, Rect2(Vector2.ZERO, toast_ctrl.size))
 	var col := MINT if toast_ok else HEAT
+	if not is_ob_mode:
+		var w := bold.get_string_size(toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 36
+		toast_ctrl.draw_rect(Rect2(0, 0, w, 40), Color(INK, 0.78))
+		toast_ctrl.draw_rect(Rect2(0, 0, 3, 40), col)
+		_text(toast_ctrl, 18, 26, toast_text, 15, TEXT, true)
+		return
+	toast_ctrl.draw_style_box(_solid_panel_style, Rect2(Vector2.ZERO, toast_ctrl.size))
 	toast_ctrl.draw_line(Vector2(14, toast_ctrl.size.y - 2), Vector2(toast_ctrl.size.x - 14, toast_ctrl.size.y - 2), col, 2.5)
 	_center(toast_ctrl, 0, 26, toast_ctrl.size.x, toast_text, 15, col, true)
-
-func _draw_reticle() -> void:
-	if is_ob_mode or not is_instance_valid(controlled_robot) or not controlled_robot.is_alive:
-		return
-	var r: Node = controlled_robot
-	var c := reticle_ctrl.size * 0.5
-	var locked: bool = r.auto_aim_active and (r.ext_aim_valid or r._player_builtin_aim_locked)
-	var col := Color(0.26, 1.0, 0.56, 0.95)
-	if hit_flash_timer > 0.0:
-		col = Color(1.0, 0.25, 0.22, 1.0)
-	elif locked:
-		col = Color(0.18, 0.94, 1.0, 0.98)
-	elif r.auto_aim_active:
-		col = Color(1.0, 0.80, 0.24, 0.95)
-
-	var shadow := Color(0.0, 0.0, 0.0, 0.65)
-	var gap := 6.0 if locked else 8.0
-	var length := 13.0
-	reticle_ctrl.draw_circle(c, 3.2, shadow)
-	reticle_ctrl.draw_circle(c, 2.1, col)
-	for d in [Vector2(-1, 0), Vector2(1, 0), Vector2(0, -1), Vector2(0, 1)]:
-		reticle_ctrl.draw_line(c + d * gap, c + d * (gap + length), shadow, 4.0)
-		reticle_ctrl.draw_line(c + d * gap, c + d * (gap + length), col, 2.0)
-
-	# Tactical corner lock brackets when RMB auto-aim locks onto armor plate
-	if locked:
-		var b := 17.0
-		var arm := 6.0
-		for sx in [-1.0, 1.0]:
-			for sy in [-1.0, 1.0]:
-				var corner := c + Vector2(sx * b, sy * b)
-				reticle_ctrl.draw_line(corner, corner + Vector2(-sx * arm, 0), col, 2.0)
-				reticle_ctrl.draw_line(corner, corner + Vector2(0, -sy * arm), col, 2.0)
-
-	# Subtle peripheral heat arc around reticle when heat >= 30%
-	var heat_ratio := clampf(float(r.heat) / maxf(1.0, float(r.heat_limit)), 0.0, 1.0)
-	if heat_ratio >= 0.30:
-		var arc_col := RED if r.overheat_active else (HEAT if heat_ratio >= 0.75 else Color(MINT, 0.65))
-		reticle_ctrl.draw_arc(c, 26.0, deg_to_rad(135.0), deg_to_rad(135.0 + 270.0 * heat_ratio), 24, arc_col, 2.4)
-
-	# Hit-marker X ticks + floating damage pop when armor hit confirmed
-	if hit_flash_timer > 0.0:
-		for d in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
-			reticle_ctrl.draw_line(c + d * 6.5, c + d * 16.5, shadow, 4.2)
-			reticle_ctrl.draw_line(c + d * 6.5, c + d * 16.5, col, 2.5)
-		if last_hit_damage > 0.0:
-			_text(reticle_ctrl, c.x + 20.0, c.y - 12.0, "-%d" % int(round(last_hit_damage)), 15, col, true, -1, HORIZONTAL_ALIGNMENT_LEFT, true)
 
 func _draw_minimap() -> void:
 	var sx := MAP_SIZE.x / GameConfig.ARENA_WIDTH

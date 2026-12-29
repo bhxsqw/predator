@@ -4,6 +4,9 @@ extends Node
 signal hit_event(target_id: String, attacker_id: String, damage: float, target_type: String)
 signal econ_notice(robot_id: String, message: String, ok: bool)
 
+const BASE_MAX_HP := 10000.0
+const OUTPOST_MAX_HP := 1000.0
+
 var match_running: bool = false
 var match_finished: bool = false
 var winner_team: String = "" # "red", "blue", "draw", or ""
@@ -42,11 +45,11 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 	var r_noise := randf_range(0.30, 0.52)
 	var iw_prob := randf_range(0.82, 0.95)
 	return {
-		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_hp": BASE_MAX_HP, "base_min_hp": BASE_MAX_HP, "base_armor_open": false,
 		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
-		"outpost_hp": 1000.0, "outpost_owner": team_name, "outpost_ever_destroyed": false,
+		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": team_name, "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": cap_lv,
@@ -72,11 +75,11 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 
 var team_state := {
 	"red": {
-		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_hp": BASE_MAX_HP, "base_min_hp": BASE_MAX_HP, "base_armor_open": false,
 		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
-		"outpost_hp": 1000.0, "outpost_owner": "red", "outpost_ever_destroyed": false,
+		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": "red", "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": 2,
@@ -99,11 +102,11 @@ var team_state := {
 		"recent_dart_hit_s": 0.0,
 	},
 	"blue": {
-		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_hp": BASE_MAX_HP, "base_min_hp": BASE_MAX_HP, "base_armor_open": false,
 		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
-		"outpost_hp": 1000.0, "outpost_owner": "blue", "outpost_ever_destroyed": false,
+		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": "blue", "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": 2,
@@ -296,10 +299,10 @@ func get_all_robots() -> Array:
 	return robots.values()
 
 func get_base_hp(team: String) -> float:
-	return float(team_state.get(team, {}).get("base_hp", 10000.0))
+	return float(team_state.get(team, {}).get("base_hp", BASE_MAX_HP))
 
 func get_logistics_lambda(team: String) -> float:
-	var dmg := 10000.0 - get_base_hp(team)
+	var dmg := BASE_MAX_HP - get_base_hp(team)
 	return clampf(1.0 - dmg / 20000.0, 0.5, 1.0)
 
 func _physics_process(delta: float) -> void:
@@ -573,7 +576,7 @@ func _step_radar_vuln_and_darts(delta: float) -> void:
 								var b_dmg := minf(float(ots["base_hp"]), 500.0 * opp_def_mult)
 								ots["base_hp"] = maxf(0.0, float(ots["base_hp"]) - b_dmg)
 								ts["total_damage"] = float(ts.get("total_damage", 0.0)) + b_dmg
-								ots["base_min_hp"] = minf(float(ots.get("base_min_hp", 10000.0)), float(ots["base_hp"]))
+								ots["base_min_hp"] = minf(float(ots.get("base_min_hp", BASE_MAX_HP)), float(ots["base_hp"]))
 								ots["base_buff_disabled_s"] = 30.0
 								ots["base_armor_temp_open_s"] = 30.0
 								if float(ots["base_hp"]) <= 4000.0:
@@ -674,7 +677,7 @@ func is_fortress_active(team: String) -> bool:
 
 func get_fortress_reserve_remaining(team: String) -> float:
 	var ts: Dictionary = team_state.get(team, {})
-	var base_loss := maxf(0.0, 10000.0 - float(ts.get("base_min_hp", 10000.0)))
+	var base_loss := maxf(0.0, BASE_MAX_HP - float(ts.get("base_min_hp", BASE_MAX_HP)))
 	var cap := minf(500.0, 100.0 + floor(base_loss / 15.0))
 	var rem := maxf(0.0, cap - float(ts.get("fortress_reserve_used", 0.0)))
 	ts["fortress_reserve_ammo"] = rem
@@ -689,7 +692,7 @@ func consume_fortress_reserve_ammo(team: String, rounds: float = 1.0) -> bool:
 
 func get_fortress_cooling_bonus(team: String) -> float:
 	## Official Sec 5.6.4.9: extra cooling w = min(75, floor(Delta / 80)) on active own Fortress.
-	var base_loss := maxf(0.0, 10000.0 - float(team_state.get(team, {}).get("base_min_hp", 10000.0)))
+	var base_loss := maxf(0.0, BASE_MAX_HP - float(team_state.get(team, {}).get("base_min_hp", BASE_MAX_HP)))
 	return minf(75.0, floor(base_loss / 80.0))
 
 func is_on_fortress_platform(robot: Node, side_team: String) -> bool:
@@ -1163,7 +1166,7 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 				return
 			var next_hp := maxf(0.0, bhp0 - raw_damage * dmg_mult)
 			team_state[target_team]["base_hp"] = next_hp
-			team_state[target_team]["base_min_hp"] = minf(float(team_state[target_team].get("base_min_hp", 10000.0)), next_hp)
+			team_state[target_team]["base_min_hp"] = minf(float(team_state[target_team].get("base_min_hp", BASE_MAX_HP)), next_hp)
 			dealt_dmg = maxf(0.0, bhp0 - next_hp)
 			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and dealt_dmg > 0.0:
 				attacker.grant_xp(dealt_dmg * 0.5)

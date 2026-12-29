@@ -242,9 +242,7 @@ func _on_start_singleplayer() -> void:
 	_clear_robots()
 	MatchRules.reset_match()
 
-	# Full active 3v3 single-player match:
-	# - Your teammates (including your team's RL v8.0 Sentry + active tactical infantry) fight alongside you
-	# - Press Tab anytime to take over any teammate; the previous car seamlessly returns to AI!
+	# All six cars start under AI control. Only an operator takes a seat.
 	var r_leg := _spawn_robot("red_leg_1", "red", "leg_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, -1.1))
 	var r_tun := _spawn_robot("red_tunnel_1", "red", "tunnel_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, 1.1))
 	var r_sen := _spawn_robot("red_sentry", "red", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_SUPPLY") + Vector3(0.7, 0.15, -0.6))
@@ -427,7 +425,7 @@ func _select_local_robot(r: Node) -> void:
 	if is_instance_valid(controlled_robot) and controlled_robot != r:
 		controlled_robot.set_active_camera(false)
 		if local_test_robots.has(controlled_robot):
-			# Hand previous Red teammate right back to active RL/tactical AI!
+			# Return the previous teammate to AI control.
 			controlled_robot.control_mode = "rl_ai"
 	controlled_robot = r
 	if is_instance_valid(controlled_robot):
@@ -440,10 +438,8 @@ func _select_local_robot(r: Node) -> void:
 func _enter_match(robot: Node, ob: bool) -> void:
 	lobby_layer.visible = false
 	settings_layer.visible = false
-	hud_node.visible = true
 	is_ob_mode = ob
-	hud_node.is_ob_mode = ob
-	hud_node.controlled_robot = robot
+	hud_node.begin_match(robot, ob)
 	ob_camera.current = ob or not is_instance_valid(robot)
 	if is_instance_valid(robot) and not ob:
 		robot.set_active_camera(true)

@@ -6,6 +6,7 @@ extends CharacterBody3D
 
 const PROJECTILE_SCRIPT = preload("res://scripts/projectile.gd")
 const MESH_BUILDER = preload("res://scripts/robot_mesh_builder.gd")
+const CALLSIGN_LAYER := 4 # Independent of layer 2 tracers and hit effects.
 const FPV_MOUNT := Vector3(0.0, 0.098, -0.120)
 const FPV_FOLDED_MOUNT := Vector3(0.0, 0.018, -0.235)
 
@@ -267,6 +268,7 @@ func _build_visual_and_cameras() -> void:
 	cam_fpv = Camera3D.new()
 	cam_fpv.position = FPV_MOUNT
 	cam_fpv.fov = 72.0
+	cam_fpv.cull_mask &= ~CALLSIGN_LAYER
 	cam_fpv.near = 0.08
 	cam_fpv.current = false
 	gimbal_pitch_node.add_child(cam_fpv)
@@ -279,13 +281,13 @@ func _build_visual_and_cameras() -> void:
 	cam_tpv.current = false
 	gimbal_pitch_node.add_child(cam_tpv)
 
-	# Floating 3D Tactical Callsign Plate (layer 2 -> visible to player/OB cameras, invisible to AimCamera!)
+	# Chase and observer cameras show full callsigns. FPV uses the HUD roster.
 	if _label_3d_font == null:
 		_label_3d_font = SystemFont.new()
 		_label_3d_font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"])
 		_label_3d_font.font_weight = 700
 	hp_label_3d = Label3D.new()
-	hp_label_3d.layers = 2
+	hp_label_3d.layers = CALLSIGN_LAYER
 	hp_label_3d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	hp_label_3d.position = Vector3(0.0, h + 0.30, 0.0)
 	hp_label_3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -320,7 +322,7 @@ func ensure_aim_viewport() -> void:
 	aim_camera = Camera3D.new()
 	aim_camera.fov = 45.0 # Matches Daedalus 4:3 optical camera FOV
 	aim_camera.near = 0.45 # Clips own barrel/turret (<0.41m) cleanly with ZERO lever-arm extrinsic offset!
-	aim_camera.cull_mask = 1 # Only see real world geometry (hide floating 3D HP text on layer 2!)
+	aim_camera.cull_mask = 1 # World geometry only.
 	aim_viewport.add_child(aim_camera)
 
 func _build_armor_plate(glyph: String, plate_idx: int) -> Area3D:
