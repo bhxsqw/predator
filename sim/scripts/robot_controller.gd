@@ -178,6 +178,10 @@ var aim_cam_anchor: Node3D
 var cam_fpv: Camera3D
 var cam_tpv: Camera3D
 var _previous_player_position := Vector3.ZERO
+var _chassis_visual_previous_position := Vector3.ZERO
+var _chassis_visual_previous_rotation := Vector3.ZERO
+var _chassis_visual_physics_position := Vector3.ZERO
+var _chassis_visual_physics_rotation := Vector3.ZERO
 var aim_viewport: SubViewport
 var aim_camera: Camera3D
 var nav_agent: NavigationAgent3D
@@ -207,6 +211,10 @@ func _ready() -> void:
 	_build_visual_and_cameras()
 	if is_instance_valid(chassis_visual):
 		chassis_visual.rotation.y = gimbal_yaw
+		_chassis_visual_previous_position = chassis_visual.position
+		_chassis_visual_physics_position = chassis_visual.position
+		_chassis_visual_previous_rotation = chassis_visual.rotation
+		_chassis_visual_physics_rotation = chassis_visual.rotation
 	net_target_pos = global_position
 	ai_last_pos = global_position
 	_ai_prev_pos = global_position
@@ -397,12 +405,28 @@ func _process(_delta: float) -> void:
 		offset *= 1.0 - clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
 		mount += gimbal_pitch_node.global_basis.inverse() * offset
 	cam_fpv.position = mount
+	if not is_instance_valid(chassis_visual):
+		return
+	# The chassis is a child of the physics body. Apply the same residual
+	# movement used by the camera, then interpolate suspension and heading so
+	# looking down never exposes 100 Hz position steps at a high refresh rate.
+	var alpha := clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
+	var local_root_offset := global_transform.basis.inverse() * (offset * (1.0 - alpha))
+	chassis_visual.position = _chassis_visual_physics_position + local_root_offset + \
+		(_chassis_visual_previous_position - _chassis_visual_physics_position) * (1.0 - alpha)
+	chassis_visual.rotation = Vector3(
+		lerp_angle(_chassis_visual_previous_rotation.x, _chassis_visual_physics_rotation.x, alpha),
+		lerp_angle(_chassis_visual_previous_rotation.y, _chassis_visual_physics_rotation.y, alpha),
+		lerp_angle(_chassis_visual_previous_rotation.z, _chassis_visual_physics_rotation.z, alpha))
 
 func _sync_gimbal_rotation() -> void:
 	gimbal_yaw_node.rotation.y = gimbal_yaw
 	gimbal_pitch_node.rotation.x = clampf(gimbal_pitch * (1.0 - tunnel_fold_alpha), deg_to_rad(-28.0), deg_to_rad(44.0))
 
 func _physics_process(delta: float) -> void:
+	if is_instance_valid(chassis_visual):
+		_chassis_visual_previous_position = _chassis_visual_physics_position
+		_chassis_visual_previous_rotation = _chassis_visual_physics_rotation
 	_update_timers_and_heat(delta)
 	_update_hp_label()
 
@@ -420,6 +444,7 @@ func _physics_process(delta: float) -> void:
 
 	if not is_alive:
 		_step_powered_off(delta)
+		_record_chassis_visual_pose()
 		return
 
 	if _dead_droop_alpha > 0.0:
@@ -480,6 +505,13 @@ func _physics_process(delta: float) -> void:
 				wn.scale.y = 1.0 / p_sc
 
 	_update_visual_physics_fx(delta)
+	_record_chassis_visual_pose()
+
+func _record_chassis_visual_pose() -> void:
+	if not is_instance_valid(chassis_visual):
+		return
+	_chassis_visual_physics_position = chassis_visual.position
+	_chassis_visual_physics_rotation = chassis_visual.rotation
 
 func _update_visual_physics_fx(delta: float) -> void:
 	## Zero-overhead visual physics dynamics: wheel roll, suspension pitch/roll, Sentry LiDAR spin, muzzle flash & barrel recoil!
