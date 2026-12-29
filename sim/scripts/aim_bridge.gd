@@ -1,9 +1,6 @@
 extends Node
-## High-Speed 250 Hz Auto-Aim Bridge (Plan A):
-##   - Primary path: Native C++20 Triple-Buffered OpenGL PBO -> Lock-Free POSIX SHM (/dev/shm/rmuc2027_aim_shm)
-##     paired with RTX 4060 CUDA FP16 SZU ONNX (2.38 ms / 419 FPS) -> ZERO GPU stall, ZERO JPEG, ZERO TCP!
-##   - Also hosts the shared RmucNative C++20 250 Hz Isomorphic V-APF+IPPE+MPC accelerator for all 5 AI cars.
-##   - Automatic fallback to TCP if running headless or without native OpenGL texture handles.
+## External vision bridge. Forward+ streams frames to a local TCP client on demand.
+## The optional Linux extension adds shared AI workers and OpenGL camera capture.
 
 @export var listen_port: int = 19828
 @export var target_fps_shm: float = 250.0
@@ -38,7 +35,9 @@ var exp_target_priority: int = 0
 func _ready() -> void:
 	if ClassDB.class_exists("RmucNative"):
 		native_accel = ClassDB.instantiate("RmucNative")
-		use_shm_pbo = (DisplayServer.get_name() != "headless")
+		# The native AI worker is renderer-independent. Its camera readback
+		# expects a GL texture ID, which a Vulkan image handle cannot supply.
+		use_shm_pbo = DisplayServer.get_name() != "headless" and RenderingServer.get_rendering_device() == null
 		if use_shm_pbo:
 			native_accel.set_cam_active(false)
 	var err := server.listen(listen_port, "127.0.0.1")
@@ -49,8 +48,8 @@ func set_target_robot(robot: Node) -> void:
 	if is_instance_valid(target_robot) and target_robot != robot:
 		target_robot.enable_aim_camera(false)
 	target_robot = robot
-	if is_instance_valid(target_robot) and target_robot.has_method("ensure_aim_viewport"):
-		target_robot.ensure_aim_viewport()
+	# Built-in aiming needs no extra render target. Both capture paths allocate
+	# their viewport only when a consumer actually requests camera frames.
 	has_pending_exposure = false
 	awaiting_reply = false
 	was_aiming = false
@@ -90,20 +89,23 @@ func _process(delta: float) -> void:
 				native_accel.set_cam_active(false)
 		return
 
-	# Fast Path: Zero-Stall Triple-Buffered OpenGL PBO -> Lock-Free POSIX SHM (up to 250 Hz!)
-	if native_accel != null and use_shm_pbo and AppSettings.enable_auto_aim:
-		_step_shm_pbo_pipeline(delta)
+	var capture_gl := use_shm_pbo and AppSettings.enable_auto_aim
+	if not capture_gl and client == null:
 		return
-
-	# Fallback Path: TCP (headless / software / non-GL)
-	if client == null:
-		return
-	_read_aim_commands()
 	if not was_aiming:
 		was_aiming = true
 		if target_robot.has_method("ensure_aim_viewport"):
 			target_robot.ensure_aim_viewport()
+		if capture_gl:
+			target_robot.enable_aim_camera(true)
+			native_accel.set_cam_active(true)
 		send_accum = 1.0
+	if capture_gl:
+		_step_shm_pbo_pipeline(delta)
+		return
+
+	# Forward+ uses the TCP path when an external vision client is attached.
+	_read_aim_commands()
 	if awaiting_reply:
 		in_flight_timer += delta
 		if in_flight_timer >= 0.12:
@@ -114,14 +116,6 @@ func _process(delta: float) -> void:
 		_step_tcp_exposure_pipeline()
 
 func _step_shm_pbo_pipeline(delta: float) -> void:
-	if not was_aiming:
-		was_aiming = true
-		if target_robot.has_method("ensure_aim_viewport"):
-			target_robot.ensure_aim_viewport()
-		target_robot.enable_aim_camera(true) # UPDATE_ALWAYS while RMB held (async PBO = zero stall!)
-		native_accel.set_cam_active(true)
-		send_accum = 1.0
-
 	# 1. Lock-free atomic read of latest GPU SZU + V-APF + MPC response from POSIX SHM (< 1 us!)
 	var resp: PackedFloat64Array = native_accel.read_aim_response()
 	if resp.size() >= 5 and resp[0] > 0.0 and resp[0] != last_shm_resp_seq:

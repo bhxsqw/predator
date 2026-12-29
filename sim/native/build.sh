@@ -13,4 +13,7 @@ g++ -O3 -std=c++20 -shared -fPIC -Wall -Wextra -Wno-deprecated-enum-enum-convers
   -o "$SCRIPT_DIR/bin/librmuc_native.so" \
   -lopencv_calib3d -lopencv_core -lGL -lrt -ldl
 
+# Register the optional Linux extension only after the library builds. A fresh
+# checkout can run on Windows or without native dependencies.
+cp "$SCRIPT_DIR/rmuc_native.gdextension.in" "$SCRIPT_DIR/bin/rmuc_native.gdextension"
 ls -lh "$SCRIPT_DIR/bin/librmuc_native.so"
