@@ -23,7 +23,7 @@ func _ready() -> void:
 	print("Viewport ", get_viewport().size, " MSAA=", get_viewport().msaa_3d,
 		" VSync=", DisplayServer.window_get_vsync_mode(), " live=", AppSettings.enable_rl_bridge)
 	await _measure("lobby")
-	arch_opt.select(0)
+	menu.operator_tab.button_pressed = true
 	var start := Time.get_ticks_usec()
 	_on_start_singleplayer()
 	var spawned := Time.get_ticks_usec()

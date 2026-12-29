@@ -19,7 +19,6 @@ var menu := preload("res://scripts/arena_menu.gd").new()
 var lobby_layer: CanvasLayer
 var ip_edit: LineEdit
 var team_opt: OptionButton
-var arch_opt: OptionButton
 var status_lbl: Label
 
 var settings_layer: CanvasLayer
@@ -222,19 +221,15 @@ func _refresh_lobby_status() -> void:
 		return
 	var rl_txt := "开启" if AppSettings.enable_rl_bridge else "关闭"
 	var aim_txt := "开启" if AppSettings.enable_auto_aim else "关闭"
-	status_lbl.text = "视角: %s   ·   RL协同决策: %s   ·   外置自瞄: %s" % [
-		"第一人称" if AppSettings.default_fpv else "第三人称", rl_txt, aim_txt
-	]
+	menu.operator_tab.text = "第一人称操作" if AppSettings.default_fpv else "第三人称操作"
+	var mode := "自由观战" if menu.observer_tab.button_pressed else menu.operator_tab.text
+	status_lbl.text = "%s   ·   RL 协同决策 %s   ·   外置自瞄 %s" % [mode, rl_txt, aim_txt]
 
 func _selected_team() -> String:
 	return "red" if team_opt.selected == 0 else "blue"
 
 func _selected_archetype() -> String:
-	match arch_opt.selected:
-		0: return "leg_infantry"
-		1: return "tunnel_infantry"
-		2: return "tunnel_sentry"
-		_: return "ob"
+	return menu.selected_role()
 
 func _restart_current_match() -> void:
 	if lobby_layer.visible or NetworkManager.is_lan_active:
@@ -265,10 +260,10 @@ func _on_start_singleplayer() -> void:
 	var enemy_col := "blue" if my_team == "red" else "red"
 
 	var sel := _selected_archetype()
+	local_test_idx = menu.selected_seat_index()
 	if sel == "ob":
 		_enter_match(null, true)
 	else:
-		local_test_idx = 0 if sel == "leg_infantry" else (1 if sel == "tunnel_infantry" else 2)
 		_select_local_robot(local_test_robots[local_test_idx])
 		_enter_match(controlled_robot, false)
 
@@ -535,7 +530,7 @@ func _input(event: InputEvent) -> void:
 			KEY_G:
 				_request_econ_action("remote_heal")
 			KEY_TAB:
-				if local_test_robots.size() > 1 and not NetworkManager.is_lan_active:
+				if not is_ob_mode and local_test_robots.size() > 1 and not NetworkManager.is_lan_active:
 					local_test_idx = (local_test_idx + 1) % local_test_robots.size()
 					_select_local_robot(local_test_robots[local_test_idx])
 			KEY_1: _try_stance("mobile")
