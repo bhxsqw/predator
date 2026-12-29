@@ -2,6 +2,7 @@ extends Node3D
 ## Independent physics measurements. No network, robots or external bridges.
 const F = preload("res://scripts/field_layout.gd")
 const Terrain = preload("res://scripts/arena_terrain.gd")
+const Robot = preload("res://scripts/robot_controller.gd")
 var space: PhysicsDirectSpaceState3D
 var failures := 0
 var count := 0
@@ -73,10 +74,11 @@ func _ready() -> void:
 	get_tree().quit(1 if failures else 0)
 
 
-# Use independent chamfered 225 mm gauge bodies so this exercises terrain
-# seams and slope transitions without starting a match or loading any models.
+# Exercise the largest tunnel chassis on terrain without loading robot visuals.
 func _traverse() -> void:
+	const SPEED := 2.5
 	var carts := []
+	var longest := 0.0
 	for route in [
 		[Vector2(9.53,3.98),Vector2(9.53,1.38),0.0],
 		[Vector2(9.53,1.38),Vector2(9.53,3.98),0.2],
@@ -86,24 +88,15 @@ func _traverse() -> void:
 		[Vector2(6,9.8),Vector2(6,12.7),0.0],
 		[Vector2(5,7.5),Vector2(8,7.5),0.0]]:
 		var cart := CharacterBody3D.new()
-		var shape := CollisionShape3D.new()
-		var hull := ConvexPolygonShape3D.new()
-		var points := PackedVector3Array()
-		for x in [-1,1]:
-			for z in [-1,1]:
-				points.append(Vector3(x*0.132,0.0,z*0.138))
-				points.append(Vector3(x*0.211,0.065,z*0.221))
-				points.append(Vector3(x*0.211,0.225,z*0.221))
-		hull.points = points
-		shape.shape = hull
-		cart.add_child(shape)
+		Robot.configure_chassis(cart, GameConfig.ARCHETYPES["tunnel_sentry"])
+		# Opposing routes run simultaneously. Ignore only the other test carts.
+		cart.collision_mask &= ~2
 		cart.position=GameConfig.rm_to_godot(route[0].x,route[0].y,route[2]+0.03)
-		cart.collision_layer = 2
-		cart.collision_mask = 1
-		cart.floor_snap_length = 0.24
 		add_child(cart)
 		carts.append([cart,route])
-	for i in 120:
+		longest = maxf(longest, route[0].distance_to(route[1]))
+	# Allow the longest route plus half a second for settling and slope changes.
+	for i in ceili((longest / SPEED + 0.5) * Engine.physics_ticks_per_second):
 		await get_tree().physics_frame
 		for c in carts:
 			var v: CharacterBody3D = c[0]
@@ -111,7 +104,7 @@ func _traverse() -> void:
 			var line: Vector2 = c[1][1]-c[1][0]
 			var offset: Vector2 = c[1][1]-Vector2(rm.x,rm.y)
 			if offset.dot(line)>0.0:
-				v.velocity = Vector3(line.x,0,-line.y).normalized()*2.5
+				v.velocity = Vector3(line.x,0,-line.y).normalized()*SPEED
 				v.velocity.y = -0.17
 				v.move_and_slide()
 	for c in carts:

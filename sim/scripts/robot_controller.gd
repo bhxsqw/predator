@@ -200,52 +200,37 @@ func _ready() -> void:
 		apply_infantry_level_stats(false)
 	hp = max_hp
 	ammo = int(spec["initial_ammo"])
-	floor_max_angle = deg_to_rad(34.0) # Smoothly clears 12-23 deg ramps & seams while blocking walls/robot climbing
-	floor_snap_length = 0.12
-	wall_min_slide_angle = 0.0
-	safe_margin = 0.012
-	collision_layer = 2 # Robot chassis layer
-	# Layer 1 = Arena, Layer 2 = Robots, Layer 16 = Tunnel Cliff Guardrails (tunnel cars only!), Layer 32 = Tech Core Forbidden Zone (all non-heavy!)
-	collision_mask = (1 | 2 | 32) if bool(spec["can_jump"]) else (1 | 2 | 16 | 32)
-
-	_build_visual_and_collision()
+	configure_chassis(self, spec)
+	_build_visual_and_cameras()
 	if is_instance_valid(chassis_visual):
 		chassis_visual.rotation.y = gimbal_yaw
 	net_target_pos = global_position
 	ai_last_pos = global_position
 	_ai_prev_pos = global_position
 
-func _build_visual_and_collision() -> void:
-	var w := float(spec["chassis_width"])
-	var l := float(spec["chassis_length"])
-	var h := float(spec["chassis_height"])
-	var is_leg := archetype == "leg_infantry"
+static func configure_chassis(body: CharacterBody3D, dimensions: Dictionary) -> void:
+	body.floor_max_angle = deg_to_rad(34.0)
+	body.floor_snap_length = 0.12
+	body.wall_min_slide_angle = 0.0
+	body.safe_margin = 0.012
+	body.collision_layer = 2
+	# Arena, robots and tech core barriers. Only tunnel cars use cliff guardrails.
+	body.collision_mask = 1 | 2 | 32
+	if not dimensions["can_jump"]:
+		body.collision_mask |= 16
 
-	# 1. Rounded Octagonal Chassis Collider (glides smoothly off walls/pillars/tunnel frames without corner snagging,
-	#    with upright sidewalls preventing robot-to-robot scooping and flat top strictly < 0.26m for tunnel archetypes!)
+	# A native box keeps the old hull's outer dimensions and tunnel clearance
+	# while avoiding repeated convex-hull contacts on triangulated terrain.
+	var box := BoxShape3D.new()
+	box.size = Vector3(dimensions["chassis_width"] * 0.96, dimensions["chassis_height"],
+		dimensions["chassis_length"] * 0.96)
 	var cs := CollisionShape3D.new()
-	var hull := ConvexPolygonShape3D.new()
-	var rx := w * 0.48
-	var rz := l * 0.48
-	var c_cut := 0.72 # Octagonal chamfer cuts sharp corners so grazing walls slides smoothly!
-	var b_scale := 0.90 # Gentle bottom bevel for smooth 12-23 deg ramp entry without scooping onto other robots
-	var chamfer_y := minf(0.036, h * 0.20)
-	var oct_pts := [
-		Vector2(rx, rz * c_cut), Vector2(rx * c_cut, rz),
-		Vector2(-rx * c_cut, rz), Vector2(-rx, rz * c_cut),
-		Vector2(-rx, -rz * c_cut), Vector2(-rx * c_cut, -rz),
-		Vector2(rx * c_cut, -rz), Vector2(rx, -rz * c_cut),
-	]
-	var hull_pts := PackedVector3Array()
-	for p2 in oct_pts:
-		hull_pts.append(Vector3(p2.x * b_scale, 0.0, p2.y * b_scale))
-		hull_pts.append(Vector3(p2.x, chamfer_y, p2.y))
-		hull_pts.append(Vector3(p2.x, h, p2.y))
-	hull.points = hull_pts
-	cs.shape = hull
-	add_child(cs)
+	cs.shape = box
+	cs.position.y = box.size.y * 0.5
+	body.add_child(cs)
 
-	# 2-4. Build 1:1 Official Armor Modules (135x55mm exact lightbar span) & Multi-Part Vehicle Visuals
+func _build_visual_and_cameras() -> void:
+	var h := float(spec["chassis_height"])
 	var built: Dictionary = MESH_BUILDER.build_robot_visuals(self, archetype, team, spec)
 	chassis_visual = built["chassis_visual"]
 	leg_struts = built["leg_struts"]
