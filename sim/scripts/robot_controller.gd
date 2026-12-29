@@ -104,7 +104,6 @@ var _ai_has_outpost_los: bool = false
 var _ai_outpost_site: String = ""
 var _ai_outpost_pt: Vector3 = Vector3.ZERO
 var _ai_has_base_los: bool = false
-var _ai_base_pt: Vector3 = Vector3.ZERO
 var _ai_active_target_kind: String = "none" # "robot", "outpost", "base", "none"
 var _ai_locked_enemy_id: String = ""
 var _ai_lock_hold_timer: float = 0.0
@@ -1503,7 +1502,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 			var b_plates: Array = MatchRules.bases[opp].get("plates", [])
 			var best_bp_score := 999.0
 			for bp in b_plates:
-				if not is_instance_valid(bp) or not bp.visible:
+				if not is_instance_valid(bp) or not bp.visible or bp.collision_layer != 4:
 					continue
 				var bp_pt: Vector3 = bp.global_position
 				var bpn: Vector3 = bp.global_transform.basis.z.normalized()
@@ -1736,16 +1735,10 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 						_ai_has_outpost_los = true
 
 		_ai_has_base_los = false
-		if rl_fire_intent == "siege" and MatchRules.is_base_vulnerable(enemy_team):
-			var base_id := "B_BASE" if enemy_team == "blue" else "R_BASE"
-			var bp := GameConfig.get_node_godot_pos(base_id) + Vector3(0.0, 0.45, 0.0)
-			if MatchRules.bases.has(enemy_team) and is_instance_valid(MatchRules.bases[enemy_team].get("root")):
-				bp = MatchRules.bases[enemy_team]["root"].global_position + Vector3(0.0, 0.45, 0.0)
-			if global_position.distance_to(bp) <= 5.2:
-				var bp_front := bp + (muzzle_node.global_position - bp).normalized() * 0.80
-				if _has_los(bp_front):
-					_ai_base_pt = bp
-					_ai_has_base_los = true
+		if rl_fire_intent == "siege":
+			var target := _visible_base_plate(enemy_team, muzzle_node.global_position)
+			if target != null and global_position.distance_to(target.global_position) <= 5.2:
+				_ai_has_base_los = true
 
 	# 2. Role-aware RMUC 2027 Outpost/Robot/Base arbitration:
 	# - Sentry (free ammo + Attack 3x cooling) is the PRIMARY Outpost breaker!
@@ -1899,21 +1892,15 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			outpost_plate_ready = (best_op_fut_dot >= 0.82)
 		has_ref = true
 	elif _ai_active_target_kind == "base" and _ai_has_base_los:
-		ref_pt = _ai_base_pt
+		# Recheck between AI decisions: a temporary exposure can expire mid-burst.
 		var opp_bt := "blue" if team == "red" else "red"
-		if MatchRules.bases.has(opp_bt):
-			var best_bp_d := -1.0
-			var cam_bp: Vector3 = aim_cam_anchor.global_position if is_instance_valid(aim_cam_anchor) else muzzle_node.global_position
-			for bpl in MatchRules.bases[opp_bt].get("plates", []):
-				if not is_instance_valid(bpl) or not bpl.visible:
-					continue
-				var bpn_v: Vector3 = bpl.global_transform.basis.z.normalized()
-				var bfd: float = bpn_v.dot((cam_bp - bpl.global_position).normalized())
-				if bfd > best_bp_d:
-					best_bp_d = bfd
-					ref_pt = bpl.global_position
-		has_ref = true
-		base_siege_fire = true
+		var plate := _visible_base_plate(opp_bt, muzzle_node.global_position)
+		if plate != null:
+			ref_pt = plate.global_position
+			has_ref = true
+			base_siege_fire = true
+		else:
+			_ai_has_base_los = false
 
 	var ref_yaw := gimbal_yaw
 	var ref_pitch := gimbal_pitch
@@ -2067,6 +2054,24 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		# Smoothly damp residual gimbal rate when no target is visible
 		gimbal_yaw_rate = lerpf(gimbal_yaw_rate, 0.0, minf(1.0, delta * 12.0))
 		gimbal_pitch_rate = lerpf(gimbal_pitch_rate, 0.0, minf(1.0, delta * 12.0))
+
+func _visible_base_plate(enemy: String, origin: Vector3) -> Area3D:
+	if not MatchRules.is_base_vulnerable(enemy) or not MatchRules.bases.has(enemy):
+		return null
+	var best: Area3D = null
+	var facing := 0.18
+	for plate: Area3D in MatchRules.bases[enemy].plates:
+		if not is_instance_valid(plate) or not plate.visible or plate.collision_layer != 4:
+			continue
+		var score := plate.global_basis.z.dot((origin - plate.global_position).normalized())
+		if score <= facing:
+			continue
+		var ray := PhysicsRayQueryParameters3D.create(origin, plate.global_position, 1)
+		ray.hit_from_inside = true
+		if get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+			best = plate
+			facing = score
+	return best
 
 func _has_los(target_pos: Vector3) -> bool:
 	var space := get_world_3d().direct_space_state

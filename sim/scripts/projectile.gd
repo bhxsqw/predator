@@ -184,6 +184,14 @@ func _check_segment_hit(space: PhysicsDirectSpaceState3D, p0: Vector3, p1: Vecto
 	var hit_armor := space.intersect_ray(q_armor)
 	if not hit_armor.is_empty():
 		var col: Object = hit_armor["collider"]
+		# Moving shield panels can cross the same substep as a newly exposed base plate.
+		if col is Area3D and col.get_meta("target_type", "") == "base":
+			var q_cover := PhysicsRayQueryParameters3D.create(p0, hit_armor.position, 1)
+			q_cover.hit_from_inside = true
+			var cover := space.intersect_ray(q_cover)
+			if not cover.is_empty():
+				_spawn_spark(cover.position, false)
+				return true
 		if col is Area3D and _validate_and_score_armor(col, hit_armor["position"], v_dir):
 			_spawn_spark(hit_armor["position"], true)
 			return true
@@ -234,6 +242,8 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 			if v_horiz.dot(outward.normalized()) > 0.15:
 				return false
 	elif target_type == "outpost" or target_type == "base":
+		if target_type == "base" and (not plate.visible or plate.collision_layer != 4):
+			return false
 		var plate_n := plate.global_transform.basis.z.normalized()
 		if v_dir.length_squared() > 1e-4 and v_dir.normalized().dot(plate_n) > 0.15:
 			return false
