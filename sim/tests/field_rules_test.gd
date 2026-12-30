@@ -82,6 +82,13 @@ func _ready() -> void:
 	check(armor.reinforce("blue", Vector2.ZERO, 60.0), "One charge at one minute")
 	check(armor.score("red", "blue", Vector2.ZERO, Vector2.ONE) == 0.5, "Reinforced armor")
 	check(armor.score("red", "blue", Vector2.ONE, Vector2.ONE) == 1.5, "Outside reinforced region")
+	for i in 15:
+		b.update_mark(0.0)
+	check(b.radar_progress == 120 and b.radar_vulnerability() == 0.2, "Table 5-30 progress")
+	MatchRules.team_state.blue.radar_dbl_active_s = 30
+	check(b.radar_vulnerability() == 0.4, "Double radar vulnerability only")
+	b.update_mark(2.0)
+	check(is_equal_approx(b.radar_vulnerability(), 0.3), "Radar tier after miss")
 	MatchRules.clear_robots()
 	MatchRules.reset_match()
 	MatchRules.destroy_post("blue")
@@ -93,6 +100,12 @@ func _ready() -> void:
 	MatchRules.destroy_post("blue")
 	MatchRules._step_territories(5.0)
 	check(MatchRules.controls_post("blue", "blue"), "Return to original side")
+	MatchRules.team_state.blue.tech_core_level = 4
+	MatchRules.dart_hit("red", "random_fixed")
+	check(MatchRules.team_state.blue.base_hp == 9700 and MatchRules.buffs_suspended("blue"), "Dart bypasses defense")
+	MatchRules.dart_hit("red", "moving")
+	check(MatchRules.team_state.blue.base_hp == 8900 and MatchRules.team_state.blue.base_armor_open, "Moving target exposes armor")
+	MatchRules.team_state.blue.base_hp = 10000
 	MatchRules.team_state.red.control = 4
 	MatchRules.team_state.blue.control = 3
 	MatchRules.team_state.red.base_hp = 9999

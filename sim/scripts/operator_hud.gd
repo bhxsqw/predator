@@ -44,6 +44,10 @@ func _draw() -> void:
 	elif player.first_person and player.is_alive and player.overheat_active:
 		draw_rect(Rect2(Vector2.ZERO, size), Color.BLACK)
 	begin_canvas()
+	if is_instance_valid(player) and MatchRules.team_state[player.team].get("dart_blind_s", 0.0) > 0.0:
+		draw_rect(Rect2(0, 0, 1920, 1080), Color.BLACK)
+		label(960, 540, "飞镖命中  ·  %.1f 秒后恢复" % MatchRules.team_state[player.team].dart_blind_s, 25)
+		return
 	var robots := MatchRules.get_all_robots() if is_instance_valid(player) else []
 	_draw_clock(is_instance_valid(player))
 	_draw_team("red", -1, player, robots)
@@ -314,8 +318,10 @@ func _draw_vehicle(r: Node) -> void:
 		notices.append("禁火 %.1fs" % r.buyback_gun_lock_timer)
 	elif r.invuln_timer > 0:
 		notices.append("无敌 %ds" % ceili(r.invuln_timer))
-	if MatchRules.is_team_double_vulnerable(team):
-		notices.append("双倍易伤")
+	if r.radar_vulnerability() > 0:
+		notices.append("雷达易伤 +%d%%" % roundi(100 * r.radar_vulnerability()))
+	if MatchRules.buffs_suspended(team):
+		notices.append("地形与能量机关增益暂停")
 	if r.crossing_def_timer > 0.0:
 		notices.append("跨越防御 +%d%% %ds" % [50 if r.active_crossing_types.size() >= 2 else 25, ceili(r.crossing_def_timer)])
 	if r.tunnel_cooling_timer > 0:

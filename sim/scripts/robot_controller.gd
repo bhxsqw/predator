@@ -64,6 +64,9 @@ var normal_stance_used: Dictionary = {"mobile": 0.0, "attack": 0.0, "defense": 0
 var _heat_tick_accum: float = 0.0
 var overheat_active: bool = false
 var permanent_gun_lock := false
+var radar_progress := 0.0
+var radar_change := 0.0
+var radar_silence := 0.0
 
 # Crossing buffs (RMUC 2027 Sec 5.6.4.5 Combo 50% defense)
 const TerrainCards = preload("res://scripts/terrain_cards.gd")
@@ -634,7 +637,7 @@ func _update_timers_and_heat(delta: float) -> void:
 func get_effective_cooling_rate() -> float:
 	## Official RMUC 2027 17mm effective cooling/s (Sec 5.1.4 / Table 5-28 / Sec 5.6.4.9).
 	var zone_cool := 1.0
-	if tunnel_cooling_timer > 0.0:
+	if tunnel_cooling_timer > 0.0 and not MatchRules.buffs_suspended(team):
 		zone_cool = maxf(zone_cool, 1.5)
 	zone_cool = maxf(zone_cool, MatchRules.get_rune_cooling_mult(team))
 	var extra_fort_cool := 0.0
@@ -2271,6 +2274,17 @@ func spawn_projectile(spawn_pos: Vector3, vel: Vector3, is_auth: bool) -> void:
 func is_stance_decayed() -> bool:
 	return archetype == "tunnel_sentry" and normal_stance_used.has(stance) and float(normal_stance_used[stance]) > 180.0
 
+func update_mark(error_m: float) -> void:
+	if error_m < 1.6:
+		radar_change = maxf(0.0, radar_change) + (1.0 if error_m < 0.8 else 0.5)
+	else:
+		radar_change = minf(0.0, radar_change) - 0.8
+	radar_progress = clampf(radar_progress + radar_change, 0.0, 150.0)
+
+func radar_vulnerability() -> float:
+	var value := 0.2 if radar_progress >= 120.0 else (0.15 if radar_progress >= 100.0 else 0.0)
+	return value * (2.0 if MatchRules.is_team_double_vulnerable(team) else 1.0)
+
 func get_effective_damage_mult() -> float:
 	## RMUC 2027 §5.6.4.1. Use the strongest defense bonus.
 	if invuln_timer > 0.0:
@@ -2286,7 +2300,7 @@ func get_effective_damage_mult() -> float:
 			var decayed := is_stance_decayed()
 			def_bonus = maxf(def_bonus, float(st["def_bonus_decayed"] if decayed else st["def_bonus"]))
 		vuln = maxf(vuln, float(st["vuln"]))
-	if crossing_def_timer > 0.0:
+	if crossing_def_timer > 0.0 and not MatchRules.buffs_suspended(team):
 		var c_def := 0.50 if active_crossing_types.size() >= 2 else 0.25
 		def_bonus = maxf(def_bonus, c_def)
 	if MatchRules.is_at_central_highland_buff(self):
@@ -2303,8 +2317,7 @@ func get_effective_damage_mult() -> float:
 	def_bonus = 0.99 if enh_def else minf(0.50, def_bonus)
 	if MatchRules.is_breaching_enemy_fortress(self):
 		vuln = maxf(vuln, 1.00)
-	if MatchRules.is_team_double_vulnerable(team):
-		vuln += 1.00
+	vuln = maxf(vuln, radar_vulnerability())
 	return maxf(0.01, 1.0 - def_bonus + vuln)
 
 func apply_infantry_level_stats(grant_hp_delta: bool = true) -> void:
@@ -2574,6 +2587,8 @@ func _respawn_in_place(is_buyback: bool = false) -> void:
 	if penalty.ejected:
 		return
 	is_alive = true
+	radar_change = 0.0
+	radar_silence = 0.0
 	heat = 0.0
 	damage_received = 0.0
 	other_damage_received = 0.0
@@ -2812,6 +2827,8 @@ func serialize_state() -> Dictionary:
 		state["heal_cd"] = remote_heal_cd
 	if remote_heal_uses > 0:
 		state["heals"] = remote_heal_uses
+	if radar_progress > 0.0:
+		state["mark"] = radar_progress
 	if overheat_active or permanent_gun_lock:
 		state["locked"] = 2 if permanent_gun_lock else 1
 	if damage_received > 0.0:
@@ -2867,6 +2884,7 @@ func apply_network_state(d: Dictionary) -> void:
 		spin_top_enabled = false
 	heat = float(d.get("heat", heat))
 	stance = str(d.get("stance", stance))
+	radar_progress = float(d.get("mark", 0.0))
 	permanent_gun_lock = d.get("locked", 0) == 2
 	overheat_active = d.get("locked", 0) != 0 and heat > 0.0
 	if control_mode == "player":

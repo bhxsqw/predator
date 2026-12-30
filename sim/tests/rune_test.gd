@@ -218,6 +218,8 @@ func _test_shots(r: Robot) -> void:
 		MatchRules.rune.hit("red", MatchRules.rune_state.red.targets.front(), 0.02)
 		MatchRules.elapsed_s += 0.2
 		MatchRules._step_energy_mechanism()
+	# Unlock enough levels to test the rune pool independently of the level cap.
+	MatchRules.team_state.red.tech_core_level = 3
 	var before := r.xp
 	r.grant_xp(700.0)
 	r.grant_xp(700.0)

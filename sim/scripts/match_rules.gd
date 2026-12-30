@@ -63,74 +63,23 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 		"info_wave_fresh": true, "info_wave_sample_accum": 0.0,
 		"info_wave_seq": 0,
 		"info_wave_snapshot": {},
-		"radar_vuln_enabled": true, "radar_mark_rate": randf_range(0.020, 0.032),
+		"radar_vuln_enabled": true,
 		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
-		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
+		"radar_dbl_active_s": 0.0,
 		"dart_enabled": true, "dart_accuracy": randf_range(0.68, 0.90),
 		"dart_ammo_rem": 4, "dart_cur_win": -1,
-		"dart_win_start": [randf_range(65.0, 95.0), randf_range(210.0, 260.0)],
-		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
+		# Fully open times include the seven-second gate travel. Virtual commander
+		# schedules one opening after each grant at seconds 30 and 240.
+		"dart_win_start": [randf_range(37.0, 95.0), randf_range(247.0, 285.0)],
+		"dart_target": "fixed", "dart_basic_hits": 0, "dart_base_hits": 0,
+		"dart_detector_until": 0.0, "dart_next_hit_s": 0.0, "dart_blind_s": 0.0,
+		"jam_until": 0.0,
+		"dart_win_dur": 30.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
 		"recent_dart_hit_s": 0.0,
 	}
 
-var team_state := {
-	"red": {
-		"base_hp": BASE_MAX_HP, "base_min_hp": BASE_MAX_HP, "base_armor_open": false,
-		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
-		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
-		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
-		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": "red", "outpost_ever_destroyed": false,
-		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
-		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
-		"tech_core_level": 0, "tech_core_cap_level": 2,
-		"tech_core_time_mult": 1.0, "tech_core_fail_scale": 1.0,
-		"tech_core_attempt_jitter": 1.0,
-		"tech_core_progress_s": 0.0, "tech_core_cooldown_s": 8.0,
-		"tech_core_income_per_10s": 0.0, "tech_core_income_timer_s": 0.0,
-		"radar_on": true, "radar_coverage": 0.92, "radar_noise_std": 0.40,
-		"radar_own_half_contacts": [],
-		"info_wave_decode_prob": 0.88, "info_wave_last_t": 0.0,
-		"info_wave_fresh": true, "info_wave_sample_accum": 0.0,
-		"info_wave_seq": 0, "info_wave_snapshot": {},
-		"radar_vuln_enabled": true, "radar_mark_rate": 0.025,
-		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
-		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
-		"dart_enabled": true, "dart_accuracy": 0.78,
-		"dart_ammo_rem": 4, "dart_cur_win": -1,
-		"dart_win_start": [75.0, 225.0],
-		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
-		"recent_dart_hit_s": 0.0,
-	},
-	"blue": {
-		"base_hp": BASE_MAX_HP, "base_min_hp": BASE_MAX_HP, "base_armor_open": false,
-		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
-		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
-		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
-		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": "blue", "outpost_ever_destroyed": false,
-		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
-		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
-		"tech_core_level": 0, "tech_core_cap_level": 2,
-		"tech_core_time_mult": 1.0, "tech_core_fail_scale": 1.0,
-		"tech_core_attempt_jitter": 1.0,
-		"tech_core_progress_s": 0.0, "tech_core_cooldown_s": 8.0,
-		"tech_core_income_per_10s": 0.0, "tech_core_income_timer_s": 0.0,
-		"radar_on": true, "radar_coverage": 0.92, "radar_noise_std": 0.40,
-		"radar_own_half_contacts": [],
-		"info_wave_decode_prob": 0.88, "info_wave_last_t": 0.0,
-		"info_wave_fresh": true, "info_wave_sample_accum": 0.0,
-		"info_wave_seq": 0, "info_wave_snapshot": {},
-		"radar_vuln_enabled": true, "radar_mark_rate": 0.025,
-		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
-		"radar_dbl_active_s": 0.0, "radar_dbl_cd_s": 0.0,
-		"dart_enabled": true, "dart_accuracy": 0.78,
-		"dart_ammo_rem": 4, "dart_cur_win": -1,
-		"dart_win_start": [75.0, 225.0],
-		"dart_win_dur": 25.0, "dart_salvo_fired": 0, "dart_fire_cd": 0.0,
-		"recent_dart_hit_s": 0.0,
-	},
-}
+var team_state := {"red": _make_default_team_state("red"), "blue": _make_default_team_state("blue")}
 
-# 4 Official Territories (5s continuous capture; Outpost rebuilds at 500 HP when flipped or held uncontested!)
 const Contacts = preload("res://scripts/field_contacts.gd")
 const Armor = preload("res://scripts/armor_referee.gd")
 var armor := Armor.new()
@@ -306,27 +255,32 @@ func can_open_rune(robot: Node) -> bool:
 	return match_running and is_instance_valid(robot) and robot.is_alive and rune.can_start(robot.team)
 
 func get_rune_atk_mult(team: String) -> float:
-	return rune_state[team].attack
+	return 1.0 if buffs_suspended(team) else rune_state[team].attack
 
 func get_rune_def_bonus(team: String) -> float:
-	return rune_state[team].defense
+	return 0.0 if buffs_suspended(team) else rune_state[team].defense
 
 func get_rune_cooling_mult(team: String) -> float:
-	return rune_state[team].cooling
+	return 1.0 if buffs_suspended(team) else rune_state[team].cooling
 
 func take_rune_extra_xp(team: String, amount: float) -> float:
+	if buffs_suspended(team):
+		return 0.0
 	var s: Dictionary = rune_state[team]
 	var extra := minf(amount, s.extra_xp)
 	s.extra_xp -= extra
 	return extra
 
 func _share_rune_xp(team: String) -> void:
+	_share_infantry_xp(team, 750.0)
+
+func _share_infantry_xp(team: String, amount: float) -> void:
 	var infantry := []
 	for r in robots.values():
 		if is_instance_valid(r) and r.is_alive and r.team == team and r.archetype != "tunnel_sentry":
 			infantry.append(r)
 	for r in infantry:
-		r.grant_xp(750.0 / infantry.size())
+		r.grant_xp(amount / infantry.size())
 
 func _step_energy_mechanism() -> void:
 	rune.advance(elapsed_s)
@@ -385,106 +339,135 @@ func _step_virtual_heavy_tech_core(delta: float) -> void:
 				ts["tech_core_progress_s"] = prog
 
 func _step_radar_vuln_and_darts(delta: float) -> void:
-	## v13.0: Official Radar Double Vulnerability ('双倍易伤') & Dart System ('飞镖系统') 1:1 with C++ engine!
-	for t_key in ["red", "blue"]:
-		var opp_key := "blue" if t_key == "red" else "red"
-		var ts: Dictionary = team_state[t_key]
-		var t_lbl := "红方" if t_key == "red" else "蓝方"
-		var o_lbl := "蓝方" if t_key == "red" else "红方"
+	for ts in team_state.values():
+		for key in ["radar_dbl_active_s", "recent_dart_hit_s", "dart_blind_s", "outpost_buff_disabled_s", "base_buff_disabled_s"]:
+			ts[key] = maxf(0.0, ts[key] - delta)
+	for team in ["red", "blue"]:
+		var ts: Dictionary = team_state[team]
+		var marked := false
+		for r in robots.values():
+			if not is_instance_valid(r) or not r.is_alive or r.team == team:
+				continue
+			r.radar_silence += delta
+			while r.radar_silence >= 0.5:
+				r.radar_silence -= 0.5
+				r.update_mark(INF)
+			if r.radar_progress >= 100.0:
+				marked = true
+		# A second with multiple marked opponents counts only once.
+		if ts.radar_on and ts.radar_vuln_enabled and marked:
+			if ts.radar_dbl_total_earned < 2:
+				ts.radar_mark_prog += delta
+				if ts.radar_mark_prog >= 60.0 - 0.000001:
+					ts.radar_mark_prog = 0.0
+					ts.radar_dbl_charges += 1
+					ts.radar_dbl_total_earned += 1
+			if ts.radar_dbl_charges > 0 and ts.radar_dbl_active_s <= 0.000001:
+				ts.radar_dbl_charges -= 1
+				ts.radar_dbl_active_s = 30.0
+				econ_notice.emit("", "%s 方雷达标记易伤翻倍 30 秒" % team, true)
+		if ts.dart_enabled and ts.dart_ammo_rem > 0:
+			_step_virtual_darts(team, delta)
 
-		var dbl_act: float = float(ts.get("radar_dbl_active_s", 0.0))
-		if dbl_act > 0.0:
-			ts["radar_dbl_active_s"] = maxf(0.0, dbl_act - delta)
-		var dbl_cd: float = float(ts.get("radar_dbl_cd_s", 0.0))
-		if dbl_cd > 0.0:
-			ts["radar_dbl_cd_s"] = maxf(0.0, dbl_cd - delta)
+func _step_virtual_darts(team: String, delta: float) -> void:
+	var ts: Dictionary = team_state[team]
+	var enemy := "blue" if team == "red" else "red"
+	var other: Dictionary = team_state[enemy]
+	for i in ts.dart_win_start.size():
+		var start: float = ts.dart_win_start[i]
+		if start < (37.0 if i == 0 else maxf(247.0, ts.dart_win_start[0] + ts.dart_win_dur + 15.0 + 7.0)):
+			continue
+		if elapsed_s < start or elapsed_s >= start + ts.dart_win_dur:
+			continue
+		if i != ts.dart_cur_win:
+			ts.dart_cur_win = i
+			ts.dart_salvo_fired = 0
+			ts.dart_fire_cd = randf_range(2.0, 3.8)
+			ts.dart_next_hit_s = 0.0
+			ts.dart_detector_until = start + 40.0
+			ts.dart_aim_post = other.outpost_hp > 0 and other.outpost_owner == enemy
+		# A two-shot first salvo is a virtual commander decision.
+		if i == 0 and ts.dart_salvo_fired >= 2:
+			return
+		ts.dart_fire_cd -= delta
+		if ts.dart_fire_cd > 0.0:
+			return
+		ts.dart_fire_cd = randf_range(2.2, 3.6)
+		ts.dart_salvo_fired += 1
+		ts.dart_ammo_rem -= 1
+		var target: String = "outpost" if ts.get("dart_aim_post", other.outpost_hp > 0 and other.outpost_owner == enemy) else ts.dart_target
+		if ts.dart_detector_until <= 0:
+			ts.dart_detector_until = start + 40.0
+		if randf() < ts.dart_accuracy and elapsed_s < ts.dart_detector_until and elapsed_s >= ts.dart_next_hit_s:
+			if dart_hit(team, target):
+				ts.dart_next_hit_s = elapsed_s + 2.0
+				ts.dart_aim_post = false
+		return
 
-		if bool(ts.get("radar_vuln_enabled", false)) and bool(ts.get("radar_on", false)) and int(ts.get("radar_dbl_total_earned", 0)) < 2:
-			var tracked_cnt := 0
+# §5.7.3. Model a confirmed hit separately from the virtual launch policy.
+func dart_hit(team: String, target: String) -> bool:
+	const DAMAGE := {"outpost": 1000, "fixed": 200, "random_fixed": 300, "moving": 800, "terminal": 1250}
+	const REWARD := {"fixed": 200, "random_fixed": 600, "moving": 2500, "terminal": 2500}
+	if not DAMAGE.has(target):
+		return false
+	var enemy := "blue" if team == "red" else "red"
+	var ts: Dictionary = team_state[team]
+	var other: Dictionary = team_state[enemy]
+	var moving := target in ["moving", "terminal"]
+	var blind := 10.0
+	if not moving:
+		blind = [10.0, 5.0, 3.0, 2.0][mini(3, ts.dart_basic_hits)]
+	var loss := 0.0
+	if target == "outpost":
+		if other.outpost_hp <= 0 or other.outpost_owner != enemy:
+			return false
+		loss = minf(other.outpost_hp, DAMAGE[target])
+		other.outpost_buff_disabled_s = 30.0
+		destroy_post(enemy)
+	else:
+		loss = minf(other.base_hp, DAMAGE[target])
+		other.base_hp -= loss
+		other.base_min_hp = minf(other.base_min_hp, other.base_hp)
+		other.base_buff_disabled_s = 30.0
+		ts.dart_base_hits += 1
+		if moving or ts.dart_base_hits == 4:
+			other.base_armor_open = true
+		_share_infantry_xp(team, REWARD[target])
+		if target == "random_fixed":
+			other.jam_until = maxf(other.jam_until, elapsed_s) + blind
+		if moving:
+			var rs: Dictionary = rune_state[enemy]
+			rs.buff_until = elapsed_s
+			rs.buff_remaining_s = 0.0
+			rs.buff_type = ""
+			rs.attack = 1.0
+			rs.cooling = 1.0
+			rs.defense = 0.0
+			rs.extra_xp = 0.0
 			for r in robots.values():
-				if is_instance_valid(r) and r.team == opp_key and r.is_alive and not r.weakened:
-					tracked_cnt += 1
-			if tracked_cnt > 0:
-				var prog: float = float(ts.get("radar_mark_prog", 0.0)) + float(ts.get("radar_mark_rate", 0.024)) * (0.40 + 0.25 * float(tracked_cnt)) * delta
-				if prog >= 1.0:
-					ts["radar_mark_prog"] = 0.0
-					ts["radar_dbl_charges"] = mini(2, int(ts.get("radar_dbl_charges", 0)) + 1)
-					ts["radar_dbl_total_earned"] = int(ts.get("radar_dbl_total_earned", 0)) + 1
-				else:
-					ts["radar_mark_prog"] = prog
-
-		if int(ts.get("radar_dbl_charges", 0)) > 0 and float(ts.get("radar_dbl_active_s", 0.0)) <= 0.0 and float(ts.get("radar_dbl_cd_s", 0.0)) <= 0.0 and elapsed_s >= 40.0:
-			var own_fighting := false
-			var opp_ready := 0
-			for r in robots.values():
-				if not is_instance_valid(r) or not r.is_alive:
+				if r.team != enemy or not r.is_alive:
 					continue
-				if r.team == t_key and r.time_since_combat < 3.5:
-					own_fighting = true
-				elif r.team == opp_key and not r.weakened:
-					opp_ready += 1
-			if own_fighting or opp_ready >= 2:
-				ts["radar_dbl_charges"] = int(ts["radar_dbl_charges"]) - 1
-				ts["radar_dbl_active_s"] = 30.0
-				ts["radar_dbl_cd_s"] = 45.0
-				emit_signal("econ_notice", "", "%s雷达触发全场双倍易伤! (%s承受+100%%易伤 30s)" % [t_lbl, o_lbl], true)
+				r.clear_crossings()
+				var hp_loss := minf(r.hp, roundf(r.max_hp * (0.5 if target == "terminal" else 0.2)))
+				r.hp -= hp_loss
+				r.other_damage_received += hp_loss
+				r.time_since_combat = 0.0
+				ts.total_damage += hp_loss
+				ts.robot_damage += hp_loss
+				if r.hp <= 0.0:
+					r._power_off()
+	if not moving:
+		ts.dart_basic_hits += 1
+	other.dart_blind_s += blind
+	ts.total_damage += loss
+	ts.recent_dart_hit_s = 12.0
+	econ_notice.emit("", "%s 方飞镖命中%s，扣除 %d HP" % [team, "前哨" if target == "outpost" else "基地", loss], true)
+	if other.base_hp <= 0.0:
+		_finish_match_by_ko(team, "飞镖击毁基地")
+	return true
 
-		var r_hit: float = float(ts.get("recent_dart_hit_s", 0.0))
-		if r_hit > 0.0:
-			ts["recent_dart_hit_s"] = maxf(0.0, r_hit - delta)
-		# Official RMUC 2027 Sec 5.7.3: Dart hit disables building buffs for 30s & exposes Base armor for 30s
-		for tk_timer in ["outpost_buff_disabled_s", "base_buff_disabled_s", "base_armor_temp_open_s"]:
-			var tv: float = float(ts.get(tk_timer, 0.0))
-			if tv > 0.0:
-				ts[tk_timer] = maxf(0.0, tv - delta)
-
-		if bool(ts.get("dart_enabled", false)) and int(ts.get("dart_ammo_rem", 0)) > 0:
-			var wins: Array = ts.get("dart_win_start", [75.0, 225.0])
-			var wdur: float = float(ts.get("dart_win_dur", 25.0))
-			var active_w := -1
-			for wi in range(wins.size()):
-				var ws := float(wins[wi])
-				if elapsed_s >= ws and elapsed_s <= ws + wdur:
-					active_w = wi
-					break
-			if active_w >= 0:
-				if int(ts.get("dart_cur_win", -1)) != active_w:
-					ts["dart_cur_win"] = active_w
-					ts["dart_salvo_fired"] = 0
-					ts["dart_fire_cd"] = randf_range(2.0, 3.8)
-					emit_signal("econ_notice", "", "%s飞镖发射舱门开启! (第%d轮，每轮2发/全场限4发)" % [t_lbl, active_w + 1], true)
-				if int(ts.get("dart_salvo_fired", 0)) < 2 and int(ts.get("dart_ammo_rem", 0)) > 0:
-					var fcd: float = float(ts.get("dart_fire_cd", 0.0)) - delta
-					if fcd <= 0.0:
-						ts["dart_fire_cd"] = randf_range(2.2, 3.6)
-						ts["dart_salvo_fired"] = int(ts["dart_salvo_fired"]) + 1
-						ts["dart_ammo_rem"] = int(ts["dart_ammo_rem"]) - 1
-						if randf() < float(ts.get("dart_accuracy", 0.78)):
-							var ots: Dictionary = team_state[opp_key]
-							var opp_def_mult: float = 1.0 - get_tech_core_def_bonus(opp_key)
-							if float(ots.get("outpost_hp", 0.0)) > 0.0:
-								var d_dmg := minf(float(ots["outpost_hp"]), 350.0 * opp_def_mult)
-								ots["outpost_hp"] = maxf(0.0, float(ots["outpost_hp"]) - d_dmg)
-								ts["total_damage"] = float(ts.get("total_damage", 0.0)) + d_dmg
-								ots["outpost_buff_disabled_s"] = 30.0
-								if float(ots["outpost_hp"]) <= 0.0:
-									destroy_post(opp_key)
-								emit_signal("econ_notice", "", "%s飞镖命中%s前哨站! (-%.0f HP, 增益禁用30s, 剩余 %.0f)" % [t_lbl, o_lbl, d_dmg, float(ots["outpost_hp"])], true)
-							else:
-								var b_dmg := minf(float(ots["base_hp"]), 500.0 * opp_def_mult)
-								ots["base_hp"] = maxf(0.0, float(ots["base_hp"]) - b_dmg)
-								ts["total_damage"] = float(ts.get("total_damage", 0.0)) + b_dmg
-								ots["base_min_hp"] = minf(float(ots.get("base_min_hp", BASE_MAX_HP)), float(ots["base_hp"]))
-								ots["base_buff_disabled_s"] = 30.0
-								ots["base_armor_temp_open_s"] = 30.0
-								if float(ots["base_hp"]) <= 4000.0:
-									ots["base_armor_open"] = true
-								if float(ots["base_hp"]) <= 0.0:
-									_finish_match_by_ko(t_key, "飞镖击毁%s基地" % o_lbl)
-								emit_signal("econ_notice", "", "%s飞镖命中%s基地! (-%.0f HP, 护甲暴露+增益禁用30s, 剩余 %.0f)" % [t_lbl, o_lbl, b_dmg, float(ots["base_hp"])], true)
-							ts["recent_dart_hit_s"] = 12.0
-					else:
-						ts["dart_fire_cd"] = fcd
+func buffs_suspended(team: String) -> bool:
+	return team_state[team].get("jam_until", 0.0) > elapsed_s
 
 func is_team_double_vulnerable(target_team: String) -> bool:
 	var opp := "blue" if target_team == "red" else "red"
@@ -526,6 +509,9 @@ func _step_radar_and_info_wave(delta: float) -> void:
 				if e_ego_x <= 15.0 and randf() < cov:
 					var nx: float = clampf(rm.x + (randf() + randf() + randf() - 1.5) * 1.15 * nstd, 0.5, 27.5)
 					var ny: float = clampf(rm.y + (randf() + randf() + randf() - 1.5) * 1.15 * nstd, 0.5, 14.5)
+					if ts.radar_vuln_enabled:
+						r.update_mark(Vector2(nx - rm.x, ny - rm.y).length())
+						r.radar_silence = 0.0
 					by_id[r.robot_id] = {
 						"id": r.robot_id,
 						"archetype": r.archetype,
@@ -1076,7 +1062,7 @@ const LAN_TEAM_FIELDS := [
 	"base_buff_disabled_s", "outpost_buff_disabled_s", "outpost_hp", "outpost_owner",
 	"fortress_breach_progress", "fortress_reserve_used", "gold", "control",
 	"total_damage", "kills", "tech_core_level", "radar_dbl_active_s", "info_wave_fresh",
-	"outpost_ever_destroyed", "ammo_17mm_bought",
+	"outpost_ever_destroyed", "ammo_17mm_bought", "jam_until", "dart_blind_s",
 ]
 
 func serialize_match_state(lan := false) -> Dictionary:
