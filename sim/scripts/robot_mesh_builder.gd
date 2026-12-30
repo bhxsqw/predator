@@ -141,7 +141,13 @@ static func _mark(glyph: String) -> StandardMaterial3D:
 	if not _armor_mat_cache.has(key):
 		var mat := StandardMaterial3D.new()
 		mat.albedo_texture = load("res://assets/textures/armor_%s.png" % glyph)
-		mat.roughness = 0.88
+		# Both cars carry the same notched AM02 face. Extend the black
+		# print to its edges without wrapping another digit onto the rim.
+		mat.texture_repeat = false
+		mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		mat.albedo_color = Color(0.82, 0.855, 0.85).linear_to_srgb()
+		mat.metallic = 0.08
+		mat.roughness = 0.76
 		_armor_mat_cache[key] = mat
 	return _armor_mat_cache[key]
 
@@ -158,9 +164,11 @@ static func build_robot_visuals(robot: Node3D, team: String, spec: Dictionary) -
 		if scene:
 			model = scene.instantiate()
 			var color := Color("ff252f") if team == "red" else Color("1987ff")
-			var overrides := {"accent": _get_cached_unshaded("cad_led_" + team, color)}
+			var overrides := {
+				"accent": _get_cached_unshaded("cad_led_" + team, color),
+				"armor_mark": _mark(glyph),
+			}
 			if key == "guigui_11":
-				overrides["armor_mark"] = _mark(glyph)
 				# The LiDAR, cage and brackets are one removable subassembly.
 				# Remove it before entering the tree, leaving the shared scene intact.
 				if spec["robot_class"] != "sentry":

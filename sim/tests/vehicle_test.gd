@@ -54,6 +54,8 @@ func _ready() -> void:
 			_set_team_visible(cars, true)
 			await _shot(cars[0].team, Vector3(6.65, 1.02, 7.53), Vector3(4.1, 0.258, 7.5), 31)
 			_set_team_visible(cars, false)
+		await _armor_strip(red, 0.0)
+		await _armor_strip(blue, 0.35)
 		red[0].visible = true
 		await _shot("uwb", Vector3(3.27, 0.715, 8.45), red[0].position + Vector3(0, 0.48, 0), 28)
 		red[0].visible = false
@@ -98,9 +100,8 @@ func _check_vehicle(car, i: int) -> void:
 		check(plate.get_meta("glyph") == ["3", "4", "sentry"][i], "Wrong glyph")
 		check(plate.get_child_count() == 1 and plate.get_child(0) is CollisionShape3D, "Double armor geometry")
 	var body: MeshInstance3D = rig.yaw.get_parent()
+	_check_armor_faces(car, body)
 	if not rig.leg:
-		var mark := body.get_surface_override_material(body.mesh.get_surface_count() - 1)
-		check(mark.albedo_texture.resource_path.ends_with("armor_%s.png" % car.spec.armor_glyph), "Shared chassis sticker")
 		_pose(car, 1)
 		var top := 0.0
 		for part in body.find_children("*", "MeshInstance3D", true, false):
@@ -122,6 +123,68 @@ func _check_vehicle(car, i: int) -> void:
 	_pose(car, 0)
 	check(rig.pitch.global_basis.is_equal_approx(car.gimbal_pitch_node.global_basis), "Sight orientation")
 	check(rig.pitch.global_position.distance_to(car.gimbal_pitch_node.global_position) < 0.0001, "Sight position")
+
+func _check_armor_faces(car, body: MeshInstance3D) -> void:
+	var print_surface := -1
+	for i in body.mesh.get_surface_count():
+		if body.mesh.surface_get_material(i).resource_name == "armor_mark":
+			print_surface = i
+	check(print_surface >= 0, "Missing AM02 print")
+	if print_surface < 0:
+		return
+	var mat := body.get_surface_override_material(print_surface) as StandardMaterial3D
+	if mat == null or mat.albedo_texture == null:
+		check(false, "Missing AM02 sticker texture")
+		return
+	check(mat.albedo_texture.resource_path.ends_with("armor_%s.png" % car.spec.armor_glyph), "Wrong AM02 print")
+	check(not mat.texture_repeat and mat.roughness > 0.7 and mat.metallic < 0.1, "AM02 finish")
+	var print_arrays := body.mesh.surface_get_arrays(print_surface)
+	var skin: PackedVector3Array = print_arrays[Mesh.ARRAY_VERTEX]
+	# Some CAD viewers ignore the GLB sampler's clamp mode.
+	for uv in print_arrays[Mesh.ARRAY_TEX_UV]:
+		check(uv.x > 0.0 and uv.y > 0.0 and uv.x < 1.0 and uv.y < 1.0, "AM02 print wraps at the edges")
+	var lights: PackedVector3Array = body.mesh.surface_get_arrays(body.get_meta("accent_surface_idx"))[Mesh.ARRAY_VERTEX]
+	for plate in car.armor_plates:
+		var local: Transform3D = plate.global_transform.affine_inverse() * body.global_transform
+		var face := local * skin
+		var windows := local * lights
+		var edges := 0
+		for point in face:
+			if absf(point.z - 0.01056) < 0.0002 and absf(point.x) > 0.066:
+				edges += 1
+		check(edges >= 4, "AM02 skin must span the full plate")
+		for side in [-1.0, 1.0]:
+			var inner := 0.0
+			var outer := 0.0
+			for point in windows:
+				if absf(point.z - 0.008) > 0.0002 or point.x * side <= 0.0:
+					continue
+				if absf(point.x) < 0.06:
+					inner = maxf(inner, absf(point.y))
+				else:
+					outer = maxf(outer, absf(point.y))
+			check(absf(inner - 0.0205) < 0.0005 and absf(outer - 0.0286) < 0.0005, "AM02 tapered light guide")
+
+func _armor_strip(cars: Array, angle: float) -> void:
+	# Match front plate orientation and distance across different chassis heights.
+	var size: Vector2i = get_viewport().size
+	var width := mini(size.x, size.y)
+	var strip := Image.create(width * cars.size(), width, false, Image.FORMAT_RGB8)
+	for i in cars.size():
+		var car = cars[i]
+		var plate: Node3D = car.armor_plates[0]
+		var center := plate.global_position + plate.global_basis.z * 0.008
+		car.visible = true
+		ob_camera.position = center + plate.global_basis * Vector3(sin(angle), 0, cos(angle)) * 0.49
+		ob_camera.look_at(center, plate.global_basis.y)
+		ob_camera.fov = 20.0
+		for frame in 4:
+			await RenderingServer.frame_post_draw
+		var shot := get_viewport().get_texture().get_image()
+		shot.convert(strip.get_format())
+		strip.blit_rect(shot, Rect2i((size - Vector2i.ONE * width) / 2, Vector2i.ONE * width), Vector2i(i * width, 0))
+		car.visible = false
+	check(strip.save_png("user://vehicles_armor_%s.png" % cars[0].team) == OK, "AM02 comparison")
 
 func _set_team_visible(cars: Array, show_team: bool) -> void:
 	for car in cars:
