@@ -1362,24 +1362,22 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	var space := get_world_3d().direct_space_state
 	_player_rune_aim_active = false
 
-	# 0. Official RMUC Energy Mechanism (Small/Large Rune) Auto-Aim when Player Infantry stands on own Rune Activation Pad!
-	if MatchRules.operator_rune_open(team) and MatchRules.is_robot_on_rune_pad(self):
-		var rt: Dictionary = MatchRules.get_active_rune_target(team)
-		if bool(rt.get("valid", false)):
-			var r_pos: Vector3 = rt["pos"]
-			var r_vel: Vector3 = rt["vel"]
-			var r_dist: float = (r_pos - muzzle_pos).length()
-			var r_tof: float = clampf(r_dist / bullet_spd, 0.0, 0.60)
-			best_pt = r_pos + r_vel * r_tof - Vector3(velocity.x, 0.0, velocity.z) * (0.65 * r_tof)
-			best_id = "rune_blade:%d" % int(rt.get("blade_idx", 0))
-			best_fire_window = true
-			found = true
+	# A team request makes lit plates available to every friendly shooter.
+	if MatchRules.operator_rune_open(team):
+		var rt := _track_rune(delta)
+		if rt.valid:
+			_player_builtin_aim_locked = true
 			_player_rune_aim_active = true
+			_player_locked_target_id = "rune_blade:%d" % rt.blade_idx
+			_player_aim_fire_window_ok = rt.on_target
+			return rt.on_target
+		if MatchRules.rune_state[team].next_group > 0.0 and _player_locked_target_id.begins_with("rune_blade:"):
+			_player_builtin_aim_locked = true
+			_player_aim_fire_window_ok = false
+			return false
 
 	# 1. Scan all alive, non-invulnerable enemy robots (up to 5.5m, +-38 deg cone)
 	for other in MatchRules.get_all_robots():
-		if _player_rune_aim_active:
-			break
 		if not is_instance_valid(other) or not other.is_alive or other.team == team or other.invuln_timer > 0.0:
 			continue
 		var r_center: Vector3 = other.global_position
@@ -1628,33 +1626,74 @@ func _has_front_plate_in_window(target_robot: Node3D, min_facing_dot: float = 0.
 			return true
 	return false
 
+func _track_rune(delta: float) -> Dictionary:
+	var speed := float(spec.bullet_speed)
+	var origin := muzzle_node.global_position
+	var target := MatchRules.get_active_rune_target(team, origin, speed)
+	if not target.valid:
+		return target
+	var rotor := MatchRules.rune_rotor
+	var axis := rotor.global_basis.z.normalized()
+	var radius: Vector3 = target.pos - rotor.global_position
+	var offset: Vector3 = target.pos - origin
+	var flight := offset.length() / speed
+	# Refine flight time using the projectile's quadratic drag and chassis velocity.
+	# During flight the plate moves on an arc, with the shared shaft's actual phase.
+	const K := PROJECTILE_SCRIPT.DRAG_PER_M
+	for i in 3:
+		var distance := offset.length()
+		flight = (exp(K * distance) - 1.0) / (K * speed)
+		var drop := 0.5 * PROJECTILE_SCRIPT.GRAVITY * flight * flight * (1.0 - K * distance / 3.0)
+		offset = rotor.global_position + radius.rotated(axis, MatchRules.rune.travel(flight)) - origin
+		offset += Vector3.UP * drop - velocity * (distance / speed)
+	# Lead the damped gimbal by its response time. Gate shots against the actual
+	# intercept, never against the extra lead used to turn the motors.
+	const WN := 20.0
+	var lead := MatchRules.rune.travel(flight + 2.0 / WN - delta)
+	var tracking := offset + radius.rotated(axis, lead) - radius.rotated(axis, MatchRules.rune.travel(flight))
+	var yaw := atan2(-tracking.x, -tracking.z)
+	var pitch := atan2(tracking.y, Vector2(tracking.x, tracking.z).length())
+	_drive_gimbal_smooth(yaw, pitch, delta, WN, 1.0, 10.5, 8.5)
+	var limit := 0.085 - 0.025 * float(MatchRules.rune_state[team].large_wins)
+	var error := -gimbal_pitch_node.global_basis.z * offset.length() - offset
+	target.on_target = error.length() < limit
+	target.flight = flight
+	return target
+
+func _consider_ai_rune() -> void:
+	# AI-only teams can request the rune opportunistically. Never redirect navigation
+	# or spend the human operator's chances.
+	if not MatchRules.can_open_rune(self) or weakened or ammo < 20 or hp < max_hp * 0.55:
+		return
+	var rotor := MatchRules.rune_rotor
+	if not is_instance_valid(rotor) or _ai_closest_enemy_dist <= 3.5:
+		return
+	for ally in MatchRules.get_all_robots():
+		if is_instance_valid(ally) and ally.team == team and ally.control_mode != "rl_ai":
+			return
+	var normal := rotor.global_basis.z * (1.0 if team == "blue" else -1.0)
+	var toward_robot := (muzzle_node.global_position - rotor.global_position).normalized()
+	if normal.dot(toward_robot) * float(spec.bullet_speed) > MatchRules.Rune.MIN_NORMAL_SPEED and _has_los(rotor.global_position + normal * 0.33):
+		MatchRules.operator_action(self, "rune")
+
+func _step_ai_rune(delta: float) -> bool:
+	if not MatchRules.operator_rune_open(team) or MatchRules.rune_state[team].initiator != robot_id:
+		return false
+	if ammo < 1 or _ai_closest_enemy_dist <= 3.5:
+		return false
+	var target := _track_rune(delta)
+	if not target.valid:
+		return MatchRules.rune_state[team].next_group > 0.0
+	if target.on_target and rl_ai_fire_accum >= maxf(0.30, target.flight + 0.1) and heat + 10.0 <= heat_limit and try_fire(0.004):
+		rl_ai_fire_accum = 0.0
+	return true
+
 func _step_ai_isomorphic_autoaim(delta: float) -> void:
 	rl_ai_fire_accum = minf(1.0, rl_ai_fire_accum + delta)
 	if _ai_lock_hold_timer > 0.0:
 		_ai_lock_hold_timer = maxf(0.0, _ai_lock_hold_timer - delta)
 	if _ai_target_kind_hold_timer > 0.0:
 		_ai_target_kind_hold_timer = maxf(0.0, _ai_target_kind_hold_timer - delta)
-
-	# 1b. Official RMUC Energy Mechanism: RL AI Infantry standing on own Rune Activation Pad MUST actually shoot all 5 lit blades!
-	if archetype != "tunnel_sentry" and MatchRules.is_rune_window_open(team) and MatchRules.is_robot_on_rune_pad(self) and ammo >= 1 and _ai_closest_enemy_dist > 3.5:
-		var rt_ai: Dictionary = MatchRules.get_active_rune_target(team)
-		if bool(rt_ai.get("valid", false)):
-			var b_spd := maxf(10.0, float(spec["bullet_speed"]))
-			var r_pos: Vector3 = rt_ai["pos"]
-			var r_vel: Vector3 = rt_ai["vel"]
-			var r_dist := (r_pos - muzzle_node.global_position).length()
-			var r_tof := clampf(r_dist / b_spd, 0.0, 0.60)
-			var lead_pt := r_pos + r_vel * r_tof
-			var dv_r := lead_pt - muzzle_node.global_position
-			var horiz_r := Vector2(dv_r.x, dv_r.z).length()
-			var drop_r := 0.5 * 9.81 * pow(horiz_r / b_spd, 2.0)
-			var ryaw := atan2(-dv_r.x, -dv_r.z)
-			var rpitch := clampf(atan2(dv_r.y + drop_r, maxf(0.1, horiz_r)), deg_to_rad(-28.0), deg_to_rad(44.0))
-			_drive_gimbal_smooth(ryaw, rpitch, delta, 18.0, 1.0, 9.0, 7.5)
-			if absf(angle_difference(gimbal_yaw, ryaw)) < 0.055 and absf(gimbal_pitch - rpitch) < 0.055 and rl_ai_fire_accum >= 0.30 and (heat + 10.0 <= heat_limit):
-				if try_fire(0.004):
-					rl_ai_fire_accum = 0.0
-			return
 
 	# 1. Refresh physical LOS visibility for BOTH enemy robots and enemy Outpost/Base at 25 Hz (every 40ms)
 	_ai_scan_accum += delta
@@ -1729,6 +1768,10 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			var target := _visible_base_plate(enemy_team, muzzle_node.global_position)
 			if target != null and global_position.distance_to(target.global_position) <= 5.2:
 				_ai_has_base_los = true
+
+		_consider_ai_rune()
+	if _step_ai_rune(delta):
+		return
 
 	# 2. Role-aware RMUC 2027 Outpost/Robot/Base arbitration:
 	# - Sentry (free ammo + Attack 3x cooling) is the PRIMARY Outpost breaker!
@@ -2034,13 +2077,6 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 					plate_ok_fb = outpost_plate_ready
 				if plate_ok_fb and try_fire(spread_fb):
 					rl_ai_fire_accum = 0.0
-	elif MatchRules.is_robot_activating_rune(self):
-		# Visually elevate turret toward the central RMUC 2027 Energy Mechanism rotor (14.0, 7.5, 2.60) while activating!
-		var rune_pt := GameConfig.rm_to_godot(14.0, 7.5, 2.55)
-		var dv_r := rune_pt - muzzle_node.global_position
-		var ryaw := atan2(-dv_r.x, -dv_r.z)
-		var rpitch := clampf(atan2(dv_r.y, maxf(0.1, Vector2(dv_r.x, dv_r.z).length())), deg_to_rad(-28.0), deg_to_rad(44.0))
-		_drive_gimbal_smooth(ryaw, rpitch, delta, 14.0, 1.0, 6.0, 5.0)
 	else:
 		# Smoothly damp residual gimbal rate when no target is visible
 		gimbal_yaw_rate = lerpf(gimbal_yaw_rate, 0.0, minf(1.0, delta * 12.0))
@@ -2193,7 +2229,7 @@ func _apply_overheat_true_damage(true_dmg: float) -> void:
 		apply_damage(9999.0)
 
 func get_effective_damage_mult() -> float:
-	## Official RMUC 2027 V1.0.0 Sec 5.6.4 additive defense stacking capped strictly at 50% (except Sentry enh_defense=99%).
+	## RMUC 2027 §5.6.4.1. Use the strongest defense bonus.
 	if invuln_timer > 0.0:
 		return 0.0
 	var def_bonus := 0.0
@@ -2205,22 +2241,22 @@ func get_effective_damage_mult() -> float:
 			enh_def = true
 		else:
 			var decayed := is_stance_decayed()
-			def_bonus += float(st["def_bonus_decayed"] if decayed else st["def_bonus"])
+			def_bonus = maxf(def_bonus, float(st["def_bonus_decayed"] if decayed else st["def_bonus"]))
 		vuln = maxf(vuln, float(st["vuln"]))
 	if crossing_def_timer > 0.0:
 		var c_def := 0.50 if active_crossing_types.size() >= 2 else 0.25
-		def_bonus += c_def
+		def_bonus = maxf(def_bonus, c_def)
 	if MatchRules.is_at_central_highland_buff(self):
-		def_bonus += 0.25
-	def_bonus += MatchRules.get_rune_def_bonus(team)
+		def_bonus = maxf(def_bonus, 0.25)
+	def_bonus = maxf(def_bonus, MatchRules.get_rune_def_bonus(team))
 	if MatchRules.is_at_own_active_fortress(self):
-		def_bonus += 0.50
+		def_bonus = maxf(def_bonus, 0.50)
 	if MatchRules.is_at_own_base_buff(self):
-		def_bonus += 0.50
+		def_bonus = maxf(def_bonus, 0.50)
 	if MatchRules.is_at_own_vantage(self):
-		def_bonus += 0.50
+		def_bonus = maxf(def_bonus, 0.50)
 	# Official RMUC 2027 Tech Core Lv.3 / Lv.4 team defense bonus (25% / 50%)
-	def_bonus += MatchRules.get_tech_core_def_bonus(team)
+	def_bonus = maxf(def_bonus, MatchRules.get_tech_core_def_bonus(team))
 	def_bonus = 0.99 if enh_def else minf(0.50, def_bonus)
 	if MatchRules.is_breaching_enemy_fortress(self):
 		vuln = maxf(vuln, 1.00)
@@ -2253,7 +2289,8 @@ func sync_infantry_level(grant_hp_delta: bool = true) -> void:
 func grant_xp(raw_xp: float) -> void:
 	if archetype == "tunnel_sentry" or raw_xp <= 0.0:
 		return
-	xp = minf(6000.0, xp + raw_xp)
+	var extra := MatchRules.take_rune_extra_xp(team, minf(raw_xp, maxf(0.0, 6000.0 - xp - raw_xp)))
+	xp = minf(6000.0, xp + raw_xp + extra)
 	sync_infantry_level(true)
 
 func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:

@@ -255,8 +255,8 @@ func _process(delta: float) -> void:
 	for rk in ["red", "blue"]:
 		var rrs: Dictionary = MatchRules.rune_state.get(rk, {})
 		values.append_array([
-			str(rrs.get("window_key", "")),
-			int(round(float(rrs.get("progress_s", 0.0)) * 10.0)),
+			str(rrs.window_type), int(rrs.chances), int(rrs.lit_count),
+			int(rrs.hits), float(rrs.operator_until),
 			int(ceil(float(rrs.get("buff_remaining_s", 0.0)))),
 			str(rrs.get("buff_type", "")),
 		])
@@ -426,24 +426,24 @@ func _draw_score() -> void:
 		var b_rs: Dictionary = MatchRules.rune_state.get("blue", {})
 		var r_rb: float = float(r_rs.get("buff_remaining_s", 0.0))
 		var b_rb: float = float(b_rs.get("buff_remaining_s", 0.0))
-		var r_rp: float = float(r_rs.get("progress_s", 0.0))
-		var b_rp: float = float(b_rs.get("progress_s", 0.0))
-		if r_rp > 0.05 or b_rp > 0.05:
-			var side_r := "红方" if r_rp >= b_rp else "蓝方"
-			var rs_act: Dictionary = r_rs if r_rp >= b_rp else b_rs
-			var r_nm := "大符" if str(rs_act.get("window_type", "")) == "large" else "小符"
-			var pct := int(round(100.0 * clampf(float(rs_act.get("progress_s", 0.0)) / maxf(1.0, float(rs_act.get("req_s", 5.0))), 0.0, 1.0)))
-			alert_txt = "%s步兵正在激活%s (%d%%)" % [side_r, r_nm, pct]
+		if MatchRules.operator_rune_open("red") or MatchRules.operator_rune_open("blue"):
+			var active := PackedStringArray()
+			for side in ["red", "blue"]:
+				if MatchRules.operator_rune_open(side):
+					var state: Dictionary = MatchRules.rune_state[side]
+					active.append("%s %d/5" % ["红" if side == "red" else "蓝", state.lit_count + int(state.first_hit >= 0)])
+			alert_txt = "%s激活中 · %s" % ["大符" if r_rs.window_type == "large" else "小符", "   ".join(active)]
 			alert_col = CYAN
-		elif r_rb > 0.1 or b_rb > 0.1:
+		elif r_rb > 0.0 or b_rb > 0.0:
 			var side_b := "红方" if r_rb >= b_rb else "蓝方"
 			var rs_b: Dictionary = r_rs if r_rb >= b_rb else b_rs
-			var b_nm := "大符 2×攻/冷" if str(rs_b.get("buff_type", "")) == "large" else "小符 +25%防"
-			alert_txt = "%s%s生效中 (%.0fs)" % [side_b, b_nm, maxf(r_rb, b_rb)]
+			var b_nm := "小符 +25%防"
+			if rs_b.buff_type == "large":
+				b_nm = "大符 %s×攻 %d×冷" % [str(float(rs_b.attack)), rs_b.cooling]
+			alert_txt = "%s%s (%.0fs)" % [side_b, b_nm, maxf(r_rb, b_rb)]
 			alert_col = MINT
-		elif MatchRules.is_rune_window_open("red") or MatchRules.is_rune_window_open("blue"):
-			var wt := str(r_rs.get("window_type", b_rs.get("window_type", "small")))
-			alert_txt = "能量机关[%s]窗口开启 · 步兵可前往高地打符位激活" % ("大符" if wt == "large" else "小符")
+		elif MatchRules.match_running and (r_rs.chances > 0 or b_rs.chances > 0):
+			alert_txt = "%s可用次数 · 红 %d   蓝 %d" % ["大符" if r_rs.window_type == "large" else "小符", r_rs.chances, b_rs.chances]
 			alert_col = CYAN
 	_center(score, 256.0, 79.0, 320.0, alert_txt, 13, alert_col, alert_col != MUTED)
 

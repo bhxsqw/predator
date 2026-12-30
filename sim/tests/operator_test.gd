@@ -282,9 +282,9 @@ func _ready() -> void:
 	_check(controlled_robot.is_alive and controlled_robot.weakened, "Y missed free revive")
 	controlled_robot.weakened = false
 	controlled_robot.ammo = 10
-	controlled_robot.global_position = MatchRules.get_rune_pad_godot_pos("blue")
 	MatchRules.elapsed_s = 10.0
-	MatchRules._step_energy_mechanism(0.1)
+	MatchRules._step_energy_mechanism()
+	_check(not MatchRules.get_active_rune_target("blue").valid, "Idle rune exposed a lit plate")
 	_key(KEY_F)
 	controls.tick(controlled_robot, 0.5)
 	_key(KEY_F, false)

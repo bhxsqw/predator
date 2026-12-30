@@ -47,18 +47,22 @@ func _draw_exchange(r: Node) -> void:
 	label(960, 1029, tip, 14, ICE)
 
 func _draw_rune(r: Node) -> void:
-	if r.archetype == "tunnel_sentry" or not r.is_alive or not MatchRules.is_rune_window_open(r.team):
+	if not r.is_alive or not MatchRules.match_running:
 		return
 	var rs: Dictionary = MatchRules.rune_state[r.team]
 	var available := MatchRules.can_open_rune(r)
 	var active := MatchRules.operator_rune_open(r.team)
-	var title := "大能量机关" if rs.window_type == "large" else "小能量机关"
-	var hint := "长按开启" + title if available else "前往激活区开启" + title
+	if not available and not active:
+		return
+	var large: bool = rs.window_type == "large"
+	var title := "大能量机关" if large else "小能量机关"
+	var hint := "长按开启%s（%d）" % [title, rs.chances]
 	if active:
 		var remaining := ceili(float(rs.operator_until) - MatchRules.elapsed_s)
-		hint = "已开启，%ds 后结束  已命中 %d/5" % [remaining, rs.lit_count]
-	elif r.ammo <= 0:
-		hint = "允许发弹量不足，无法开启" + title
+		var count := int(rs.lit_count) + int(rs.first_hit >= 0)
+		hint = "%s %ds   %d/5%s" % ["大符" if large else "小符", remaining, count, "组" if large else "靶"]
+		if large and rs.hits > 0:
+			hint += "  均%.1f环" % (float(rs.ring_total) / rs.hits)
 	draw_rect(Rect2(0, 190, 287, 54), Color("00000066"))
 	art("key_able" if available else "key_unable", 43, 217, 48, 48)
 	label(43, 217, "F", 20, WHITE if available else DIM, bold)

@@ -10,7 +10,6 @@ const OUTPOST_ROTATION_SPEED := 0.8 * PI # Official RMUC / Daedalus 0.8*PI rad/s
 var outposts: Dictionary = {}
 var bases: Dictionary = {}
 var zone_rings: Dictionary = {}
-var rune_pads: Dictionary = {}
 var rune_rotor: Node3D = null
 var node_debug_root: Node3D
 var show_node_debug := false
@@ -66,71 +65,8 @@ func _process(delta: float) -> void:
 		rmat.emission = base_col
 		rmat.emission_energy_multiplier = energy
 
-	if is_instance_valid(rune_rotor):
-		var any_large := false
-		for tk in ["red", "blue"]:
-			var rs: Dictionary = MatchRules.rune_state.get(tk, {})
-			if str(rs.get("window_type", "")) == "large" or str(rs.get("buff_type", "")) == "large":
-				any_large = true
-			var bmat: StandardMaterial3D = rune_rotor.get_meta("red_mat" if tk == "red" else "blue_mat", null)
-			var open_now: bool = MatchRules.is_rune_window_open(tk)
-			var buff_rem: float = float(rs.get("buff_remaining_s", 0.0))
-			var lit_count: int = int(rs.get("lit_count", 0))
-			if bmat != null:
-				if buff_rem > 0.0:
-					bmat.emission_energy_multiplier = 2.6
-				elif open_now:
-					bmat.emission_energy_multiplier = 0.85 + 0.45 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
-				else:
-					bmat.emission_energy_multiplier = 0.25
-
-			# Official RMUC pure Red/Blue blade illumination (NEVER white/yellow blowout!):
-			# - Active waiting blade: pulsing pure Red/Blue flow bar + hollow target ring
-			# - Already hit blade: steady pure Red/Blue
-			# - Unlit blade / window closed: dark off
-			var blades: Array = rune_rotor.get_meta("red_blades" if tk == "red" else "blue_blades", [])
-			var lit_blades: Array = rs.get("lit_blades", [])
-			var active_b: int = int(rs.get("active_blade", -1))
-			var base_c := Color("ff1822") if tk == "red" else Color("1278ff")
-			var off_c := Color(0.09, 0.10, 0.13)
-			for binfo in blades:
-				var bi: int = int(binfo.get("idx", -1))
-				var bm: StandardMaterial3D = binfo.get("mat", null)
-				if bm == null:
-					continue
-				if buff_rem > 0.0:
-					bm.albedo_color = base_c
-					bm.emission = base_c
-					bm.emission_energy_multiplier = 1.75
-				elif open_now and bi == active_b:
-					var fl := 0.5 + 0.5 * sin(_pulse_t * 10.0)
-					bm.albedo_color = base_c
-					bm.emission = base_c
-					bm.emission_energy_multiplier = 1.35 + 0.75 * fl
-				elif open_now and lit_blades.has(bi):
-					bm.albedo_color = base_c
-					bm.emission = base_c
-					bm.emission_energy_multiplier = 1.50
-				else:
-					bm.albedo_color = off_c
-					bm.emission = off_c
-					bm.emission_energy_multiplier = 0.0
-
-			if rune_pads.has(tk):
-				var pmat: StandardMaterial3D = rune_pads[tk].get("mat")
-				if pmat != null:
-					if buff_rem > 0.0:
-						pmat.emission_energy_multiplier = 0.95
-					elif lit_count > 0 or str(rs.get("activating_robot", "")) != "":
-						pmat.emission_energy_multiplier = 0.76 + 0.55 * (0.5 + 0.5 * sin(_pulse_t * 12.0))
-					elif open_now:
-						pmat.emission_energy_multiplier = 0.24 + 0.3 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
-					else:
-						pmat.emission_energy_multiplier = 0.06
-		# Official RMUC speed curves: Small Rune = 1.047 rad/s (10 RPM), Large Rune = 0.785*sin(1.884*t) + 1.305 rad/s!
-		var omega := (0.785 * sin(1.884 * _pulse_t) + 1.305) if any_large else 1.047
-		MatchRules.rune_rotor_omega = omega
-		rune_rotor.rotate_z(omega * delta)
+	if is_instance_valid(rune_rotor) and DisplayServer.get_name() != "headless":
+		Centerpiece.update_lights(rune_rotor, MatchRules.rune_state, MatchRules.elapsed_s)
 
 func toggle_node_debug() -> void:
 	show_node_debug = not show_node_debug
@@ -221,39 +157,6 @@ func _build_territory_zone_rings(parent: Node3D) -> void:
 		mi.scale.y = 0.22
 		parent.add_child(mi)
 		zone_rings[str(d["key"])] = {"mesh": mi, "mat": rmat, "tid": str(d["tid"])}
-
-	# Official RMUC 2027 Energy Mechanism Activation Pads (Red & Blue deck positions facing the central 5-blade rotor!)
-	rune_pads.clear()
-	for tk in ["red", "blue"]:
-		var pad_pos: Vector3 = MatchRules.get_rune_pad_godot_pos(tk) + Vector3(0.0, 0.012, 0.0)
-		var pmat := _make_emissive_mat(_zone_color(tk), 0.06)
-		pmat.roughness = 0.75
-		var pring := TorusMesh.new()
-		pring.inner_radius = 0.632
-		pring.outer_radius = 0.668
-		pring.rings = 28
-		pring.ring_segments = 8
-		var pmi := MeshInstance3D.new()
-		pmi.name = "RunePad_" + tk
-		pmi.mesh = pring
-		pmi.material_override = pmat
-		pmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		pmi.position = pad_pos
-		pmi.scale.y = 0.18
-		parent.add_child(pmi)
-		# Inner directional crosshair chevron pointing directly toward central Energy Mechanism (14.0, 7.5)
-		var center_g := GameConfig.rm_to_godot(14.0, 7.5, GameConfig.Field.DECK_HEIGHT)
-		var dir_v := Vector3(center_g.x - pad_pos.x, 0.0, center_g.z - pad_pos.z).normalized()
-		var bar := MeshInstance3D.new()
-		var bmesh := BoxMesh.new()
-		bmesh.size = Vector3(0.08, 0.012, 0.56)
-		bar.mesh = bmesh
-		bar.material_override = pmat
-		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		bar.position = pad_pos + dir_v * 0.22
-		bar.rotation.y = atan2(dir_v.x, dir_v.z)
-		parent.add_child(bar)
-		rune_pads[tk] = {"mesh": pmi, "mat": pmat}
 
 func _build_node_debug_overlay() -> void:
 	node_debug_root = Node3D.new()
