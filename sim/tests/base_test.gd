@@ -86,6 +86,7 @@ func _ready() -> void:
 		check(info.plates.size() == 3 and info.petals.size() == 3, team + " count")
 		check(info.root.global_basis.z.dot(Vector3.RIGHT if team == "red" else Vector3.LEFT) > 0.999, team + " forward")
 		for stage in ["closed", "dart", "expired", "permanent", "destroyed"]:
+			MatchRules.territories[team + "_outpost"].temporary = stage == "dart"
 			state.base_armor_temp_open_s = 12.0 if stage == "dart" else 0.0
 			state.base_armor_open = stage in ["permanent", "destroyed"]
 			if stage == "permanent":

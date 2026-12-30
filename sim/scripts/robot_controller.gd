@@ -1475,49 +1475,49 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 		# A dart can expose the base while the outpost is still standing. Let
 		# the reticle choose between the two visible structures.
 		var building_angle := INF
-		var site: Dictionary = MatchRules.team_state.get(opp, {})
-		var post_owner := str(site.get("outpost_owner", opp))
-		if float(site.get("outpost_hp", 0.0)) > 0.0 and post_owner != team and MatchRules.outposts.has(opp):
-			var o_info: Dictionary = MatchRules.outposts[opp]
-			var o_plates: Array = o_info.get("plates", [])
-			var o_root: Node3D = o_info.get("rotor")
-			if is_instance_valid(o_root):
-				var o_ctr: Vector3 = o_root.global_position
-				var dv_o: Vector3 = o_ctr - cam_origin
-				var dist_o: float = dv_o.length()
-				var ang_o: float = acos(clampf(aim_fwd.dot(dv_o / maxf(0.01, dist_o)), -1.0, 1.0))
-				if dist_o >= 1.6 and dist_o <= 15.0 and ang_o <= deg_to_rad(38.0):
-					var best_op_dot := -1.0
-					var best_op_pt := o_ctr
-					for op in o_plates:
-						if not is_instance_valid(op):
-							continue
-						var pp_o: Vector3 = op.global_position
-						var pn_o: Vector3 = op.global_transform.basis.z.normalized()
-						var fd_o: float = pn_o.dot((cam_origin - pp_o).normalized())
-						if fd_o > best_op_dot:
-							best_op_dot = fd_o
-							best_op_pt = pp_o
-					if best_op_dot > 0.20 and (space == null or space.intersect_ray(PhysicsRayQueryParameters3D.create(cam_origin, best_op_pt, 1)).is_empty()):
-						# Track Outpost rotor front plane smoothly and predict plate rotation over bullet TOF!
-						var to_me_h := Vector3(cam_origin.x - o_ctr.x, 0.0, cam_origin.z - o_ctr.z).normalized()
-						var tof_o := minf(Ballistics.flight_time(dist_o, bullet_spd), 0.70)
-						var rot_dir_o := -1.0 if post_owner == "red" else 1.0
-						var lead_angle_o := rot_dir_o * 0.8 * PI * tof_o
-						var best_fut_dot_o := -1.0
-						for op_f in o_plates:
-							if not is_instance_valid(op_f):
+		for post_site in [opp, team]:
+			var site: Dictionary = MatchRules.team_state.get(post_site, {})
+			var post_owner := str(site.get("outpost_owner", post_site))
+			if float(site.get("outpost_hp", 0.0)) > 0.0 and post_owner != team and MatchRules.outposts.has(post_site):
+				var o_info: Dictionary = MatchRules.outposts[post_site]
+				var o_plates: Array = o_info.get("plates", [])
+				var o_root: Node3D = o_info.get("rotor")
+				if is_instance_valid(o_root):
+					var o_ctr: Vector3 = o_root.global_position
+					var dv_o: Vector3 = o_ctr - cam_origin
+					var dist_o: float = dv_o.length()
+					var ang_o: float = acos(clampf(aim_fwd.dot(dv_o / maxf(0.01, dist_o)), -1.0, 1.0))
+					if ang_o < building_angle and dist_o >= 1.6 and dist_o <= 15.0 and ang_o <= deg_to_rad(38.0):
+						var best_op_dot := -1.0
+						var best_op_pt := o_ctr
+						for op in o_plates:
+							if not is_instance_valid(op):
 								continue
-							var pnf: Vector3 = op_f.global_transform.basis.z.normalized().rotated(Vector3.UP, lead_angle_o)
-							var fdf: float = pnf.dot(to_me_h)
-							if fdf > best_fut_dot_o:
-								best_fut_dot_o = fdf
-								o_ctr.y = op_f.global_position.y
-						best_pt = o_ctr + to_me_h * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_o)
-						building_angle = ang_o
-						best_id = "outpost:" + opp
-						best_fire_window = (best_fut_dot_o >= 0.82)
-						found = true
+							var pp_o: Vector3 = op.global_position
+							var pn_o: Vector3 = op.global_transform.basis.z.normalized()
+							var fd_o: float = pn_o.dot((cam_origin - pp_o).normalized())
+							if fd_o > best_op_dot:
+								best_op_dot = fd_o
+								best_op_pt = pp_o
+						if best_op_dot > 0.20 and (space == null or space.intersect_ray(PhysicsRayQueryParameters3D.create(cam_origin, best_op_pt, 1)).is_empty()):
+							# Track Outpost rotor front plane smoothly and predict plate rotation over bullet TOF!
+							var to_me_h := Vector3(cam_origin.x - o_ctr.x, 0.0, cam_origin.z - o_ctr.z).normalized()
+							var tof_o := minf(Ballistics.flight_time(dist_o, bullet_spd), 0.70)
+							var lead_angle_o := MatchRules.rotor_speed(post_site) * tof_o
+							var best_fut_dot_o := -1.0
+							for op_f in o_plates:
+								if not is_instance_valid(op_f):
+									continue
+								var pnf: Vector3 = op_f.global_transform.basis.z.normalized().rotated(Vector3.UP, lead_angle_o)
+								var fdf: float = pnf.dot(to_me_h)
+								if fdf > best_fut_dot_o:
+									best_fut_dot_o = fdf
+									o_ctr.y = op_f.global_position.y
+							best_pt = o_ctr + to_me_h * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_o)
+							building_angle = ang_o
+							best_id = "outpost:" + post_site
+							best_fire_window = (best_fut_dot_o >= 0.82)
+							found = true
 		if MatchRules.is_base_vulnerable(opp) and MatchRules.bases.has(opp):
 			var b_plates: Array = MatchRules.bases[opp].get("plates", [])
 			for bp in b_plates:
@@ -1940,9 +1940,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			var tof_op := minf(Ballistics.flight_time(dist_op, float(spec.bullet_speed)), 0.65)
 			if to_me_op.length_squared() > 1e-4:
 				ref_pt = _ai_outpost_pt + to_me_op_n * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.65 * tof_op)
-			var site_owner: String = str(MatchRules.team_state.get(_ai_outpost_site, {}).get("outpost_owner", _ai_outpost_site))
-			var rot_dir := -1.0 if site_owner == "red" else 1.0
-			var lead_ang := rot_dir * 0.8 * PI * tof_op
+			var lead_ang := MatchRules.rotor_speed(_ai_outpost_site) * tof_op
 			var best_op_fut_dot := -1.0
 			for opl in o_plates:
 				if not is_instance_valid(opl):

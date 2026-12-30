@@ -45,5 +45,20 @@ func _ready() -> void:
 	MatchRules._step_fortress_breach(5.9)
 	check(MatchRules.team_state.blue.base_armor_open, "Ten seconds on one robot")
 	MatchRules.clear_robots()
+	MatchRules.reset_match()
+	MatchRules.destroy_post("blue")
+	check(MatchRules.territories.blue_outpost.temporary and not MatchRules.controls_post("blue", "blue"), "Ruins are temporary")
+	MatchRules._step_territories(4.99)
+	check(MatchRules.team_state.blue.outpost_hp == 0, "No early rebuild")
+	MatchRules._step_territories(0.01)
+	check(MatchRules.controls_post("red", "blue") and MatchRules.team_state.blue.outpost_hp == 500, "Rebuild for attacker")
+	MatchRules.destroy_post("blue")
+	MatchRules._step_territories(5.0)
+	check(MatchRules.controls_post("blue", "blue"), "Return to original side")
+	MatchRules.team_state.red.control = 4
+	MatchRules.team_state.blue.control = 3
+	MatchRules.team_state.red.base_hp = 9999
+	MatchRules._finish_match_by_timeout()
+	check(MatchRules.winner_team == "red", "One point wins before structures")
 	print("Field rules failures=", failures)
 	get_tree().quit(int(failures > 0))

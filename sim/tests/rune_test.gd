@@ -223,6 +223,7 @@ func _test_shots(r: Robot) -> void:
 	r.grant_xp(700.0)
 	check(r.xp == before + 2600.0, "Small bonus must be capped at 1200 extra XP")
 	var hp := MatchRules.get_base_hp("red")
-	MatchRules.team_state.red.base_armor_temp_open_s = 2
+	MatchRules.territories.red_outpost.temporary = true
+	MatchRules.team_state.red.base_armor_open = true
 	MatchRules.apply_armor_hit("red_base", "red", "base", 0, 20, "blue_test")
 	check(MatchRules.get_base_hp("red") == hp - 15, "Small rune must protect the base")

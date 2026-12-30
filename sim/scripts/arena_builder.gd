@@ -5,8 +5,6 @@ const Terrain = preload("res://scripts/arena_terrain.gd")
 const Centerpiece = preload("res://scripts/arena_centerpiece.gd")
 const RobotMesh = preload("res://scripts/robot_mesh_builder.gd")
 
-const OUTPOST_ROTATION_SPEED := 0.8 * PI # Official RMUC / Daedalus 0.8*PI rad/s (2.513 rad/s)
-
 var outposts: Dictionary = {}
 var bases: Dictionary = {}
 var rune_rotor: Node3D = null
@@ -24,8 +22,7 @@ func _process(delta: float) -> void:
 		var alive := float(ts.get("outpost_hp", 1000.0)) > 0.0
 		var cur_owner: String = str(ts.get("outpost_owner", site_team))
 		if is_instance_valid(rotor) and alive:
-			var dir := -1.0 if cur_owner == "red" else 1.0
-			rotor.rotate_y(dir * OUTPOST_ROTATION_SPEED * delta)
+			rotor.rotate_y(MatchRules.rotor_speed(site_team) * delta)
 		var prev_owner: String = str(info.get("_vis_owner", ""))
 		var prev_alive: bool = bool(info.get("_vis_alive", true))
 		if cur_owner != prev_owner or alive != prev_alive:

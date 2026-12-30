@@ -135,12 +135,13 @@ const Contacts = preload("res://scripts/field_contacts.gd")
 var contacts := Contacts.new()
 var _breaches := {}
 var _territory_time := 0.0
+var rotor_sign := 1.0
 
 var territories := {
-	"red_outpost": {"owner": "red", "progress": 0.0, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["R_OUTPOST", "R_CENTRAL_BUFF"]},
-	"blue_outpost": {"owner": "blue", "progress": 0.0, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["B_OUTPOST", "B_CENTRAL_BUFF"]},
-	"red_base": {"owner": "red", "progress": 0.0, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["R_BASE", "R_FORTRESS"]},
-	"blue_base": {"owner": "blue", "progress": 0.0, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["B_BASE", "B_FORTRESS"]},
+	"red_outpost": {"owner": "red", "progress": 0.0, "temporary": false, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["R_OUTPOST", "R_CENTRAL_BUFF"]},
+	"blue_outpost": {"owner": "blue", "progress": 0.0, "temporary": false, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["B_OUTPOST", "B_CENTRAL_BUFF"]},
+	"red_base": {"owner": "red", "progress": 0.0, "temporary": false, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["R_BASE", "R_FORTRESS"]},
+	"blue_base": {"owner": "blue", "progress": 0.0, "temporary": false, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["B_BASE", "B_FORTRESS"]},
 }
 
 const Rune = preload("res://scripts/rune_mechanism.gd")
@@ -210,6 +211,7 @@ func reset_match() -> void:
 	contacts = Contacts.new()
 	_breaches.clear()
 	_territory_time = 0.0
+	rotor_sign = -1.0 if randf() < 0.5 else 1.0
 	for r in robots.values():
 		if is_instance_valid(r):
 			r.cards = r.TerrainCards.new()
@@ -256,10 +258,8 @@ func _physics_process(delta: float) -> void:
 		_place_rotor()
 		return
 
-	elapsed_s = minf(duration_s, elapsed_s + delta)
-	if elapsed_s >= duration_s:
-		_finish_match_by_timeout()
-		return
+	delta = minf(delta, duration_s - elapsed_s)
+	elapsed_s += delta
 
 	# Periodic gold grants: +100/min for minutes 1..5, +300 at minute 6
 	var cur_min := int(elapsed_s / 60.0)
@@ -272,11 +272,15 @@ func _physics_process(delta: float) -> void:
 	_step_virtual_heavy_tech_core(delta)
 	_step_radar_and_info_wave(delta)
 	_step_radar_vuln_and_darts(delta)
+	if match_finished:
+		return
 	_step_energy_mechanism()
 	_step_territories(delta)
 	_step_supply_and_outpost_heal(delta)
 	_step_fortress_breach(delta)
 	_step_assembly_penalties(delta)
+	if elapsed_s >= duration_s - 0.000001:
+		_finish_match_by_timeout()
 
 func _step_assembly_penalties(delta: float) -> void:
 	var roster := robots.values()
@@ -461,7 +465,7 @@ func _step_radar_vuln_and_darts(delta: float) -> void:
 								ts["total_damage"] = float(ts.get("total_damage", 0.0)) + d_dmg
 								ots["outpost_buff_disabled_s"] = 30.0
 								if float(ots["outpost_hp"]) <= 0.0:
-									ots["outpost_ever_destroyed"] = true
+									destroy_post(opp_key)
 								emit_signal("econ_notice", "", "%s飞镖命中%s前哨站! (-%.0f HP, 增益禁用30s, 剩余 %.0f)" % [t_lbl, o_lbl, d_dmg, float(ots["outpost_hp"])], true)
 							else:
 								var b_dmg := minf(float(ots["base_hp"]), 500.0 * opp_def_mult)
@@ -670,16 +674,16 @@ func _step_fortress_breach(delta: float) -> void:
 			ts.fortress_breach_progress = clock.time
 			ts.fortress_breach_retain = clock.pause
 
-func is_base_vulnerable(target_team: String) -> bool:
-	## Official RMUC 2027 Sec 5.6.1 / 5.7.3:
-	## - Base has 100% defense (invulnerable) while own Outpost Territory is fully controlled by own team (unless dart temp-exposed!).
-	## - Ground robots can hit Base lower armor once permanently unfolded (10s Fortress breach / HP<4000) OR dart-exposed (30s)!
-	var ts: Dictionary = team_state.get(target_team, {})
-	if float(ts.get("base_armor_temp_open_s", 0.0)) > 0.0:
-		return true
-	if str(territories.get(target_team + "_outpost", {}).get("owner", target_team)) == target_team and float(ts.get("outpost_hp", 0.0)) > 0.0:
-		return false
-	return bool(ts.get("base_armor_open", false))
+func is_base_vulnerable(site: String) -> bool:
+	var ts: Dictionary = team_state[site]
+	var exposed: bool = ts.base_armor_open or ts.base_armor_temp_open_s > 0.0
+	return exposed and ts.base_hp > 0 and not controls_post(site, site)
+
+func rotor_speed(site: String) -> float:
+	var enemy := "blue" if site == "red" else "red"
+	if elapsed_s >= 180.0 or team_state[site].outpost_ever_destroyed or team_state[enemy].base_armor_open:
+		return 0.0
+	return rotor_sign * 0.8 * PI * minf(1.0, elapsed_s / 5.0)
 
 func is_at_legal_ammo_exchange_zone(r: Node) -> bool:
 	if not is_instance_valid(r) or not r.is_alive or r.weakened:
@@ -889,6 +893,32 @@ func _step_supply_and_outpost_heal(delta: float) -> void:
 		elif at_friendly_outpost:
 			r.hp = minf(r.max_hp, r.hp + r.max_hp * (sup_rate * 0.50) * lam * delta)
 
+# Table 5-21. A building's owner and the controller of its site can differ.
+func _set_control(id: String, owner: String, temporary: bool) -> void:
+	var t: Dictionary = territories[id]
+	t.owner = owner
+	t.temporary = temporary
+	t.progress = 0.0
+	t.contester = ""
+	t.rebuild_progress = 0.0
+	if id.ends_with("_outpost") and not temporary:
+		var site := id.get_slice("_", 0)
+		var ts: Dictionary = team_state[site]
+		if ts.outpost_hp <= 0.0 and ts.outpost_owner != owner:
+			ts.outpost_owner = owner
+			ts.outpost_hp = 500.0
+			econ_notice.emit("", "%s 前哨站易主，重建为 %s 方 500 HP" % [site, owner], true)
+
+func destroy_post(site: String) -> void:
+	var state: Dictionary = team_state[site]
+	state.outpost_hp = 0.0
+	state.outpost_ever_destroyed = true
+	var id := site + "_outpost"
+	var t: Dictionary = territories[id]
+	# If the attacker already has temporary control, rebuild at once.
+	# Otherwise the original defenders can only hold the ruins temporarily.
+	_set_control(id, t.owner, t.owner == state.outpost_owner)
+
 func _step_territories(delta: float) -> void:
 	_territory_time += delta
 	contacts.time_s = maxf(elapsed_s, _territory_time)
@@ -903,58 +933,34 @@ func _step_territories(delta: float) -> void:
 				if nid.ends_with("_CENTRAL_BUFF"):
 					if not contacts.claim(r, nid, robots, true):
 						continue
+				elif nid.ends_with("_FORTRESS"):
+					var site: String = tid.get_slice("_", 0)
+					if r.team == site:
+						if not is_at_own_active_fortress(r):
+							continue
+					elif elapsed_s < 180.0 or territories[site + "_outpost"].owner != r.team or not is_on_fortress_platform(r, site):
+						continue
 				elif not contacts.active(r, nid):
 					continue
 				if r.team == "red": red_in = true
 				else: blue_in = true
 		var owner: String = ter["owner"]
-		if red_in and blue_in:
-			ter["contested"] = true
-			continue # Contested -> pause
-		ter["contested"] = false
-		var sole_team := "red" if red_in else ("blue" if blue_in else "")
-		var enemy_in := (sole_team != "" and sole_team != owner)
-		var attacker := ("blue" if owner == "red" else "red")
-		var home_team := ("red" if tid.begins_with("red_") else "blue")
-
-		# Official RMUC 2027 Sec 5.6.1 / 5.6.2 Territory Tug-of-War & Outpost Rebuild:
-		# - Outpost Territories (OUTPOST + CENTRAL_BUFF) are ALWAYS contestable for +1 ctrl/s tug-of-war!
-		# - Base Territories (BASE + FORTRESS, +3 ctrl/s) unlock only after enemy Outpost is lost/destroyed AND enemy Outpost Territory flipped!
-		var capture_locked := false
-		if tid.ends_with("_base") and attacker != home_team:
-			var home_out_tid := home_team + "_outpost"
-			var home_outpost_standing := float(team_state[home_team]["outpost_hp"]) > 0.0 and str(team_state[home_team].get("outpost_owner", home_team)) == home_team
-			if home_outpost_standing or territories[home_out_tid]["owner"] == home_team:
-				capture_locked = true
-
-		if enemy_in and not capture_locked:
-			ter["progress"] = float(ter["progress"]) + delta
-			ter["rebuild_progress"] = maxf(0.0, float(ter["rebuild_progress"]) - delta)
-			if float(ter["progress"]) >= 5.0:
-				ter["owner"] = attacker
-				ter["progress"] = 0.0
-				ter["rebuild_progress"] = 0.0
-				# Official RMUC 2027: capturing enemy Outpost Territory flips TERRITORY control (+1 ctrl/s & unlocks Base Territory),
-				# NEVER turning enemy's Outpost into attacker's color! Only home_team reclaiming its own Outpost Territory rebuilds its own Outpost!
-				if tid.ends_with("_outpost") and attacker == home_team and float(team_state[home_team]["outpost_hp"]) <= 0.0:
-					team_state[home_team]["outpost_hp"] = 500.0
-					team_state[home_team]["outpost_owner"] = home_team
-					var h_lbl := "红方" if home_team == "red" else "蓝方"
-					emit_signal("econ_notice", "", "%s夺回领地并重建了己方前哨站 (500 HP)!" % h_lbl, true)
+		ter.contested = red_in and blue_in
+		if ter.contested:
+			continue
+		var owner_in := red_in if owner == "red" else blue_in
+		var opponent := "blue" if owner == "red" else "red"
+		if ter.temporary:
+			# Losing temporary control needs five consecutive inactive seconds,
+			# even if the entire site is empty. A returning holder resets the clock.
+			ter.progress = 0.0 if owner_in else ter.progress + delta
+			if ter.progress >= 5.0 - 0.000001:
+				_set_control(tid, opponent, false)
 		else:
-			# Official RMUC 2027 Sec 5.6.2: equal-rate progress decay on leave (never instant reset to 0!)
-			ter["progress"] = maxf(0.0, float(ter["progress"]) - delta)
-			# Only home_team can rebuild its own destroyed Outpost at 500 HP by holding its own Outpost Territory continuously for 5s!
-			if tid.ends_with("_outpost") and owner == home_team and float(team_state[home_team]["outpost_hp"]) <= 0.0 and sole_team == home_team:
-				ter["rebuild_progress"] = float(ter["rebuild_progress"]) + delta
-				if float(ter["rebuild_progress"]) >= 5.0:
-					ter["rebuild_progress"] = 0.0
-					team_state[home_team]["outpost_hp"] = 500.0
-					team_state[home_team]["outpost_owner"] = home_team
-					var o_lbl := "红方" if home_team == "red" else "蓝方"
-					emit_signal("econ_notice", "", "%s成功重建己方前哨站 (500 HP)!" % o_lbl, true)
-			else:
-				ter["rebuild_progress"] = maxf(0.0, float(ter["rebuild_progress"]) - delta)
+			var attacking := blue_in if owner == "red" else red_in
+			ter.progress = maxf(0.0, ter.progress + (delta if attacking else -delta))
+			if ter.progress >= 5.0 - 0.000001:
+				_set_control(tid, opponent, true)
 
 	# Control points: +1/s for both Outpost Territories, +3/s for both Base Territories
 	if territories["red_outpost"]["owner"] == "red" and territories["blue_outpost"]["owner"] == "red":
@@ -989,36 +995,18 @@ func _finish_match_by_timeout() -> void:
 		return
 	match_running = false
 	match_finished = true
-	var r_base := float(team_state["red"].get("base_hp", 0.0))
-	var b_base := float(team_state["blue"].get("base_hp", 0.0))
-	var r_ctrl := float(team_state["red"].get("control", 0.0))
-	var b_ctrl := float(team_state["blue"].get("control", 0.0))
-	var r_out := float(team_state["red"].get("outpost_hp", 0.0))
-	var b_out := float(team_state["blue"].get("outpost_hp", 0.0))
-	var r_dmg := float(team_state["red"].get("total_damage", 0.0))
-	var b_dmg := float(team_state["blue"].get("total_damage", 0.0))
-	var r_rhp := _get_team_alive_robot_hp("red")
-	var b_rhp := _get_team_alive_robot_hp("blue")
-	# Official RMUC 2027 Timeout Victory & Tie-Breaker Hierarchy:
-	# 1) Control Points -> 2) Remaining Base HP -> 3) Remaining Outpost HP -> 4) Total Team Attack Damage -> 5) Remaining Robot HP -> Draw
-	if absf(r_ctrl - b_ctrl) > 1.0:
-		winner_team = "red" if r_ctrl > b_ctrl else "blue"
-		end_reason = "时间到 · 控制区占点积分领先 (%d vs %d)" % [int(round(r_ctrl)), int(round(b_ctrl))]
-	elif absf(r_base - b_base) > 0.5:
-		winner_team = "red" if r_base > b_base else "blue"
-		end_reason = "时间到 · 基地剩余血量领先 (%d vs %d)" % [int(round(r_base)), int(round(b_base))]
-	elif absf(r_out - b_out) > 0.5:
-		winner_team = "red" if r_out > b_out else "blue"
-		end_reason = "时间到 · 前哨站剩余血量领先 (%d vs %d)" % [int(round(r_out)), int(round(b_out))]
-	elif absf(r_dmg - b_dmg) > 0.5:
-		winner_team = "red" if r_dmg > b_dmg else "blue"
-		end_reason = "时间到 · 全队累计总伤害领先 (%d vs %d)" % [int(round(r_dmg)), int(round(b_dmg))]
-	elif absf(r_rhp - b_rhp) > 0.5:
-		winner_team = "red" if r_rhp > b_rhp else "blue"
-		end_reason = "时间到 · 场上存活总血量领先 (%d vs %d)" % [int(round(r_rhp)), int(round(b_rhp))]
-	else:
-		winner_team = "draw"
-		end_reason = "时间到 · 全部赛事指标完全持平 (平局)"
+	winner_team = "draw"
+	end_reason = "时间到 · 平局"
+	# §5.8. Standing structures are not tie breakers.
+	for row in [
+		["控制度", team_state.red.control, team_state.blue.control],
+		["全队攻击伤害", team_state.red.total_damage, team_state.blue.total_damage],
+		["全队剩余血量", _get_team_alive_robot_hp("red"), _get_team_alive_robot_hp("blue")]
+	]:
+		if absf(row[1] - row[2]) > 0.000001:
+			winner_team = "red" if row[1] > row[2] else "blue"
+			end_reason = "时间到 · %s领先 (%.2f vs %.2f)" % row
+			break
 	var w_lbl := "红方胜利" if winner_team == "red" else ("蓝方胜利" if winner_team == "blue" else "平局")
 	emit_signal("econ_notice", "", "比赛结束！%s (%s)" % [w_lbl, end_reason], true)
 
@@ -1057,23 +1045,23 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 			var ohp0: float = float(team_state[site_t]["outpost_hp"])
 			if ohp0 <= 0.0:
 				return
-			var defense := maxf(get_tech_core_def_bonus(site_t), get_rune_def_bonus(site_t))
+			var owning: String = team_state[site_t].outpost_owner
+			if owning == atk_team:
+				return
+			var defense := maxf(get_tech_core_def_bonus(owning), get_rune_def_bonus(owning))
 			var out_dmg := eff_raw_damage * (1.0 - defense)
 			var ohp1: float = maxf(0.0, ohp0 - out_dmg)
 			team_state[site_t]["outpost_hp"] = ohp1
 			dealt_dmg = maxf(0.0, ohp0 - ohp1)
 			if ohp1 <= 0.0:
-				team_state[site_t]["outpost_ever_destroyed"] = true
+				destroy_post(site_t)
 			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and dealt_dmg > 0.0:
 				attacker.grant_xp(dealt_dmg * 2.0)
 		"base":
 			# Official RMUC 2027 Real-Field Rule: Ground robots can ONLY hit lower Base armor once vulnerable!
 			if not is_base_vulnerable(target_team):
 				return
-			# Official RMUC 2027: Tech Core Lv.3/4 applies 25%/50% defense to Base; open armor adds 1.25x vuln when permanently breached
-			var tc_def := maxf(get_tech_core_def_bonus(target_team), get_rune_def_bonus(target_team))
-			var open_mult := 1.25 if bool(team_state[target_team].get("base_armor_open", false)) else 1.0
-			var dmg_mult := maxf(0.25, open_mult * (1.0 - tc_def))
+			var dmg_mult := 1.0 - maxf(get_tech_core_def_bonus(target_team), get_rune_def_bonus(target_team))
 			var bhp0: float = float(team_state[target_team]["base_hp"])
 			if bhp0 <= 0.0:
 				return
@@ -1083,8 +1071,6 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 			dealt_dmg = maxf(0.0, bhp0 - next_hp)
 			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and dealt_dmg > 0.0:
 				attacker.grant_xp(dealt_dmg * 0.5)
-			if next_hp <= 4000.0:
-				team_state[target_team]["base_armor_open"] = true
 			get_fortress_reserve_remaining(target_team)
 			if next_hp <= 0.0:
 				var win_t := "blue" if target_team == "red" else "red"
@@ -1117,6 +1103,8 @@ func serialize_match_state(lan := false) -> Dictionary:
 		teams = team_state.duplicate(true)
 	var data := {
 		"elapsed_s": elapsed_s,
+		"rotor": rotor_sign,
+		"temp": territories.keys().filter(func(k): return territories[k].temporary),
 		"running": match_running,
 		"finished": match_finished,
 		"winner_team": winner_team,
@@ -1135,13 +1123,14 @@ func serialize_match_state(lan := false) -> Dictionary:
 		var details := {}
 		for key in territories:
 			var t: Dictionary = territories[key]
-			details[key] = {"owner": t.owner, "progress": t.progress, "contested": t.contested}
+			details[key] = {"owner": t.owner, "temporary": t.temporary, "progress": t.progress, "contested": t.contested}
 		data["territory_details"] = details
 	return data
 
 func apply_network_match_state(d: Dictionary) -> void:
 	elapsed_s = float(d.get("elapsed_s", elapsed_s))
 	contacts.time_s = elapsed_s
+	rotor_sign = float(d.get("rotor", 1.0))
 	match_running = bool(d.get("running", match_running))
 	match_finished = bool(d.get("finished", match_finished))
 	winner_team = str(d.get("winner_team", winner_team))
@@ -1157,3 +1146,4 @@ func apply_network_match_state(d: Dictionary) -> void:
 		for k in d["territories"].keys():
 			if territories.has(k):
 				territories[k]["owner"] = d["territories"][k]
+				territories[k]["temporary"] = k in d.get("temp", [])
