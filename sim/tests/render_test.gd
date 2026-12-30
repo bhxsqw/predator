@@ -24,6 +24,7 @@ func _ready() -> void:
 		" VSync=", DisplayServer.window_get_vsync_mode(), " live=", AppSettings.enable_rl_bridge)
 	await _measure("lobby")
 	_check_field_contrast()
+	await _check_fortress_print()
 	arch_opt.select(0)
 	var start := Time.get_ticks_usec()
 	_on_start_singleplayer()
@@ -98,6 +99,33 @@ func _check_field_contrast() -> void:
 			if luma[key] - luma.pvc < 0.17 or luma[key] > 0.85:
 				push_error("Field contrast out of range for %s %s" % ["blue" if blue else "red", key])
 				_failed = true
+
+func _check_fortress_print() -> void:
+	# The 40 mm outline used to vanish against the PVC at shallow angles.
+	var camera := Camera3D.new()
+	camera.near = 0.08
+	add_child(camera)
+	camera.make_current()
+	lobby_layer.hide()
+	for blue in [false, true]:
+		var p := GameConfig.Field.side(GameConfig.Field.FORT + Vector2(0, -1.17335), blue)
+		var mark := GameConfig.rm_to_godot(p.x, p.y, 0.0015)
+		for dx in [-0.6, 0.0, 0.6]:
+			camera.look_at_from_position(mark + Vector3(dx, 0.55, -1.65 if blue else 1.65), mark)
+			await RenderingServer.frame_post_draw
+			var img := get_viewport().get_texture().get_image()
+			var scale_px := Vector2(img.get_size()) / get_viewport().get_visible_rect().size
+			var visible_samples := 0
+			for i in range(-10, 11):
+				var px := camera.unproject_position(mark + Vector3(i * 0.05, 0, 0)) * scale_px
+				if img.get_pixelv(Vector2i(px)).get_luminance() > 0.55:
+					visible_samples += 1
+			if visible_samples < 19:
+				push_error("Fortress print missing at %s, offset %s" % [p, dx])
+				_failed = true
+	menu.preview.make_current()
+	lobby_layer.show()
+	camera.queue_free()
 
 func _drive(pressed: bool) -> void:
 	var forward := InputEventKey.new()
