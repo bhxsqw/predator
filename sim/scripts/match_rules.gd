@@ -214,7 +214,7 @@ func _physics_process(delta: float) -> void:
 	elapsed_s += delta
 
 	# Periodic gold grants: +100/min for minutes 1..5, +300 at minute 6
-	var cur_min := int(elapsed_s / 60.0)
+	var cur_min := floori((elapsed_s + 0.000001) / 60.0)
 	if cur_min > last_periodic_min and cur_min <= 6:
 		last_periodic_min = cur_min
 		var grant := 300.0 if cur_min == 6 else 100.0
@@ -848,7 +848,7 @@ func _step_supply_and_outpost_heal(delta: float) -> void:
 
 		# Official RMUC 2027 Sec 5.4.2: Sentry accrues +100 free allowable ammo per minute claimable at OWN_SUPPLY (Infantry MUST buy with gold!)
 		if r.archetype == "tunnel_sentry":
-			var expected_grants := int(elapsed_s / 60.0)
+			var expected_grants := floori(minf(elapsed_s + 0.000001, duration_s - 0.000001) / 60.0)
 			if expected_grants > int(r.sentry_free_ammo_grants):
 				r.sentry_free_ammo_bank += float(expected_grants - int(r.sentry_free_ammo_grants)) * 100.0
 				r.sentry_free_ammo_grants = expected_grants

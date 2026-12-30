@@ -1966,7 +1966,7 @@ struct MatchEnv {
 
       // Sentry +100 free allowable ammo bank per minute
       if (mode == 1 && r.slot == 0) {
-        int exp_g = static_cast<int>(t / 60.0f);
+        const int exp_g = static_cast<int>(std::min(t, duration_s - 0.001f) / 60.0f);
         if (exp_g > r.free_ammo_grants) {
           r.free_ammo_bank += static_cast<float>(exp_g - r.free_ammo_grants) * 100.0f;
           r.free_ammo_grants = exp_g;

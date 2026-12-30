@@ -1354,7 +1354,7 @@ class RMUC2027Engine:
             # Official RMUC 2027 Sec 5.4.2 (p.78): every 60s, Sentry accrues +100 free allowable ammo claimable at OWN_SUPPLY
             s_rob = self.robots.get(f"{team}_sentry")
             if s_rob is not None and sentry_free_per_min > 0.0:
-                expected_grants = int(self.t // 60.0)
+                expected_grants = int(min(self.t, self.duration_s - 1e-6) // 60.0)
                 if expected_grants > s_rob.sentry_free_ammo_grants:
                     delta_g = expected_grants - s_rob.sentry_free_ammo_grants
                     s_rob.sentry_free_ammo_bank += delta_g * sentry_free_per_min

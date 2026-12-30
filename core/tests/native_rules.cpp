@@ -36,6 +36,9 @@ int main(){
   e=sample(); e.t=419.95f; e.team[0].base_hp=9999; e.team[0].control=4; e.team[1].control=3;
   e.tick_substep(0.1f);
   check("winner at a one-point lead, 0 red 1 blue",e.winner,0);
+  e=sample(); e.t=419.9f; e.rob[0].alive=true;
+  e.tick_substep(0.1f);
+  check("six usable minute grants at the final whistle",e.rob[0].free_ammo_grants,6);
   e=sample(); e.t=180; e.team[0].rune_skill=1; e.team[0].rune_try_delay=0;
   e.rob[1].alive=true;
   for(int i=0;i<21;++i) e.tick_substep(0.1f);

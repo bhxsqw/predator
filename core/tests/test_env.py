@@ -1118,6 +1118,10 @@ def test_sentry_allowance_and_territory_grace():
     eng._tick_faults_and_waves(0.2)
     eng._tick_robot_lifecycle_and_move(r, 0.2)
     assert r.ammo == 600 and r.sentry_free_ammo_bank == 0
+    eng.set_match_time(420)
+    eng._tick_faults_and_waves(0.2)
+    assert r.sentry_free_ammo_grants == 6 and r.sentry_free_ammo_bank == 0
+    eng.set_match_time(395)
     n = eng.graph.node_by_id["B_BASE"]
     r.x, r.y, r.z = n.x, n.y, n.z
     eng._tick_territories_and_outpost_rebuild(4)
