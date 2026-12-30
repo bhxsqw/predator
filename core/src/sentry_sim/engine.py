@@ -573,15 +573,16 @@ class RMUC2027Engine:
             return
 
         ts = self.teams[r.team]
-        total_xp = raw_xp
+        thresholds = xp_cfg["level_xp_thresholds"]
+        ceiling = thresholds[cap - 1]
+        total_xp = min(raw_xp, max(0.0, ceiling - r.xp))
         ts.team_inf_xp_rate_60s += total_xp / 60.0
         # Official Sec 5.6.3: Small Rune doubles infantry XP gain up to 1200 bonus XP per activation!
         if ts.rune_active_type == "small" and ts.rune_buff_timer_s > 0.0 and ts.small_rune_bonus_xp_remaining > 0.0:
-            bonus = min(raw_xp, ts.small_rune_bonus_xp_remaining)
+            bonus = min(raw_xp, ts.small_rune_bonus_xp_remaining, max(0.0, ceiling - r.xp - total_xp))
             ts.small_rune_bonus_xp_remaining = max(0.0, ts.small_rune_bonus_xp_remaining - bonus)
             total_xp += bonus
 
-        thresholds = [float(x) for x in xp_cfg.get("level_xp_thresholds", [0, 550, 1100, 1650, 2200, 2750, 3300, 3850, 4400, 5000])]
         r.xp += total_xp
         old_lvl = r.level
         while r.level < cap and r.level < len(thresholds) and r.xp >= thresholds[r.level]:
@@ -1563,6 +1564,65 @@ class RMUC2027Engine:
         ts.base_min_hp = min(ts.base_min_hp, ts.base_hp)
         ts.fortress_reserve_ammo = self.fortress_reserve_remaining(ts.team)
 
+    def _cooling_rate(self, r: RobotState) -> float:
+        """Table 5-28. Compare rates before applying the sentry stance penalty."""
+        ts = self.teams[r.team]
+        cfg = self.rules["structures"]
+        base = 30.0
+        if r.robot_class == "infantry":
+            shooter = self.rules["experience_system"]["infantry_shooter_types"][r.shooter_priority]
+            base = shooter["cooling_per_s"][r.level - 1]
+        factor = ts.rune_cooling_mult if ts.rune_buff_timer_s > 0 else 1.0
+        if r.tunnel_cooling_timer_s > 0.0:
+            factor = max(factor, self.rules["terrain_buffs"]["tunnel_cooling_mult"])
+        extra = 0.0
+        if self.is_at_own_active_fortress(r):
+            loss = max(0.0, ts.base_max_hp - ts.base_min_hp)
+            extra = min(cfg["fortress_cooling_max_w"], math.floor(loss / cfg["fortress_cooling_div"]))
+        if r.robot_class != "sentry":
+            return max(base * factor, base + extra)
+        if r.stance == "enh_attack":
+            return 100 * base
+        if r.stance == "attack":
+            decayed = r.stance_attack_used_s > self.rules["sentry_stance_rules"]["decay_threshold_s"]
+            return max(base * factor, base + extra, base * (2 if decayed else 3))
+        return math.floor(max(base * factor, base + extra) / 3.0)
+
+    def _reward_card(self, r: RobotState, kind: str) -> None:
+        if kind not in r.first_cards:
+            r.first_cards.add(kind)
+            self.grant_infantry_xp(r, 300.0)
+
+    def _complete_crossing(self, r: RobotState, kind: str, elapsed: float, rise: float) -> None:
+        """A tagged graph edge represents a complete ordered card sequence."""
+        cfg = self.rules["terrain_buffs"]
+        window = cfg["highland_window_s" if kind == "highland" else "crossing_window_s"]
+        if not r.alive or r.weakened or elapsed > window + 1e-7:
+            return
+        if kind in ("highland", "highway") and rise <= 0:
+            return
+        if kind == "highway":
+            if r.highway_buff_cd_s > 1e-7:
+                return
+            r.highway_buff_cd_s = cfg["highway_cross_cooldown_s"]
+        if kind == "tunnel":
+            r.tunnel_cooling_timer_s = cfg["tunnel_cooling_duration_s"]
+            if r.crossing_buff_timer_s > 0:
+                r.crossing_def_bonus = cfg["combo_crossing_def_bonus"]
+        elif kind in ("vault_tunnel", "highway", "highland"):
+            prefix = kind if kind == "vault_tunnel" else kind + "_cross"
+            combo = r.tunnel_cooling_timer_s > 0 or (r.crossing_buff_timer_s > 0 and r.crossing_buff_source != kind)
+            bonus = cfg["combo_crossing_def_bonus"] if combo else cfg[prefix + "_def_bonus"]
+            r.crossing_def_bonus = max(r.crossing_def_bonus, bonus)
+            r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, cfg[prefix + "_duration_s"])
+        else:
+            return
+        self._reward_card(r, "tunnel" if kind.endswith("tunnel") else kind)
+        r.crossing_buff_source = kind
+        r.special_edges_used += 1
+        if r.robot_id == f"{self.agent_team}_sentry":
+            self._add_stat("special_edge_used")
+
     def _tick_robot_lifecycle_and_move(self, r: RobotState, dt: float) -> None:
         sr = self.rules["supply_and_respawn"]
         ec = self.rules.get("economy", {})
@@ -1584,17 +1644,16 @@ class RMUC2027Engine:
         if r.stance_switch_cd_s > 0.0:
             r.stance_switch_cd_s = max(0.0, r.stance_switch_cd_s - dt)
         if r.crossing_buff_timer_s > 0.0:
-            r.crossing_buff_timer_s = max(0.0, r.crossing_buff_timer_s - dt)
+            r.crossing_buff_timer_s = max(0.0, round(r.crossing_buff_timer_s - dt, 9))
             if r.crossing_buff_timer_s <= 0.0:
                 r.crossing_def_bonus = 0.0
-                if r.tunnel_cooling_timer_s <= 0.0:
-                    r.crossing_buff_source = "none"
+                r.crossing_buff_source = "tunnel" if r.tunnel_cooling_timer_s > 0 else "none"
         if r.tunnel_cooling_timer_s > 0.0:
-            r.tunnel_cooling_timer_s = max(0.0, r.tunnel_cooling_timer_s - dt)
+            r.tunnel_cooling_timer_s = max(0.0, round(r.tunnel_cooling_timer_s - dt, 9))
             if r.tunnel_cooling_timer_s <= 0.0 and r.crossing_buff_timer_s <= 0.0:
                 r.crossing_buff_source = "none"
         if r.highway_buff_cd_s > 0.0:
-            r.highway_buff_cd_s = max(0.0, r.highway_buff_cd_s - dt)
+            r.highway_buff_cd_s = max(0.0, round(r.highway_buff_cd_s - dt, 9))
         r.time_since_combat_s += dt
 
         # Official RMUC 2027 0x0120 pending Remote Heal (6s delay, scaled by base logistics lambda)
@@ -1652,45 +1711,29 @@ class RMUC2027Engine:
 
         # Official RMUC 2027 Table 5-28: explicit 17mm barrel heat cooling for Sentry (base 30 heat/s)
         if r.robot_class == "sentry" and r.barrel_heat > 0.0:
-            tb_c = self.rules["terrain_buffs"]
-            st_cfg_c = self.rules["structures"]
-            zone_c = 1.0
-            if r.tunnel_cooling_timer_s > 0.0:
-                zone_c = max(zone_c, float(tb_c.get("tunnel_cooling_mult", 1.50)))
-            if ts.rune_buff_timer_s > 0.0 and ts.rune_cooling_mult > 1.0:
-                zone_c = max(zone_c, ts.rune_cooling_mult)
-            if self.is_at_own_active_fortress(r):
-                delta_c = max(0.0, ts.base_max_hp - ts.base_min_hp)
-                w_c = min(
-                    float(st_cfg_c.get("fortress_cooling_max_w", 75.0)),
-                    math.floor(delta_c / max(1.0, float(st_cfg_c.get("fortress_cooling_div", 80.0)))),
-                )
-                zone_c = max(zone_c, 1.0 + (w_c / 30.0) * 0.45)
-            _, s_dps_c, _, _, cool_pen_c = self._sentry_stance_stats(r)
-            cool_mult = (zone_c * s_dps_c) if cool_pen_c else max(zone_c, s_dps_c)
-            # Base cooling 30 heat/s * official stance & zone cooling multiplier
-            r.barrel_heat = max(0.0, r.barrel_heat - 30.0 * cool_mult * dt)
+            r.barrel_heat = max(0.0, r.barrel_heat - self._cooling_rate(r) * dt)
 
         # Official RMUC 2027 Table 5-28 cumulative stance & 15s enhanced-stance budget tracking
         if not r.weakened and r.robot_class == "sentry":
             enh_cap = float(self.rules.get("sentry_stance_rules", {}).get("enhanced_budget_s", 15.0))
-            if r.stance == "mobile":
+            base_stance = self.rules["sentry_stances"][r.stance]["base_stance"]
+            if base_stance == "mobile":
                 r.stance_mobile_used_s += dt
-            elif r.stance == "attack":
+            elif base_stance == "attack":
                 r.stance_attack_used_s += dt
-            elif r.stance == "defense":
+            elif base_stance == "defense":
                 r.stance_defense_used_s += dt
-            elif r.stance == "enh_mobile":
+            if r.stance == "enh_mobile":
                 r.enh_mobile_used_s += dt
-                if r.enh_mobile_used_s >= enh_cap:
+                if r.enh_mobile_used_s >= enh_cap - 1e-7:
                     r.stance = "mobile"
             elif r.stance == "enh_attack":
                 r.enh_attack_used_s += dt
-                if r.enh_attack_used_s >= enh_cap:
+                if r.enh_attack_used_s >= enh_cap - 1e-7:
                     r.stance = "attack"
             elif r.stance == "enh_defense":
                 r.enh_defense_used_s += dt
-                if r.enh_defense_used_s >= enh_cap:
+                if r.enh_defense_used_s >= enh_cap - 1e-7:
                     r.stance = "defense"
 
         # Official Sec 5.7.1: Heavy 42mm modular launcher unlock check (Lv.3 OR time formula)
@@ -1714,8 +1757,6 @@ class RMUC2027Engine:
             eff_speed *= s_spd
         if r.buyback_speed_boost_timer_s > 0.0:
             eff_speed *= float(ec.get("buyback_speed_boost_mult", 1.35))
-        if r.crossing_buff_timer_s > 0.0:
-            eff_speed *= 1.0 + float(self.rules["terrain_buffs"]["crossing_speed_bonus"])
 
         own_assembly_idx = self.graph.resolve_anchor(r.team, "OWN_ASSEMBLY")
         # v8.0 Sim-to-Real Nav Replanning Lag: brief braking overhead [0.08, 0.25]s on target switch (added to edge travel time, never dead-freezing!)
@@ -1731,7 +1772,8 @@ class RMUC2027Engine:
                         r.edge_v_idx = edge.v_idx
                         r.edge_type = edge.edge_type
                         r.edge_progress = 0.0
-                        r.edge_grants_buff = edge.grants_crossing_buff
+                        r.edge_elapsed_s = 0.0
+                        r.edge_grants_buff = edge.grants_crossing_buff and not r.weakened
                         r.edge_crossing_buff_type = edge.crossing_buff_type
                         # Official Table 5-28 50W vs 150W/200W uphill climb physics for Sentry
                         uphill_factor = 1.0
@@ -1770,63 +1812,14 @@ class RMUC2027Engine:
                         choke_mult = 0.70
                     elif crowd >= 2:
                         choke_mult = 0.50
+                remaining = max(0.0, 1.0 - r.edge_progress) * r.edge_travel_time_s / choke_mult
+                r.edge_elapsed_s += min(dt, remaining)
                 r.edge_progress += (dt * choke_mult) / max(0.15, r.edge_travel_time_s)
                 if r.edge_progress >= 1.0:
                     r.current_node_idx = r.edge_v_idx
                     r.x, r.y, r.z = v_node.x, v_node.y, v_node.z
                     if r.edge_grants_buff:
-                        tb = self.rules["terrain_buffs"]
-                        ctype = r.edge_crossing_buff_type
-                        had_other_crossing = (
-                            r.crossing_buff_source != "none"
-                            and r.crossing_buff_source != ctype
-                            and (r.crossing_buff_timer_s > 0.0 or (r.crossing_buff_source == "tunnel" and r.tunnel_cooling_timer_s > 0.0))
-                        )
-                        triggered = False
-                        new_def = 0.0
-                        new_dur = 0.0
-                        if ctype == "tunnel":
-                            # Official Table 5-27 Crawl-Tunnel (end-inner-end): 1.5x cooling (120s)
-                            r.tunnel_cooling_timer_s = float(tb.get("tunnel_cooling_duration_s", 120.0))
-                            new_def = float(tb.get("tunnel_def_bonus", 0.0))
-                            new_dur = float(tb.get("tunnel_def_duration_s", 10.0))
-                            triggered = True
-                        elif ctype == "vault_tunnel":
-                            # Official Table 5-27 Vault-Tunnel (end-end): 25% defense (30s)
-                            new_def = float(tb.get("vault_tunnel_def_bonus", 0.25))
-                            new_dur = float(tb.get("vault_tunnel_duration_s", 30.0))
-                            triggered = True
-                        elif ctype == "highland":
-                            # Official Sec 5.6.4.5 Highland Crossing (low->high): 25% defense (30s)
-                            new_def = float(tb.get("highland_cross_def_bonus", 0.25))
-                            new_dur = float(tb.get("highland_cross_duration_s", 30.0))
-                            triggered = True
-                        elif ctype == "highway":
-                            # Official Sec 5.6.4.5 Highway Crossing: 25% defense (5s, 15s CD)
-                            if r.highway_buff_cd_s <= 0.0:
-                                new_def = float(tb.get("highway_cross_def_bonus", 0.25))
-                                new_dur = float(tb.get("highway_cross_duration_s", 5.0))
-                                r.highway_buff_cd_s = float(tb.get("highway_cross_cooldown_s", 15.0))
-                                triggered = True
-                        else:
-                            new_def = float(tb["crossing_def_bonus"])
-                            new_dur = float(tb["crossing_buff_duration_s"])
-                            triggered = True
-
-                        if triggered:
-                            if had_other_crossing:
-                                # Official Sec 5.6.4.5 Combo: chaining 2 distinct crossing buffs -> 50% defense!
-                                combo_def = float(tb.get("combo_crossing_def_bonus", 0.50))
-                                r.crossing_def_bonus = max(r.crossing_def_bonus, combo_def)
-                                eff_dur = new_dur if new_dur > 0.0 else float(tb.get("tunnel_def_duration_s", 10.0))
-                                r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, eff_dur)
-                            elif new_def > 0.0:
-                                r.crossing_def_bonus = max(r.crossing_def_bonus, new_def)
-                                r.crossing_buff_timer_s = max(r.crossing_buff_timer_s, new_dur)
-                            r.crossing_buff_source = ctype
-                            r.special_edges_used += 1
-                            if r.robot_id == f"{self.agent_team}_sentry":
-                                self._add_stat("special_edge_used")
+                        self._complete_crossing(r, r.edge_crossing_buff_type, r.edge_elapsed_s, v_node.z - u_node.z)
                     r.edge_u_idx = None
                     r.edge_v_idx = None
                     r.edge_type = "idle"
@@ -1843,6 +1836,8 @@ class RMUC2027Engine:
         at_supply = self._on_card(r, side + "_SUPPLY")
         at_base_buff = ts.base_buff_disabled_timer_s <= 0.0 and self._on_card(r, side + "_BASE")
         at_vantage = self.is_at_own_vantage(r)
+        if at_vantage:
+            self._reward_card(r, "vantage")
         at_outpost_buff = self.is_at_active_friendly_outpost_buff(r)
         if r.weakened and r.buyback_lock_s == 0.0 and (at_supply or at_base_buff or at_outpost_buff):
             r.weakened = False
@@ -2129,7 +2124,6 @@ class RMUC2027Engine:
 
     def _tick_combat(self, dt: float) -> None:
         cb = self.rules["combat"]
-        tb = self.rules["terrain_buffs"]
         focus_counts: Dict[str, int] = {}
 
         engagements: List[Tuple[RobotState, str, object, float]] = []
@@ -2178,59 +2172,33 @@ class RMUC2027Engine:
 
         for r, kind, target, dist in engagements:
             ts = self.teams[r.team]
-            st_cfg = self.rules["structures"]
             atk_mult = ts.rune_atk_mult
-            # Official RMUC 2027 Table 5-28 & Sec 5.6.4.1 cooling interaction:
-            # 1) External cooling buffs take max() (non-stacking): tunnel 1.5x, rune 2-5x, fortress +w.
-            # 2) Sentry stances with cooling_is_penalty=True (defense/mobile & enhanced versions)
-            #    MULTIPLY 1/3 cooling AFTER external cooling buffs!
-            # 3) Sentry Attack / Enhanced Attack cooling bonus takes max() with external cooling buffs.
-            zone_cooling = 1.0
-            if r.tunnel_cooling_timer_s > 0.0:
-                zone_cooling = max(zone_cooling, float(tb.get("tunnel_cooling_mult", 1.50)))
-            if ts.rune_buff_timer_s > 0.0 and ts.rune_cooling_mult > 1.0:
-                zone_cooling = max(zone_cooling, ts.rune_cooling_mult)
-            if self.is_at_own_active_fortress(r):
-                delta = max(0.0, ts.base_max_hp - ts.base_min_hp)
-                w_cool = min(
-                    float(st_cfg.get("fortress_cooling_max_w", 75.0)),
-                    math.floor(delta / max(1.0, float(st_cfg.get("fortress_cooling_div", 80.0)))),
-                )
-                # Base cooling rate = 30/s for auto sentry -> +w increases cooling factor by (30+w)/30
-                zone_cooling = max(zone_cooling, 1.0 + (w_cool / 30.0) * 0.45)
-
+            # Combat on the graph uses expected shots per tick. Stance DPS
+            # drives demand, while the physical cooling rate caps real shots.
             if r.robot_class == "sentry":
-                _, s_dps, _, _, cool_pen = self._sentry_stance_stats(r)
-                if cool_pen:
-                    cooling_mult = zone_cooling * s_dps
-                else:
-                    cooling_mult = max(zone_cooling, s_dps)
-                # v8.0 Official Table 5-28 Explicit 17mm Barrel Heat Pool (260 limit, 10 heat/shot):
-                # - enh_attack: ZERO heat/shot + 1.80x burst fire rate (true 15s infinite burst!)
-                # - attack: high sustained fire scaled by cooling_mult (3x->2x cooling keeps barrel cool)
-                # - mobile/defense: 1/3 cooling penalty; cold barrel allows brief +15% burst then throttles to 1/3!
+                _, demand, _, _, _ = self._sentry_stance_stats(r)
                 if r.stance == "enh_attack":
-                    eff_fire_mult = max(cooling_mult, 1.80)
-                    # Zero heat added in Enhanced Attack!
+                    ammo_cost = r.ammo_per_s * demand * dt
                 else:
-                    headroom = max(0.0, 1.0 - r.barrel_heat / max(1.0, r.barrel_heat_limit))
-                    # Demand scales with stance cooling authority + brief cold-barrel burst margin
-                    burst_demand = cooling_mult * (1.0 + 0.18 * headroom)
-                    want_rds = r.ammo_per_s * burst_demand * dt
-                    avail_heat = max(0.0, r.barrel_heat_limit - r.barrel_heat)
-                    # Heat per shot reflects realistic burst heat load (18 heat/effective-rd under penalty stances)
-                    heat_per_rd = 18.0 if cool_pen else 10.0
-                    steady_rds = (30.0 * cooling_mult * dt) / heat_per_rd
-                    allowed_rds = max(steady_rds, min(want_rds, avail_heat / heat_per_rd))
-                    heat_throttle = min(1.0, allowed_rds / max(1e-4, want_rds))
-                    r.barrel_heat = min(r.barrel_heat_limit, r.barrel_heat + allowed_rds * heat_per_rd)
-                    eff_fire_mult = burst_demand * heat_throttle
-                atk_mult *= eff_fire_mult
-                ammo_cost = r.ammo_per_s * eff_fire_mult * dt
+                    cooling = self._cooling_rate(r) / 30.0
+                    headroom = max(0.0, r.barrel_heat_limit - r.barrel_heat)
+                    burst = max(demand, cooling) * (1.0 + 0.18 * headroom / r.barrel_heat_limit)
+                    ammo_cost = min(r.ammo_per_s * burst * dt, headroom / 10.0)
+            elif r.robot_class == "infantry":
+                shooter = self.rules["experience_system"]["infantry_shooter_types"][r.shooter_priority]
+                cooling = self._cooling_rate(r) / shooter["cooling_per_s"][r.level - 1]
+                ammo_cost = r.ammo_per_s * dt * cooling
             else:
-                cooling_mult = zone_cooling
-                atk_mult *= cooling_mult
                 ammo_cost = r.ammo_per_s * dt
+            reserve = self.fortress_reserve_remaining(r.team) if self.is_at_own_active_fortress(r) else 0.0
+            res_per_rd = 10.0 if r.robot_class == "heavy" else 1.0
+            ammo_cost = min(ammo_cost, r.ammo + reserve / res_per_rd)
+            if ammo_cost <= 0:
+                continue
+            if r.robot_class == "sentry" and r.stance != "enh_attack":
+                r.barrel_heat = min(r.barrel_heat_limit, r.barrel_heat + 10.0 * ammo_cost)
+            shots = ammo_cost
+            atk_mult *= shots / max(1e-7, r.ammo_per_s * dt)
 
             drop_start = float(cb.get("range_dropoff_start_m", 4.5))
             if dist <= drop_start:
@@ -2239,25 +2207,19 @@ class RMUC2027Engine:
                 span = max(0.5, r.attack_range_m - drop_start)
                 frac = min(1.0, (dist - drop_start) / span)
                 range_factor = max(r.range_dropoff_floor, 1.0 - (1.0 - r.range_dropoff_floor) * frac)
-            # Official Sec 5.6.4.9: occupying own active fortress consumes reserve ammo pool N BEFORE own hopper!
-            # 17mm = 1 reserve/rd; 42mm = 10 reserve/rd.
-            if self.is_at_own_active_fortress(r):
-                res_rem = self.fortress_reserve_remaining(r.team)
-                if res_rem > 0.0:
-                    res_per_rd = 10.0 if r.robot_class == "heavy" else 1.0
-                    rds_from_res = min(ammo_cost, res_rem / res_per_rd)
-                    ts.fortress_reserve_ammo_used += rds_from_res * res_per_rd
-                    ts.fortress_reserve_ammo = self.fortress_reserve_remaining(r.team)
-                    ammo_cost -= rds_from_res
-            if ammo_cost > 0.0:
-                r.ammo = max(0.0, r.ammo - ammo_cost)
-            r.ammo_spent_ema_15s += (r.ammo_per_s * dt) / 15.0
+            if reserve > 0:
+                spent = min(ammo_cost * res_per_rd, reserve)
+                ts.fortress_reserve_ammo_used += spent
+                ts.fortress_reserve_ammo = self.fortress_reserve_remaining(r.team)
+                ammo_cost -= spent / res_per_rd
+            r.ammo = max(0.0, r.ammo - ammo_cost)
+            r.ammo_spent_ema_15s += shots / 15.0
             r.time_since_combat_s = 0.0
 
             xp_cfg = self.rules.get("experience_system", {})
             # Official Table 5-14: Infantry gains +1 XP per 17mm shot fired!
             if r.robot_class == "infantry":
-                self.grant_infantry_xp(r, r.ammo_per_s * dt * float(xp_cfg.get("xp_per_shot", 1.0)))
+                self.grant_infantry_xp(r, shots * float(xp_cfg.get("xp_per_shot", 1.0)))
 
             def _award_damage_xp(dmg_val: float, xp_per_dmg: float) -> None:
                 if dmg_val <= 0.0:

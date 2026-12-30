@@ -99,12 +99,13 @@ energy_mechanism:
 # Official RMUC 2027 V1.0.0 Terrain & Crossing Buffs (Sec 5.6.4, Table 5-27)
 # Non-stacking max() for same buff category; chaining 2 distinct crossing buffs upgrades to 50% defense!
 terrain_buffs:
-  crossing_buff_duration_s: 6.0
+  crossing_window_s: 3.0
+  highland_window_s: 5.0
   crossing_def_bonus: 0.25
-  crossing_speed_bonus: 0.06
+  crossing_speed_bonus: 0.0
   # Official Table 5-27 Tunnel Buffs:
   tunnel_def_bonus: 0.00            # Crawl-Tunnel (end-inner-end): 1.5x cooling (120s); upgrades to 50% def on Combo!
-  tunnel_def_duration_s: 10.0
+  tunnel_def_duration_s: 0.0
   tunnel_cooling_mult: 1.50         # Official: 1.5x heat cooling for 120s
   tunnel_cooling_duration_s: 120.0
   vault_tunnel_def_bonus: 0.25      # Vault-Tunnel (end-end): 25% defense for 30s

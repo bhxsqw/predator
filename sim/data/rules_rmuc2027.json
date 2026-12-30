@@ -113,11 +113,10 @@
     ]
   },
   "terrain_buffs": {
-    "crossing_buff_duration_s": 6.0,
     "crossing_def_bonus": 0.25,
-    "crossing_speed_bonus": 0.06,
+    "crossing_speed_bonus": 0.0,
     "tunnel_def_bonus": 0.0,
-    "tunnel_def_duration_s": 10.0,
+    "tunnel_def_duration_s": 0.0,
     "tunnel_cooling_mult": 1.5,
     "tunnel_cooling_duration_s": 120.0,
     "vault_tunnel_def_bonus": 0.25,
@@ -132,7 +131,9 @@
     "base_buff_def_bonus": 0.5,
     "vantage_def_bonus": 0.5,
     "fortress_def_bonus": 0.5,
-    "highland_def_bonus": 0.25
+    "highland_def_bonus": 0.25,
+    "crossing_window_s": 3.0,
+    "highland_window_s": 5.0
   },
   "tech_core": {
     "enabled": true,

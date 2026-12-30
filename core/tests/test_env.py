@@ -1119,3 +1119,49 @@ def test_sentry_allowance_and_territory_grace():
     assert terr.controller == "red"
     eng._tick_territories_and_outpost_rebuild(0.01)
     assert terr.controller == "blue" and terr.status == "full_control"
+
+
+def test_ordered_edge_timeouts_and_combo():
+    eng, _ = _field_probe()
+    r = eng.robots["red_infantry_1"]
+    r.alive = True
+    eng._complete_crossing(r, "tunnel", 3.01, 0.0)
+    eng._complete_crossing(r, "highland", 5.01, 0.35)
+    eng._complete_crossing(r, "highway", 2.5, -0.2)
+    assert r.xp == r.crossing_buff_timer_s == r.tunnel_cooling_timer_s == 0
+    eng._complete_crossing(r, "highway", 3.0, 0.2)
+    assert r.crossing_def_bonus == 0.25 and r.crossing_buff_timer_s == 5
+    r.crossing_buff_timer_s = 1
+    eng._complete_crossing(r, "highway", 2.9, 0.2)
+    assert r.crossing_buff_timer_s == 1 and r.highway_buff_cd_s == 15
+    eng._complete_crossing(r, "tunnel", 3, 0)
+    assert r.crossing_def_bonus == 0.5 and r.crossing_buff_timer_s == 1
+    assert r.tunnel_cooling_timer_s == 120 and r.xp == 600
+    eng._complete_crossing(r, "vault_tunnel", 2, 0)
+    assert r.crossing_buff_timer_s == 30 and r.xp == 600
+    eng._complete_crossing(r, "highland", 5, 0.35)
+    assert r.xp == 900
+    eng._start_respawn(r)
+    assert r.crossing_buff_timer_s == r.tunnel_cooling_timer_s == 0
+    r.alive = True
+    eng._complete_crossing(r, "tunnel", 2, 0)
+    assert r.crossing_buff_timer_s == 0 and r.tunnel_cooling_timer_s == 120
+    assert r.xp == 900
+    eng.grant_infantry_xp(r, 10000)
+    assert r.level == 5 and r.xp == 2200
+
+
+def test_fortress_rate_and_stance_budget():
+    eng, r = _field_probe()
+    n = eng.graph.node_by_id["R_FORTRESS"]
+    r.x, r.y, r.z = n.x, n.y, n.z
+    eng.territories["red_outpost_territory"].controller = "blue"
+    ts = eng.teams["red"]
+    ts.base_min_hp = 4000
+    ts.rune_buff_timer_s, ts.rune_cooling_mult = 45.0, 3.0
+    r.stance = "defense"
+    assert eng._cooling_rate(r) == 35
+    r.stance = "enh_mobile"
+    r.stance_mobile_used_s = 170
+    eng._tick_robot_lifecycle_and_move(r, 15)
+    assert r.stance == "mobile" and r.stance_mobile_used_s == 185
