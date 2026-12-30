@@ -78,7 +78,7 @@ func _process(delta: float) -> void:
 		return
 
 	# On-demand capture: ONLY render AimViewport & stream while player holds RMB (`auto_aim_active`)!
-	if not target_robot.auto_aim_active:
+	if not target_robot.auto_aim_active or target_robot.rune_mode:
 		if was_aiming:
 			was_aiming = false
 			has_pending_exposure = false

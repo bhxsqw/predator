@@ -536,6 +536,8 @@ func _input(event: InputEvent) -> void:
 				view.queue_redraw()
 			get_viewport().set_input_as_handled()
 			return
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			controlled_robot.request_rune_shot()
 
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:

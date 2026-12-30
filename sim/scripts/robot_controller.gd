@@ -95,6 +95,8 @@ var fire_cd: float = 0.0
 var _fire_hint_cd: float = 0.0
 var first_person: bool = true
 var auto_aim_active: bool = false
+var rune_mode := false
+var _rune_shot_pending := false
 
 # External Auto-Aim command (from AimBridge)
 var ext_aim_valid: bool = false
@@ -693,9 +695,30 @@ func _update_player_spin() -> void:
 		leg_spin_down_timer = 1.20
 	_leg_was_spinning = spin_top_enabled
 
+func set_rune_mode(enabled: bool) -> void:
+	if not is_alive or player_input_blocked or control_mode != "player" or rune_mode == enabled:
+		return
+	rune_mode = enabled
+	_rune_shot_pending = false
+	_player_locked_target_id = ""
+	_player_builtin_aim_locked = false
+	_player_rune_aim_active = false
+	_player_aim_fire_window_ok = true
+	gimbal_yaw_rate = 0.0
+	gimbal_pitch_rate = 0.0
+	# Do not fire a burst on switching back while the single-shot trigger is held.
+	if not enabled and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_wait_mouse_release = true
+
+func request_rune_shot() -> void:
+	# Capture short clicks between physics ticks. A failed shot is never retried.
+	if rune_mode and not _wait_mouse_release and is_alive and not player_input_blocked:
+		_rune_shot_pending = true
+
 func block_player_input(blocked: bool) -> void:
 	player_input_blocked = blocked
 	if blocked:
+		_rune_shot_pending = false
 		set_player_spin(false)
 		_jump_buffer_timer = 0.0
 		auto_aim_active = false
@@ -767,7 +790,10 @@ func _step_player(delta: float) -> void:
 	var allow_mouse := not player_input_blocked and not _wait_mouse_release
 	auto_aim_active = allow_mouse and penalty.screen_s <= 0.0 and right_button and (tunnel_fold_state == "normal") and (not weakened) and (buyback_gun_lock_timer <= 0.0)
 	_player_builtin_aim_locked = false
-	if auto_aim_active and ext_aim_valid:
+	_player_rune_aim_active = false
+	var fire_pressed := _rune_shot_pending if rune_mode else left
+	_rune_shot_pending = false
+	if auto_aim_active and ext_aim_valid and not rune_mode:
 		var wn := 22.0
 		var zeta := 0.92
 		var dyaw := angle_difference(gimbal_yaw, ext_aim_yaw)
@@ -785,16 +811,18 @@ func _step_player(delta: float) -> void:
 	elif auto_aim_active:
 		_step_player_builtin_autoaim(delta)
 		# Official RoboMaster operator UX: RMB = smooth auto-aim lock/track; LMB = fire (with anti-spin window gating!)
-		if allow_mouse and left:
-			if (not _player_builtin_aim_locked) or _player_aim_fire_window_ok:
+		if allow_mouse and fire_pressed:
+			if rune_mode:
+				try_fire(0.002)
+			elif not _player_builtin_aim_locked or _player_aim_fire_window_ok:
 				try_fire(0.004)
 	else:
 		_player_locked_target_id = ""
 		_player_aim_fire_window_ok = true
 		gimbal_yaw_rate = 0.0
 		gimbal_pitch_rate = 0.0
-		if allow_mouse and left:
-			try_fire()
+		if allow_mouse and fire_pressed:
+			try_fire(0.002 if rune_mode else 0.008)
 
 func _step_rl_ai(delta: float) -> void:
 	if not MatchRules.is_authority():
@@ -1424,8 +1452,8 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	var space := get_world_3d().direct_space_state
 	_player_rune_aim_active = false
 
-	# A team request makes lit plates available to every friendly shooter.
-	if MatchRules.operator_rune_open(team):
+	# Selecting Q never redirects the sight to a vehicle between lit blades.
+	if rune_mode:
 		var rt := _track_rune(delta)
 		if rt.valid:
 			_player_builtin_aim_locked = true
@@ -1433,10 +1461,12 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 			_player_locked_target_id = "rune_blade:%d" % rt.blade_idx
 			_player_aim_fire_window_ok = rt.on_target
 			return rt.on_target
-		if MatchRules.rune_state[team].next_group > 0.0 and _player_locked_target_id.begins_with("rune_blade:"):
-			_player_builtin_aim_locked = true
-			_player_aim_fire_window_ok = false
-			return false
+		_player_locked_target_id = ""
+		_player_builtin_aim_locked = false
+		_player_aim_fire_window_ok = false
+		gimbal_yaw_rate = 0.0
+		gimbal_pitch_rate = 0.0
+		return false
 
 	# 1. Scan all alive, non-invulnerable enemy robots (up to 5.5m, +-38 deg cone)
 	for other in MatchRules.get_all_robots():
@@ -2186,7 +2216,7 @@ func _interpolate_remote_pose(delta: float) -> void:
 	gimbal_pitch = lerpf(gimbal_pitch, net_target_gimbal_pitch, minf(1.0, delta * 22.0))
 
 func apply_mouse_look(rel: Vector2, sensitivity: float = 0.0028) -> void:
-	if auto_aim_active and (ext_aim_valid or _player_builtin_aim_locked):
+	if auto_aim_active and ((ext_aim_valid and not rune_mode) or _player_builtin_aim_locked):
 		return
 	gimbal_yaw -= rel.x * sensitivity
 	gimbal_pitch = clampf(gimbal_pitch - rel.y * sensitivity, MANUAL_MIN_PITCH, deg_to_rad(32.0))
@@ -2531,6 +2561,7 @@ func _step_powered_off(delta: float) -> void:
 		barrel_visual.position.z = lerpf(barrel_visual.position.z, 0.0, minf(1.0, delta * 12.0))
 
 func _set_dead_collision(dead: bool) -> void:
+	_rune_shot_pending = false
 	_jump_start_y = NAN
 	leg_lift = 0.0
 	collision_layer = 0 if dead else 2
