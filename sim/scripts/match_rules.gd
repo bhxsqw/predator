@@ -220,6 +220,8 @@ func apply_rune_blade_hit(target_team: String, blade_idx: int, shooter_id: Strin
 	var shooter: Node = robots[shooter_id]
 	if not is_instance_valid(shooter) or shooter.team != target_team or not is_robot_on_rune_pad(shooter):
 		return false
+	if shooter.control_mode != "rl_ai" and not operator_rune_open(target_team):
+		return false
 	var rs: Dictionary = rune_state.get(target_team, {})
 	if int(rs.get("active_blade", -1)) != blade_idx:
 		return false
@@ -348,6 +350,13 @@ func is_robot_activating_rune(robot: Node) -> bool:
 	var rs: Dictionary = rune_state.get(robot.team, {})
 	return str(rs.get("activating_robot", "")) == str(robot.robot_id)
 
+func operator_rune_open(team: String) -> bool:
+	var rs: Dictionary = rune_state.get(team, {})
+	return is_rune_window_open(team) and float(rs.get("operator_until", 0.0)) > elapsed_s
+
+func can_open_rune(robot: Node) -> bool:
+	return is_robot_on_rune_pad(robot) and robot.ammo > 0 and is_rune_window_open(robot.team) and not operator_rune_open(robot.team)
+
 func get_rune_atk_mult(team: String) -> float:
 	var rs: Dictionary = rune_state.get(team, {})
 	return float(rs.get("atk_mult", 1.0)) if float(rs.get("buff_remaining_s", 0.0)) > 0.0 else 1.0
@@ -394,6 +403,7 @@ func _step_energy_mechanism(delta: float) -> void:
 				rs["cooling_mult"] = 1.0
 
 		if str(rs.get("window_key", "")) != cur_wkey:
+			rs["operator_until"] = 0.0
 			rs["window_type"] = cur_wtype
 			rs["window_key"] = cur_wkey
 			rs["req_s"] = 5.0
@@ -419,7 +429,7 @@ func _step_energy_mechanism(delta: float) -> void:
 				continue
 			if int(r.ammo) < 1:
 				continue
-			if is_robot_on_rune_pad(r):
+			if is_robot_on_rune_pad(r) and (r.control_mode == "rl_ai" or operator_rune_open(r.team)):
 				activator = r
 				break
 
@@ -831,6 +841,63 @@ func get_remote_heal_cost() -> int:
 	var mins := maxi(1, int(ceil(maxf(1.0, elapsed_s) / 60.0)))
 	return 50 + mins * 20
 
+const REMOTE_ROUNDS := 100
+const REMOTE_PRICE := 200
+
+func ammo_room(r: Node) -> int:
+	var reserved := REMOTE_ROUNDS if r.ammo_delivery_s > 0 else 0
+	return maxi(0, mini(250 - r.ammo - reserved, 1000 - int(team_state[r.team].ammo_17mm_bought)))
+
+func supply_limit(r: Node) -> int:
+	if not r.is_alive or r.archetype == "tunnel_sentry" or not is_at_legal_ammo_exchange_zone(r):
+		return 0
+	var available := mini(ammo_room(r), int(team_state[r.team].gold))
+	return available - available % 10
+
+func remote_available(r: Node, action: String) -> bool:
+	if not r.is_alive or r.archetype == "tunnel_sentry" or r.weakened or r.time_since_combat < 6.0:
+		return false
+	var gold := int(team_state[r.team].gold)
+	match action:
+		"remote_heal":
+			return r.hp < r.max_hp and r.remote_heal_cd <= 0 and r.remote_heal_uses < 5 and gold >= get_remote_heal_cost()
+		"remote_ammo":
+			return r.ammo_delivery_s <= 0 and ammo_room(r) >= REMOTE_ROUNDS and gold >= REMOTE_PRICE
+	return false
+
+# Both the host keyboard and remote peers use this path. Recheck quantities,
+# life state and zones here because they can change during confirmation.
+func operator_action(r: Node, action: String, amount := 0) -> void:
+	if not is_authority() or not match_running or not is_instance_valid(r):
+		return
+	match action:
+		"buyback":
+			if not r.is_alive:
+				try_buyback(r)
+		"revive":
+			if not r.is_alive and r.respawn_timer <= 0:
+				r.respawn_now(false)
+		"buy_ammo":
+			if amount >= 10 and amount % 10 == 0 and amount <= supply_limit(r):
+				try_buy_ammo(r, amount)
+			else:
+				econ_notice.emit(r.robot_id, "补给条件已变化，请重新选择数量", false)
+		"remote_heal", "remote_ammo":
+			if not remote_available(r, action):
+				econ_notice.emit(r.robot_id, "不满足远程兑换条件", false)
+			elif action == "remote_heal":
+				try_remote_heal(r)
+			else:
+				var state: Dictionary = team_state[r.team]
+				state.gold -= REMOTE_PRICE
+				state.ammo_17mm_bought += REMOTE_ROUNDS
+				r.ammo_delivery_s = 6.0
+				econ_notice.emit(r.robot_id, "购买成功，6 秒后补给 100 发 17mm 弹丸", true)
+		"rune":
+			if can_open_rune(r):
+				rune_state[r.team]["operator_until"] = elapsed_s + 20.0
+				econ_notice.emit(r.robot_id, "能量机关已开启，请在 20 秒内击打亮起的扇叶", true)
+
 func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 	if not is_authority() or not is_instance_valid(robot):
 		return false
@@ -843,7 +910,7 @@ func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 	if not is_at_legal_ammo_exchange_zone(robot):
 		emit_signal("econ_notice", robot.robot_id, "请前往己方补给区/基地/友方前哨站/制高点买弹", false)
 		return false
-	var ammo_cap := 250
+	var ammo_cap := 250 - (REMOTE_ROUNDS if robot.ammo_delivery_s > 0 else 0)
 	var need := ammo_cap - int(robot.ammo)
 	if need <= 0:
 		emit_signal("econ_notice", robot.robot_id, "弹舱已满 (%d/%d)" % [int(robot.ammo), ammo_cap], false)
@@ -889,7 +956,7 @@ func try_remote_heal(robot: Node) -> bool:
 	if not is_authority() or not is_instance_valid(robot):
 		return false
 	if not robot.is_alive:
-		emit_signal("econ_notice", robot.robot_id, "车辆已阵亡，请按 R 买活", false)
+		emit_signal("econ_notice", robot.robot_id, "车辆已阵亡，请按 F1 立即复活", false)
 		return false
 	if robot.weakened:
 		emit_signal("econ_notice", robot.robot_id, "虚弱状态下无法远程补血，请先回点解除虚弱", false)
@@ -1213,6 +1280,8 @@ func apply_network_match_state(d: Dictionary) -> void:
 	end_reason = str(d.get("end_reason", end_reason))
 	if d.has("teams"):
 		team_state = d["teams"]
+	if d.has("runes"):
+		rune_state = d["runes"]
 	if d.has("territories"):
 		for k in d["territories"].keys():
 			if territories.has(k):

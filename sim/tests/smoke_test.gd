@@ -98,6 +98,8 @@ func _run_tests() -> void:
 	r_leg.velocity = Vector3.ZERO
 	MatchRules._step_energy_mechanism(6.0)
 	assert(MatchRules.get_rune_def_bonus("red") == 0.0, "Standing on Rune pad alone must NOT grant buff without shooting 5 blades")
+	MatchRules.operator_action(r_leg, "rune")
+	assert(MatchRules.operator_rune_open("red"), "Infantry must be able to open the rune on its own pad")
 	for _k in range(5):
 		var rt: Dictionary = MatchRules.get_active_rune_target("red")
 		assert(bool(rt.get("valid", false)), "Active Rune blade target must be valid")

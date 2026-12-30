@@ -377,11 +377,18 @@ func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
 				r.buyback_gun_lock_timer = float(rd.get("bb_lock", r.buyback_gun_lock_timer))
 				r.level = int(rd.get("level", r.level))
 				r.ammo = int(rd.get("ammo", r.ammo))
+				r.ammo_delivery_s = float(rd.get("delivery", 0.0))
+				r.remote_heal_cd = float(rd.get("heal_cd", 0.0))
+				r.remote_heal_uses = int(rd.get("heals", 0))
+				r.time_since_combat = float(rd.get("peace", r.time_since_combat))
+				r.damage_received = float(rd.get("damage", 0.0))
+				r.heat_damage_received = float(rd.get("heat_damage", 0.0))
+				r.heat_limit = float(rd.get("heat_limit", r.heat_limit))
+				r.cooling_rate = float(rd.get("cooling", r.cooling_rate))
+				r.respawn_timer = float(rd.get("respawn", 0.0))
 				if was_alive and not r.is_alive:
 					r.set_player_spin(false)
-					var lam_c := MatchRules.get_logistics_lambda(r.team)
-					var raw_rc := 10.0 + MatchRules.elapsed_s / 10.0 + 20.0 * float(r.buyback_count)
-					r.respawn_timer = clampf(roundf(raw_rc / maxf(0.5, lam_c)), 10.0, 90.0)
+					r.dead_elapsed = 0.0
 					r._set_dead_collision(true)
 				elif not was_alive and r.is_alive:
 					var rp: Array = rd.get("pos", [r.global_position.x, r.global_position.y, r.global_position.z])
@@ -583,16 +590,13 @@ func _try_stance(st: String) -> void:
 	if not is_ob_mode and is_instance_valid(controlled_robot):
 		controlled_robot.try_switch_stance(st)
 
-func _request_econ_action(action: String) -> void:
+func _request_econ_action(action: String, amount := 100) -> void:
 	if is_ob_mode or not is_instance_valid(controlled_robot):
 		return
 	if NetworkManager.is_lan_active and not MatchRules.is_authority():
-		NetworkManager.rpc_id(1, "server_request_econ_action", controlled_robot.robot_id, action)
+		NetworkManager.rpc_id(1, "server_request_econ_action", controlled_robot.robot_id, action, amount)
 		return
-	match action:
-		"buy_ammo": MatchRules.try_buy_ammo(controlled_robot, 100)
-		"buyback": MatchRules.try_buyback(controlled_robot)
-		"remote_heal": MatchRules.try_remote_heal(controlled_robot)
+	MatchRules.operator_action(controlled_robot, action, amount)
 
 func _physics_process(delta: float) -> void:
 	if lobby_layer.visible or settings_layer.visible:

@@ -36,6 +36,9 @@ var buyback_boost_timer: float = 0.0
 var buyback_gun_lock_timer: float = 0.0 # Official RMUC 2027 Table 5-7: 3s invuln after buyback cannot fire!
 var remote_heal_cd: float = 0.0
 var remote_heal_uses: int = 0
+var ammo_delivery_s := 0.0
+var damage_received := 0.0
+var heat_damage_received := 0.0
 var supply_ammo_accum: float = 0.0
 var sentry_free_ammo_bank: float = 0.0
 var sentry_free_ammo_grants: int = 0
@@ -621,6 +624,11 @@ func _update_timers_and_heat(delta: float) -> void:
 		buyback_gun_lock_timer = maxf(0.0, buyback_gun_lock_timer - delta)
 	if remote_heal_cd > 0.0:
 		remote_heal_cd = maxf(0.0, remote_heal_cd - delta)
+	if ammo_delivery_s > 0 and MatchRules.is_authority() and MatchRules.match_running:
+		ammo_delivery_s = maxf(0, ammo_delivery_s - delta)
+		if ammo_delivery_s <= 0:
+			ammo += MatchRules.REMOTE_ROUNDS
+			MatchRules.econ_notice.emit(robot_id, "远程补给已到账  +100 发", true)
 	if stance_cd > 0.0:
 		stance_cd = maxf(0.0, stance_cd - delta)
 	if jump_cd > 0.0:
@@ -651,7 +659,7 @@ func _update_timers_and_heat(delta: float) -> void:
 		var at_sup := global_position.distance_to(sup_pos) <= 2.4
 		var accel := 4.0 if (MatchRules.get_base_hp(team) < 4000.0 or at_sup) else 1.0
 		respawn_timer = maxf(0.0, respawn_timer - delta * accel)
-		if MatchRules.is_authority() and respawn_timer <= 0.0:
+		if control_mode == "rl_ai" and MatchRules.is_authority() and respawn_timer <= 0.0:
 			respawn_now(false)
 		return
 
@@ -1432,7 +1440,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	_player_rune_aim_active = false
 
 	# 0. Official RMUC Energy Mechanism (Small/Large Rune) Auto-Aim when Player Infantry stands on own Rune Activation Pad!
-	if archetype != "tunnel_sentry" and MatchRules.is_rune_window_open(team) and MatchRules.is_robot_on_rune_pad(self):
+	if MatchRules.operator_rune_open(team) and MatchRules.is_robot_on_rune_pad(self):
 		var rt: Dictionary = MatchRules.get_active_rune_target(team)
 		if bool(rt.get("valid", false)):
 			var r_pos: Vector3 = rt["pos"]
@@ -2190,7 +2198,7 @@ func try_fire(spread_rad: float = 0.008) -> bool:
 		if archetype == "tunnel_sentry":
 			_emit_player_fire_hint("哨兵弹舱为空！请返回己方补给区领取免费允许发弹量")
 		else:
-			_emit_player_fire_hint("弹舱为空！请在己方补给区/基地/友方前哨站/制高点按 [B] 买弹")
+			_emit_player_fire_hint("弹舱为空！请在己方补给区/基地/友方前哨站/制高点按 [O] 补弹")
 		return false
 	# Enhanced attack = 0 heat infinite burst!
 	var heat_cost := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
@@ -2254,6 +2262,7 @@ func _apply_overheat_true_damage(true_dmg: float) -> void:
 	## Official referee overheat HP deduction (bypasses armor defense multipliers; respects respawn invuln).
 	if not is_alive or invuln_timer > 0.0 or true_dmg <= 0.0:
 		return
+	heat_damage_received += minf(hp, true_dmg)
 	hp = maxf(0.0, hp - true_dmg)
 	if hp <= 0.0:
 		MatchRules.emit_signal("econ_notice", robot_id, "%s 枪口超热量扣血阵亡!" % robot_id, false)
@@ -2506,6 +2515,7 @@ func apply_damage(raw_dmg: float) -> void:
 	hp = maxf(0.0, hp - actual)
 	var hp_lost := maxf(0.0, prev_hp - hp)
 	if hp_lost > 0.0:
+		damage_received += hp_lost
 		recent_dmg_taken_2s += hp_lost
 		_hit_flinch_pitch = clampf(_hit_flinch_pitch + randf_range(-0.032, 0.032), -0.055, 0.055)
 		_hit_flinch_roll = clampf(_hit_flinch_roll + randf_range(-0.032, 0.032), -0.055, 0.055)
@@ -2546,6 +2556,8 @@ func _respawn_in_place(is_buyback: bool = false) -> void:
 	## - Gold buyback: IN-PLACE at 100% HP, NO Weakened, 3s invuln, 4s 1.35x speed boost!
 	is_alive = true
 	heat = 0.0
+	damage_received = 0.0
+	heat_damage_received = 0.0
 	velocity = Vector3.ZERO
 	respawn_timer = 0.0
 	dead_elapsed = 0.0
@@ -2728,6 +2740,15 @@ func serialize_state() -> Dictionary:
 		"max_hp": max_hp,
 		"heat": heat,
 		"ammo": ammo,
+		"delivery": ammo_delivery_s,
+		"heal_cd": remote_heal_cd,
+		"heals": remote_heal_uses,
+		"peace": time_since_combat,
+		"respawn": respawn_timer,
+		"damage": damage_received,
+		"heat_damage": heat_damage_received,
+		"heat_limit": heat_limit,
+		"cooling": cooling_rate,
 		"alive": is_alive,
 		"weakened": weakened,
 		"invuln": invuln_timer,
@@ -2746,6 +2767,8 @@ func apply_network_state(d: Dictionary) -> void:
 	hp = float(d.get("hp", hp))
 	max_hp = float(d.get("max_hp", max_hp))
 	heat = float(d.get("heat", heat))
+	heat_limit = float(d.get("heat_limit", heat_limit))
+	cooling_rate = float(d.get("cooling", cooling_rate))
 	ammo = int(d.get("ammo", ammo))
 	is_alive = bool(d.get("alive", true))
 	weakened = bool(d.get("weakened", false))
