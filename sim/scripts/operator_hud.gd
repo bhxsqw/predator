@@ -4,9 +4,9 @@ const Portraits = preload("res://scripts/robot_portraits.gd")
 const SLOTS := [1, 2, 3, 4, 6, 7]
 const MAP := Rect2(1460, 772.5, 400, 215)
 const LOWER_OFFSET := Vector2(0, 0.5)
-const KEYS := [KEY_SHIFT, KEY_CTRL, KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_B,
-	KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_V, KEY_TAB, KEY_H, KEY_O, KEY_I,
-	KEY_QUOTELEFT, KEY_F, KEY_Y, KEY_N, KEY_F1, KEY_F8, KEY_M, KEY_P, KEY_F12]
+const DRIVE_KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]
+var _input_keys := [KEY_SHIFT, KEY_CTRL] + DRIVE_KEYS + [KEY_SPACE, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6,
+	KEY_V, KEY_TAB, KEY_H, KEY_O, KEY_I, KEY_QUOTELEFT, KEY_F, KEY_Y, KEY_N, KEY_F1, KEY_F8, KEY_M, KEY_P, KEY_F12]
 
 var system_messages: Array = []
 var robot_messages: Array = []
@@ -34,8 +34,7 @@ func refresh(delta: float) -> void:
 	_elapsed += delta
 	if _elapsed >= 1.0 / 30.0:
 		_elapsed = 0.0
-		_read_inputs()
-		queue_redraw()
+		refresh_inputs()
 
 func _draw() -> void:
 	var player: Node = hud.controlled_robot
@@ -437,17 +436,43 @@ func _draw_marker(r: Node, prefix: String, rect: Rect2, zoom: float, offset: Vec
 	else:
 		art("map_robot_id_" + str(number), pt.x, pt.y, 24 * zoom, 24 * zoom)
 
-func _read_inputs() -> void:
+func refresh_inputs() -> void:
+	# 触发 remembers the last chord, while 控制 follows the vehicle. A held
+	# Shift is not a spin command after focus loss, death or a panel change.
+	queue_redraw()
+	_control = ""
+	_control_mouse = 0
+	var player: Node = hud.controlled_robot
+	if not is_instance_valid(player):
+		return
 	var keys := PackedStringArray()
-	for key in KEYS:
+	for key in _input_keys:
 		if Input.is_key_pressed(key):
 			keys.append(OS.get_keycode_string(key))
+	if controls.panel == "map" and Input.is_key_pressed(controls.marker_key):
+		var letter := OS.get_keycode_string(controls.marker_key)
+		if not keys.has(letter):
+			keys.append(letter)
 	var buttons := int(Input.get_mouse_button_mask()) & (MOUSE_BUTTON_MASK_LEFT | MOUSE_BUTTON_MASK_RIGHT)
-	_control = "   ".join(keys)
-	_control_mouse = buttons
 	if not keys.is_empty() or buttons != 0:
-		_trigger = _control
+		_trigger = "   ".join(keys)
 		_trigger_mouse = buttons
+	if player.player_input_blocked or not player.is_alive:
+		return
+	keys.clear()
+	if player.spin_top_enabled:
+		keys.append("Shift")
+	var leg_locked: bool = player.spin_top_enabled and player.archetype == "leg_infantry"
+	for key in DRIVE_KEYS:
+		if leg_locked and key in [KEY_W, KEY_A, KEY_S, KEY_D]:
+			continue
+		if Input.is_key_pressed(key):
+			keys.append(OS.get_keycode_string(key))
+	if player.spec.can_jump and not player.spin_top_enabled and Input.is_key_pressed(KEY_SPACE):
+		keys.append("Space")
+	_control = "   ".join(keys)
+	if not player._wait_mouse_release:
+		_control_mouse = buttons
 
 func _draw_inputs() -> void:
 	for i in 2:

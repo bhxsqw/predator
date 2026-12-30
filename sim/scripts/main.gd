@@ -495,11 +495,13 @@ func _panel_changed() -> void:
 func _sync_player_input() -> void:
 	if is_instance_valid(controlled_robot) and controlled_robot.control_mode == "player":
 		controlled_robot.block_player_input(is_ob_mode or settings_layer.visible or not _focused or not controls.panel.is_empty())
+		hud_node.operator.refresh_inputs()
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey and (event.keycode == KEY_SHIFT or event.physical_keycode == KEY_SHIFT):
 		if not event.echo and not is_ob_mode and is_instance_valid(controlled_robot):
 			controlled_robot.set_player_spin(event.pressed)
+			hud_node.operator.refresh_inputs()
 		return
 	# Global Fullscreen shortcut (F11 or Alt+Enter) works everywhere!
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -525,6 +527,8 @@ func _input(event: InputEvent) -> void:
 		return
 
 	if not is_ob_mode and is_instance_valid(controlled_robot) and not MatchRules.match_finished:
+		if (event is InputEventKey and not event.echo) or event is InputEventMouseButton:
+			hud_node.operator.refresh_inputs()
 		if event is InputEventKey and controls.handle_key(event, controlled_robot):
 			hud_node.operator.queue_redraw()
 			get_viewport().set_input_as_handled()
