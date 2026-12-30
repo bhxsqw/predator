@@ -39,6 +39,9 @@ func _ready() -> void:
 	for angle in [-30, 25, 30, 31]:
 		await _check_wall_approach(GameConfig.rm_to_godot(8.42, 7.5, 0.03), angle, true)
 	for blue in [false, true]:
+		await _jump_down_from_highland(blue, true)
+		await _jump_down_from_highland(blue, false)
+		await _jump_down_from_highland(blue, true, -20.0 if blue else 20.0)
 		for from_west in [false, true]:
 			await _jump_over_beam(blue, from_west, false)
 			await _jump_over_beam(blue, from_west, true)
@@ -291,6 +294,40 @@ func _check_wall_approach(spawn: Vector3, angle: float, stand: bool, approach_ti
 	var crossed := car.is_on_floor() and car.position.x > start.x + 0.30 and car.position.y > start.y + 0.07
 	_check(started == expected, label + " trigger mismatch")
 	_check(crossed == expected, label + " crossing mismatch")
+	car.queue_free()
+
+func _jump_down_from_highland(blue: bool, braced: bool, angle := 0.0) -> void:
+	# The 30 cm deck ends in a 5 cm rim with a lower tread behind it.
+	var spawn := GameConfig.Field.side(Vector2(11.4, 7.5), blue)
+	var dx := 1.0 if blue else -1.0
+	var car := Robot.new()
+	car.archetype = "leg_infantry"
+	car.position = GameConfig.rm_to_godot(spawn.x, spawn.y, 0.335)
+	car.gimbal_yaw = -dx * PI * 0.5 + deg_to_rad(angle)
+	add_child(car)
+	var hz := Engine.physics_ticks_per_second
+	for i in roundi(0.33 * hz):
+		await get_tree().physics_frame
+	_key(KEY_W, true)
+	for i in roundi(0.85 * hz):
+		await get_tree().physics_frame
+		if not braced and (car.position.x - spawn.x) * dx >= 0.72:
+			break
+	var label := "Highland exit, blue %s, braced %s, angle %d" % [blue, braced, angle]
+	var forward := Vector3.FORWARD.rotated(Vector3.UP, car.gimbal_yaw)
+	_check(car._braced_against_step(forward) == braced, label + " approach failed")
+	var start := car.position.y
+	var peak := 0.0
+	_key(KEY_SPACE, true)
+	for i in roundi(1.6 * hz):
+		await get_tree().physics_frame
+		if i == 0:
+			_key(KEY_SPACE, false)
+		peak = maxf(peak, car.position.y - start)
+	_key(KEY_W, false)
+	_check(peak > 0.22 and peak < 0.255, label + " changed normal clearance")
+	_check(car.is_on_floor() and car.position.y < start - 0.25 and (car.position.x - spawn.x) * dx > 2.2,
+			label + " did not descend to the lower road")
 	car.queue_free()
 
 func _jump_over_beam(blue: bool, from_west: bool, braced: bool) -> void:

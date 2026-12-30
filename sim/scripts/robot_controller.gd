@@ -25,6 +25,7 @@ const LEG_SWITCH_ANGLE := deg_to_rad(140.0)
 const LEG_JUMP_ALIGNMENT := cos(deg_to_rad(20.0)) - 0.00001
 const LEG_STEP_ALIGNMENT := cos(deg_to_rad(30.0)) - 0.00001
 const LEG_STEP_MIN_RISE := 0.075
+const LEG_CURB_PROBE_HEIGHT := 0.018 # Above the tire origin, below a 5 cm rim even with the collision margin.
 const LEG_BEAM_APPROACH := 1.15 # Axle to beam centre, including the powered stroke.
 const LEG_YAW_SPEED := 11.0
 const LEG_YAW_ACCEL := 110.0
@@ -2839,7 +2840,7 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68, braced := false) -
 	## 1) Must hit a TRUE vertical step riser (abs(normal.y) < 0.25) -> NEVER jumps on ramps or uneven slopes!
 	## 2) Landing point must NOT be on/near Base (1.55m) or Outpost (0.85m)!
 	## 3) Peak clearance at y=0.50m & y=0.78m MUST be clear (rejects >0.45m walls/pillars)
-	## 4) Require a flat deck and a real rise. Only a braced player can use a lower tread.
+	## 4) Check the raised tread, or the top of a low curb before a drop.
 	var space := get_world_3d().direct_space_state
 	if space == null or dir.length_squared() < 0.01:
 		return false
@@ -2856,6 +2857,10 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68, braced := false) -
 		var op := GameConfig.get_node_godot_pos(o_id)
 		if Vector2(ahead_pt.x - op.x, ahead_pt.z - op.z).length() < 0.85:
 			return false
+	# The highland entry has a lower deck behind its lip. Only a roller
+	# braced against the riser can push onto that 10 cm higher deck.
+	var min_rise := LEG_STEP_MIN_RISE - safe_margin if braced else 0.15
+	var max_rise := 0.42
 	var hit_vertical_step := false
 	for ray_y: float in [0.10, 0.22, 0.34]:
 		var q_low := PhysicsRayQueryParameters3D.create(
@@ -2871,7 +2876,21 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68, braced := false) -
 				hit_vertical_step = true
 				break
 	if not hit_vertical_step:
-		return false
+		# On the way down, the 5 cm rim is below the usual rays and the
+		# landing is lower than the road. Measure the rim just past its face.
+		if control_mode != "player":
+			return false
+		var low_origin := global_position + Vector3.UP * LEG_CURB_PROBE_HEIGHT
+		var curb := space.intersect_ray(PhysicsRayQueryParameters3D.create(low_origin, low_origin + dn * probe_dist, 1))
+		if curb.is_empty() or not curb.collider is StaticBody3D or absf(curb.normal.y) >= 0.25:
+			return false
+		var wall := Vector2(curb.normal.x, curb.normal.z).normalized()
+		if not _faces_step(wall, dn, LEG_JUMP_ALIGNMENT):
+			return false
+		ahead_pt = curb.position + dn * 0.055
+		ahead_pt.y = global_position.y
+		min_rise = LEG_CURB_PROBE_HEIGHT
+		max_rise = 0.10
 	for clr_y: float in [0.50, 0.78]:
 		var q_clr := PhysicsRayQueryParameters3D.create(
 			global_position + Vector3(0.0, clr_y, 0.0),
@@ -2881,12 +2900,9 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68, braced := false) -
 		q_clr.collide_with_areas = false
 		if not space.intersect_ray(q_clr).is_empty():
 			return false
-	# A front roller on the highland curb can push onto the deck just 10 cm
-	# above the first tread. Include the same collider margin as a pull-up.
-	var min_rise := LEG_STEP_MIN_RISE - safe_margin if braced else 0.15
 	var q_land := PhysicsRayQueryParameters3D.create(
 		ahead_pt + Vector3(0.0, 0.52, 0.0),
-		ahead_pt + Vector3(0.0, 0.055, 0.0),
+		ahead_pt,
 		1
 	)
 	q_land.collide_with_areas = false
@@ -2894,7 +2910,7 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68, braced := false) -
 	if land_hit.is_empty():
 		return false
 	var dy := float(land_hit["position"].y) - global_position.y
-	return float(land_hit["normal"].y) >= 0.90 and dy >= min_rise and dy <= 0.42
+	return float(land_hit["normal"].y) >= 0.90 and dy >= min_rise and dy <= max_rise
 
 func _try_ai_step_jump(delta: float, desired_dir: Vector3, next_pt: Vector3) -> void:
 	## Wheel-leg AI jumps ONLY over verified climbable 200mm/400mm steps & low tunnel beams (NEVER into unjumpable walls/pillars!).
