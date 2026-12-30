@@ -82,7 +82,9 @@ func _run_tests() -> void:
 		await get_tree().physics_frame
 	assert(not b_sen.is_alive, "Sentry should be dead after lethal damage")
 	assert(b_sen.visible, "Dead robot must stay visible in place (powered off), not disappear")
-	assert(b_sen.collision_layer == 0, "Dead robot chassis collision_layer should be 0")
+	assert(b_sen.collision_layer == 2, "Dead robot chassis must retain vehicle collision_layer 2")
+	var dead_hull: CollisionShape3D = b_sen.get_node("ChassisCollider")
+	assert(not dead_hull.disabled, "Dead robot chassis collider must stay enabled")
 	assert(plate0.collision_layer == 0, "Dead robot armor collision_layer should be 0")
 	b_sen.respawn_now(true)
 	await get_tree().physics_frame

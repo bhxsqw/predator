@@ -536,6 +536,8 @@ func _input(event: InputEvent) -> void:
 				view.queue_redraw()
 			get_viewport().set_input_as_handled()
 			return
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			controlled_robot.request_rune_shot()
 
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
@@ -672,4 +674,4 @@ func _send_player_pose(delta: float) -> void:
 		var cy: float = controlled_robot.chassis_visual.rotation.y if is_instance_valid(controlled_robot.chassis_visual) else 0.0
 		NetworkManager.rpc_id(1, "server_push_player_transform", controlled_robot.robot_id,
 			controlled_robot.global_position, cy, controlled_robot.gimbal_yaw, controlled_robot.gimbal_pitch,
-			controlled_robot.stance, controlled_robot.spin_top_enabled)
+			controlled_robot.stance, controlled_robot.spin_top_enabled, controlled_robot.leg_lift, controlled_robot.stand_lift)

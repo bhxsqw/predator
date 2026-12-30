@@ -15,12 +15,12 @@ const LIGHTBAR_WIDTH_M := 0.011
 const ARMOR_HOUSING_H_M := 0.125
 const ARMOR_TILT_DEG := 15.0
 const PLATE_YAW := [PI, PI * 0.5, 0.0, -PI * 0.5]
-# Midpoints between the CAD light guides in ground coordinates. Guigui's
-# armor is deliberately off-center. Keep front/right/back/left network IDs.
+# Light guide midpoints. Leg armor follows the hip. Guigui's off-center armor
+# is measured from the ground. Keep front/right/back/left network IDs.
 const PLATE_CENTERS := {
 	"serial_leg_26": [
-		Vector3(0, 0.25513, -0.24295), Vector3(0.26690, 0.28715, 0),
-		Vector3(0, 0.25413, 0.24295), Vector3(-0.26690, 0.28715, 0),
+		Vector3(0, CadRig.LEG_HIP - 0.03687, -0.24295), Vector3(0.26690, CadRig.LEG_HIP - 0.00485, 0),
+		Vector3(0, CadRig.LEG_HIP - 0.03787, 0.24295), Vector3(-0.26690, CadRig.LEG_HIP - 0.00485, 0),
 	],
 	"guigui_11": [
 		Vector3(0.044, 0.11254, -0.27619), Vector3(0.28169, 0.11163, -0.020),
@@ -101,7 +101,8 @@ static func _add_shadow(chassis: Node3D, key: String, plates: Array) -> void:
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		var hull := BoxMesh.new()
 		hull.size = Vector3(0.31, 0.135, 0.385) if leg else Vector3(0.38, 0.115, 0.38)
-		st.append_from(hull, 0, Transform3D(Basis.IDENTITY, Vector3(0, 0.264 if leg else 0.10, 0)))
+		var hull_y := CadRig.LEG_HIP - 0.028 if leg else 0.10
+		st.append_from(hull, 0, Transform3D(Basis.IDENTITY, Vector3(0, hull_y, 0)))
 		var plate_box := BoxMesh.new()
 		plate_box.size = Vector3(0.142, ARMOR_HOUSING_H_M, 0.018)
 		for plate in plates:
@@ -109,12 +110,13 @@ static func _add_shadow(chassis: Node3D, key: String, plates: Array) -> void:
 		var tire := CylinderMesh.new()
 		tire.radial_segments = 10
 		tire.rings = 1
-		tire.top_radius = 0.06 if leg else 0.07594
+		tire.top_radius = CadRig.LEG_WHEEL_RADIUS if leg else 0.07594
 		tire.bottom_radius = tire.top_radius
 		tire.height = 0.026 if leg else 0.045
-		for x in [-1.0, 1.0]:
+		for x: float in [-1.0, 1.0]:
 			if leg:
-				st.append_from(tire, 0, Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(x * CadRig.LEG_WHEEL_X, 0.06, 0)))
+				var center := CadRig.LEG_AXLE + Vector3.RIGHT * x * CadRig.LEG_WHEEL_X
+				st.append_from(tire, 0, Transform3D(Basis(Vector3.BACK, PI * 0.5), center))
 			else:
 				for z in [-1.0, 1.0]:
 					var pos := Vector3(x * 0.2116, 0.07594, z * 0.2116)

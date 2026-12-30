@@ -198,6 +198,7 @@ func _test_shots(r: Robot) -> void:
 	r.gimbal_yaw = -2.36
 	r._sync_gimbal_rotation()
 	r.ammo = 20
+	r.set_rune_mode(true)
 	var last := -100
 	for i in 1000:
 		await get_tree().physics_frame

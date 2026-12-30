@@ -107,6 +107,13 @@ func handle_key(e: InputEventKey, r: Node) -> bool:
 			select_panel("remote")
 		return true
 	if panel.is_empty():
+		match key:
+			KEY_R:
+				r.toggle_stand()
+				return true
+			KEY_Q, KEY_E:
+				r.set_rune_mode(key == KEY_Q)
+				return true
 		return false
 	if not pending.is_empty():
 		if key == KEY_Y:

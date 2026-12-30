@@ -28,6 +28,53 @@ func _click(point: Vector2) -> void:
 	mouse.pressed = true
 	_input(mouse)
 
+func _button(button: MouseButton, pressed: bool) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	event.pressed = pressed
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+	_input(event)
+
+func _test_trigger_modes() -> void:
+	var r: Node = controlled_robot
+	var before: int = r.ammo
+	_check(not r.rune_mode, "Default should be vehicle targeting")
+	_key(KEY_Q)
+	_check(r.rune_mode, "Q did not select rune mode")
+	_button(MOUSE_BUTTON_RIGHT, true)
+	r.ext_aim_valid = true
+	r.ext_aim_fire = true
+	for i in 4:
+		await get_tree().physics_frame
+	_check(r.ammo == before and r._player_locked_target_id.is_empty(), "Rune mode accepted an external firing command or a vehicle target")
+	_button(MOUSE_BUTTON_LEFT, true)
+	for i in 36:
+		await get_tree().physics_frame
+	_check(r.ammo == before - 1, "Held LMB repeated a rune shot")
+	_button(MOUSE_BUTTON_LEFT, false)
+	_button(MOUSE_BUTTON_RIGHT, false)
+	r.ext_aim_valid = false
+	r.ext_aim_fire = false
+	_button(MOUSE_BUTTON_LEFT, true)
+	_button(MOUSE_BUTTON_LEFT, false)
+	for i in 18:
+		await get_tree().physics_frame
+	_check(r.ammo == before - 2, "Lost a short rune click between ticks")
+	_key(KEY_M)
+	_key(KEY_E)
+	_click(Vector2(960, 540))
+	_key(KEY_M)
+	await get_tree().physics_frame
+	_check(r.rune_mode and r.ammo == before - 2, "Map input leaked into firing controls")
+	_key(KEY_E)
+	_check(not r.rune_mode, "E did not restore vehicle targeting")
+	_button(MOUSE_BUTTON_LEFT, true)
+	for i in 30:
+		await get_tree().physics_frame
+	_button(MOUSE_BUTTON_LEFT, false)
+	_check(r.ammo <= before - 4, "Vehicle mode lost sustained fire")
+
 func _hold_movement(pressed: bool) -> void:
 	for code in [KEY_W, KEY_SPACE]:
 		var key := InputEventKey.new()
@@ -104,6 +151,7 @@ func _ready() -> void:
 		if controlled_robot.is_on_floor():
 			break
 		await get_tree().physics_frame
+	await _test_trigger_modes()
 	_key(KEY_SHIFT)
 	_check(controlled_robot.spin_top_enabled, "Grounded leg infantry cannot spin")
 	var yaw_start: float = controlled_robot._chassis_visual_physics_rotation.y

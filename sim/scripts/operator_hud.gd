@@ -5,7 +5,7 @@ const SLOTS := [1, 2, 3, 4, 6, 7]
 const MAP := Rect2(1460, 772.5, 400, 215)
 const LOWER_OFFSET := Vector2(0, 0.5)
 const DRIVE_KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]
-var _input_keys := [KEY_SHIFT, KEY_CTRL] + DRIVE_KEYS + [KEY_SPACE, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6,
+var _input_keys := [KEY_SHIFT, KEY_CTRL] + DRIVE_KEYS + [KEY_SPACE, KEY_R, KEY_Q, KEY_E, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6,
 	KEY_V, KEY_TAB, KEY_H, KEY_O, KEY_I, KEY_QUOTELEFT, KEY_F, KEY_Y, KEY_N, KEY_F1, KEY_F8, KEY_M, KEY_P, KEY_F12]
 
 var system_messages: Array = []
@@ -222,7 +222,7 @@ func _draw_slot(team: String, side: int, x: float, number: int, r: Node, own: bo
 		label(x + 3, 184, str(r.ammo), 16, WHITE, digits)
 
 func _locked(r: Node) -> bool:
-	return r.auto_aim_active and (r.ext_aim_valid or r._player_builtin_aim_locked or r._player_rune_aim_active)
+	return r.auto_aim_active and ((r.ext_aim_valid and not r.rune_mode) or r._player_builtin_aim_locked)
 
 func _heat_color(r: Node) -> Color:
 	var heat: float = r.heat / r.heat_limit
@@ -239,6 +239,7 @@ func _draw_sights(r: Node) -> void:
 	if is_instance_valid(r):
 		speed = "%.1f" % r.spec.bullet_speed
 		amount = r.ammo
+		label(1394, 632, "Q  打符 · 单发" if r.rune_mode else "E  打车 · 连发", 16, GOLD if r.rune_mode else ICE, bold)
 		var heat_tint := _heat_color(r)
 		var heat_sprite := "red" if heat_tint == ALERT else ("yellow" if heat_tint == GOLD else "white")
 		heat_sector("crosshair_slid_circle_" + heat_sprite, r.heat / r.heat_limit)
@@ -311,6 +312,9 @@ func _draw_vehicle(r: Node) -> void:
 			mode += " %.1fs" % r.stance_cd
 		label(350, 873, "%s    机 %.0f    攻 %.0f    防 %.0f    备弹 %d" % [
 			mode, budgets.enh_mobile, budgets.enh_attack, budgets.enh_defense, r.sentry_free_ammo_bank], 15, ICE, bold, 390)
+	elif r.cad_rig.leg:
+		var pose := "收腿上阶" if r.climbing_step() else ("站高" if r.stand_high else "低姿")
+		label(276, 873, "R  " + pose, 16, GOLD if r.stand_high or r.climbing_step() else ICE, bold)
 	var notices := PackedStringArray()
 	if r.permanent_gun_lock:
 		notices.append("本局发射机构锁定")

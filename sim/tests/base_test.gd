@@ -52,6 +52,41 @@ func point_camera(robot: Node, start: Vector3, target: Vector3) -> void:
 	robot.aim_cam_anchor.global_position = start
 	robot.muzzle_node.global_position = start
 
+func check_reticle_order(robot: Robot, eye: Vector3, post: Dictionary, base: Dictionary, team: String) -> void:
+	# Two cars in the same cone. Keep the first lock and change only the
+	# reticle, including a farther protected car and both kinds of structure.
+	var cars := []
+	var direction := eye.direction_to(post.rotor.global_position)
+	var side := direction.cross(Vector3.UP).normalized()
+	for i in 2:
+		var car := Robot.new()
+		car.team = team
+		car.robot_id = "target_%d" % i
+		car.position = eye + direction * (2.0 + 2.5 * i) + side * (0.51 - 0.75 * i)
+		car.gimbal_yaw = atan2(direction.x, direction.z)
+		add_child(car)
+		car.set_physics_process(false)
+		MatchRules.register_robot(car)
+		cars.append(car)
+	cars[1].invuln_timer = 5.0
+	for i in [0, 1, 0, 1]:
+		point_camera(robot, eye, cars[i].armor_plates[0].global_position)
+		robot._step_player_builtin_autoaim(0.01)
+		check(robot._player_locked_target_id == cars[i].robot_id, team+" centred car %d" % i)
+	point_camera(robot, eye, post.rotor.global_position)
+	robot._step_player_builtin_autoaim(0.01)
+	check(robot._player_locked_target_id == "outpost:"+team, team+" post before cars")
+	point_camera(robot, eye, base.plates[0].global_position)
+	robot._step_player_builtin_autoaim(0.01)
+	check(robot._player_locked_target_id == "base:"+team, team+" base before cars")
+	robot.set_rune_mode(true)
+	robot._step_player_builtin_autoaim(0.01)
+	check(robot._player_locked_target_id.is_empty(), team+" no cross-mode fallback")
+	robot.set_rune_mode(false)
+	for car in cars:
+		MatchRules.unregister_robot(car.robot_id)
+		car.queue_free()
+
 func _ready() -> void:
 	# Include the actual pedestal and sloped field in sight and damage queries.
 	Terrain.new().build(self)
@@ -119,7 +154,7 @@ func _ready() -> void:
 				if render and stage == "dart":
 					await check_camera(robot, plate, team, label)
 				robot._step_player_builtin_autoaim(0.01)
-				check((robot._player_locked_target_id == "base:"+team) == live,label+" player lock")
+				check((robot._player_locked_target_id == "base:"+team) == (stage != "destroyed"),label+" player lock independent of shield")
 				check(robot._visible_base_plate(team,start) == (plate if live else null),label+" AI lock")
 				var before := float(state.base_hp)
 				shot._check_segment_hit(space,start,end,dir * 25.0)
@@ -139,7 +174,7 @@ func _ready() -> void:
 					check(before == state.base_hp,label+" cover blocks damage")
 					check(robot._visible_base_plate(team,start) == null,label+" cover blocks AI")
 					robot._step_player_builtin_autoaim(0.01)
-					check(robot._player_locked_target_id != "base:"+team,label+" cover blocks player")
+					check(robot._player_locked_target_id == "base:"+team,label+" cover does not block reticle selection")
 					wall.free()
 			if stage == "dart":
 				# From the deck the exposed base and the live outpost share the aiming cone.
@@ -150,5 +185,6 @@ func _ready() -> void:
 				point_camera(robot, eye, info.plates[0].global_position)
 				robot._step_player_builtin_autoaim(0.01)
 				check(robot._player_locked_target_id == "base:"+team, team+" base centred")
+				check_reticle_order(robot, eye, post, info, team)
 	print("Base checks: %d, failures: %d" % [checks, failed])
 	get_tree().quit(1 if failed else 0)
