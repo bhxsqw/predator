@@ -72,9 +72,14 @@ func _run() -> void:
  for i in 35:
   await get_tree().physics_frame
  check(r.stand_lift > 0.95, "R did not stand again on deck")
+ var high_y: float = r.gimbal_pitch_node.global_position.y
  r._begin_jump(float(r.spec.jump_velocity), 0.65)
+ var dip := 0.0
  for i in 100:
   await get_tree().physics_frame
+  if r.velocity.y > 0.0:
+   dip = maxf(dip, high_y - r.gimbal_pitch_node.global_position.y)
+ check(dip > 0.02 and dip < 0.04, "stand-high jump did not preload the linkage")
  check(r.stand_lift == 0.0 and r.leg_lift == 0.0 and not r.stand_high, "jump did not return to low stop")
  print("Stand checks: failures=%d pos=%s lift=%.3f stand=%.3f" % [failures, r.position, r.leg_lift, r.stand_lift])
  get_tree().quit(1 if failures else 0)

@@ -167,6 +167,7 @@ func _check_leg_jump(car, replica) -> void:
 	replica.position = car.position
 	car._jump_buffer_timer = 0.1
 	var longest := 0.0
+	var dip := 0.0
 	var landed := false
 	for tick in 65:
 		await get_tree().physics_frame
@@ -188,9 +189,14 @@ func _check_leg_jump(car, replica) -> void:
 			check(replica.leg_lift > 0.4, "Remote jump pose missing")
 		if car.is_on_floor():
 			landed = longest > 0.327
+			dip = maxf(dip, -car.chassis_visual.rotation.x)
+			check(car.cam_fpv.global_basis.is_equal_approx(car.gimbal_pitch_node.global_basis), "Impact tilted the sight")
 			_check_low_legs(replica)
 	car.set_physics_process(false)
 	check(landed and car.is_on_floor(), "Expected a complete jump and landing")
+	check(dip > deg_to_rad(1.5) and dip < deg_to_rad(4.5), "Landing pitch outside the balancing range")
+	check(absf(car.chassis_visual.rotation.x) < deg_to_rad(0.15), "Landing pitch did not settle")
+	print("Landing pitch %.2f degrees, settled to %.2f" % [rad_to_deg(dip), rad_to_deg(car.chassis_visual.rotation.x)])
 	print("Vertical hip-to-axle span: 132.67 mm -> %.2f mm -> 132.67 mm" % (longest * 1000.0))
 
 func _check_armor_faces(car, body: MeshInstance3D) -> void:

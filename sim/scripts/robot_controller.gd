@@ -11,6 +11,17 @@ const CALLSIGN_LAYER := 4 # Independent of layer 2 tracers and hit effects.
 # Extra manual depression allows the driver to inspect the front deck.
 const MANUAL_MIN_PITCH := deg_to_rad(-44.0)
 
+# Player wheel-leg drive. Times are in seconds, accelerations in m/s².
+const LEG_DRIVE_ACCEL := 10.0
+const LEG_BRAKE_ACCEL := 14.0
+const LEG_AIR_ACCEL := 1.8
+const LEG_AIR_DRAG := 0.18
+const LEG_PUSH_TIME := 0.040
+const LEG_RISE_GRAVITY := 28.0
+const LEG_FALL_GRAVITY := 46.0
+const LEG_IMPACT_TIME := 0.09
+const LEG_IMPACT_SPEED_LOSS := 0.14
+
 @export var robot_id: String = "red_infantry_1"
 @export var team: String = "red"
 @export var archetype: String = "tunnel_infantry"
@@ -91,6 +102,8 @@ var _wheel_spin_exit_timer: float = 0.0
 var jump_cd: float = 0.0
 var leg_lift := 0.0 # Fraction of the mechanical travel, zero at the lower stop.
 var _jump_start_y := NAN
+var _jump_start_stand := 0.0
+var _leg_push_speed := 0.0
 var stand_high := false
 var stand_lift := 0.0 # Grounded part of leg_lift which raises the body above the wheels.
 var _step_height := 0.0
@@ -152,6 +165,7 @@ var _susp_pitch: float = 0.0
 var _susp_roll: float = 0.0
 var _susp_y: float = 0.0
 var _susp_y_vel: float = 0.0
+var _leg_impact := 0.0
 var _prev_vy: float = 0.0
 var _hit_flinch_pitch: float = 0.0
 var _hit_flinch_roll: float = 0.0
@@ -463,6 +477,8 @@ func _physics_process(delta: float) -> void:
 	_prev_vy = velocity.y
 	if _landing_jump_lock > 0.0:
 		_landing_jump_lock = maxf(0.0, _landing_jump_lock - delta)
+	if _leg_impact > 0.0:
+		_leg_impact = maxf(0.0, _leg_impact - delta / LEG_IMPACT_TIME)
 	if _jump_buffer_timer > 0.0:
 		_jump_buffer_timer = maxf(0.0, _jump_buffer_timer - delta)
 
@@ -543,6 +559,9 @@ func _update_visual_physics_fx(delta: float) -> void:
 		# Balancing wheel-leg leans FORWARD (-x) when accelerating and BACK (+x) when braking!
 		var pitch_gain := (-0.0115 if is_leg_r else 0.0048)
 		var tgt_pitch := clampf(fwd_acc * pitch_gain, -max_tilt, max_tilt) if not spin_top_enabled else 0.0
+		if _leg_impact > 0.0:
+			# Let the balancing controller catch the forward dip over several ticks.
+			tgt_pitch = lerpf(tgt_pitch, -max_tilt, _leg_impact)
 		_susp_pitch = lerpf(_susp_pitch, tgt_pitch, minf(1.0, delta * 14.0))
 		_hit_flinch_pitch = lerpf(_hit_flinch_pitch, 0.0, minf(1.0, delta * 15.0))
 		_hit_flinch_roll = lerpf(_hit_flinch_roll, 0.0, minf(1.0, delta * 15.0))
@@ -747,6 +766,22 @@ func block_player_input(blocked: bool) -> void:
 	# A click that closes a panel must not fire the gun on the following tick.
 	_wait_mouse_release = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 
+func _leg_drive_velocity(drive: Vector2, target: Vector2, delta: float) -> Vector2:
+	# The powered stroke can still build forward speed on a simultaneous
+	# drive + jump. Releasing or reversing after takeoff cannot brake the wheels.
+	var pushing := _leg_push_speed > 0.0 and drive.dot(target) > drive.length_squared()
+	var accel: float
+	if is_on_floor() or pushing:
+		# Torque limits apply to the combined vector, including a full reversal.
+		accel = LEG_BRAKE_ACCEL if target.is_zero_approx() or drive.dot(target) < 0.0 else LEG_DRIVE_ACCEL
+		if not target.is_zero_approx():
+			accel = minf(accel, drive.distance_to(target) * 11.5)
+	else:
+		# Preserve launch momentum. A small correction still lets the hull
+		# move onto a tread when the jump starts against its vertical face.
+		accel = LEG_AIR_DRAG if target.is_zero_approx() else LEG_AIR_ACCEL
+	return drive.move_toward(target, accel * delta)
+
 func _drive_player(delta: float) -> void:
 	var move_in := Vector2.ZERO
 	if not player_input_blocked:
@@ -770,21 +805,19 @@ func _drive_player(delta: float) -> void:
 		var right := Vector3(cos(gimbal_yaw), 0.0, -sin(gimbal_yaw))
 		move_dir = (right * move_in.x - fwd * move_in.y).normalized()
 
-	# Responsive esports chassis feel: crisp motor acceleration (11.5/s), counter-strafe snap (15.5/s), and tight regenerative braking (16.5/s)!
-	var target_vx := move_dir.x * speed
-	var target_vz := move_dir.z * speed
-	var accel_rate := 0.6
-	if is_on_floor():
-		if not want_move or leg_spin_locked:
+	var target := Vector2(move_dir.x, move_dir.z) * speed
+	var drive := Vector2(velocity.x, velocity.z)
+	if cad_rig.leg and not leg_spin_locked:
+		drive = _leg_drive_velocity(drive, target, delta)
+	else:
+		var accel_rate := 0.6
+		if is_on_floor():
 			accel_rate = 16.5
-		else:
-			var cur_h := Vector2(velocity.x, velocity.z)
-			var tgt_h := Vector2(target_vx, target_vz)
-			accel_rate = 15.5 if (cur_h.length_squared() > 0.15 and cur_h.dot(tgt_h) < 0.0) else 11.5
-	elif bool(spec["can_jump"]):
-		accel_rate = 1.6 if want_move else 0.15
-	velocity.x = lerpf(velocity.x, target_vx, minf(1.0, delta * accel_rate))
-	velocity.z = lerpf(velocity.z, target_vz, minf(1.0, delta * accel_rate))
+			if want_move and not leg_spin_locked:
+				accel_rate = 15.5 if drive.length_squared() > 0.15 and drive.dot(target) < 0.0 else 11.5
+		drive = drive.lerp(target, minf(1.0, delta * accel_rate))
+	velocity.x = drive.x
+	velocity.z = drive.y
 
 	var standing_on_robot := _is_standing_on_robot()
 	var leg_jump_locked := leg_spin_locked or (archetype == "leg_infantry" and leg_spin_down_timer > 0.0) or _landing_jump_lock > 0.0 or standing_on_robot
@@ -793,12 +826,18 @@ func _drive_player(delta: float) -> void:
 		_begin_jump(float(spec["jump_velocity"]), 0.65)
 		_jump_buffer_timer = 0.0
 		_coyote_timer = 0.0
-	elif not is_on_floor():
-		var grav := 22.0 if velocity.y > 0.0 else 28.0
-		velocity.y -= grav * delta
 
+	_step_vertical_velocity(delta)
+	var fall_speed := -velocity.y
 	_drive_chassis()
 	if cad_rig.leg and is_nan(_jump_start_y):
+		if is_on_floor() and fall_speed > 1.8 and not _is_standing_on_robot():
+			# At the lower stop the tires absorb the impact. Pitch about the
+			# axle without translating the wheels below the floor.
+			_leg_impact = smoothstep(1.8, 5.4, fall_speed)
+			var retained := 1.0 - LEG_IMPACT_SPEED_LOSS * _leg_impact
+			velocity.x *= retained
+			velocity.z *= retained
 		_update_stand(delta)
 		if stand_high and stand_lift >= 1.0 and move_in.y < 0.0 and is_on_wall() and is_on_floor() and not leg_jump_locked:
 			_try_pull_up(move_dir)
@@ -1048,8 +1087,7 @@ func _step_rl_ai(delta: float) -> void:
 		velocity.z = lerpf(velocity.z, 0.0, minf(1.0, delta * 12.0))
 
 	if not is_on_floor():
-		var ai_grav := 22.0 if velocity.y > 0.0 else 28.0
-		velocity.y -= ai_grav * delta
+		_step_vertical_velocity(delta)
 		_ai_wall_block_time = 0.0
 		# Mild ballistic arc control ONLY for wheel-leg vaults; wheeled/tunnel cars keep pure ballistic inertia!
 		if bool(spec["can_jump"]) and desired_dir.length_squared() > 0.25:
@@ -1415,8 +1453,28 @@ func _pull_up(delta: float) -> void:
 func _begin_jump(speed: float, cooldown: float) -> void:
 	stand_high = false
 	_jump_start_y = global_position.y
-	velocity.y = speed
+	_jump_start_stand = stand_lift
+	# AI vaults have their own launch speeds and navigation timing.
+	_leg_push_speed = speed if control_mode == "player" else 0.0
+	velocity.y = 0.0 if _leg_push_speed > 0.0 else speed
 	jump_cd = cooldown
+
+func _step_vertical_velocity(delta: float) -> void:
+	if _leg_push_speed > 0.0:
+		# Start on the input tick. Apply gravity to any fraction of the last
+		# tick left over after the motors reach launch speed.
+		var thrust := _leg_push_speed / LEG_PUSH_TIME
+		var remaining := (_leg_push_speed - velocity.y) / thrust
+		if remaining > delta and not is_equal_approx(remaining, delta):
+			velocity.y += thrust * delta
+		else:
+			velocity.y = _leg_push_speed - LEG_RISE_GRAVITY * maxf(0.0, delta - remaining)
+			_leg_push_speed = 0.0
+	elif not is_on_floor():
+		if control_mode == "player" and cad_rig.leg:
+			velocity.y -= (LEG_RISE_GRAVITY if velocity.y > 0.0 else LEG_FALL_GRAVITY) * delta
+		else:
+			velocity.y -= (22.0 if velocity.y > 0.0 else 28.0) * delta
 
 func _drive_chassis() -> void:
 	# A sentry yellow card cuts drive power, leaving gravity and the turret active.
@@ -1449,15 +1507,17 @@ func _drive_chassis() -> void:
 	_clip_wall_velocity()
 	if not is_nan(_jump_start_y):
 		if is_on_floor() or velocity.y <= 0.0:
+			_leg_push_speed = 0.0
 			_jump_start_y = NAN
 			_reset_stand()
 		else:
-			# Keep the tires on the launch plane through the push. Once clear,
-			# retract smoothly over the final ~90 ms of ascent (22 m/s²).
+			# The tires stay on the launch plane through extension. At full
+			# stand, preload by 15% of travel (~29 mm) halfway through the push.
 			var rise := global_position.y - _jump_start_y
 			var push := clampf(rise / MESH_BUILDER.CadRig.LEG_TRAVEL, 0.0, 1.0)
-			stand_lift = minf(stand_lift, 1.0 - push)
-			leg_lift = (push + stand_lift) * smoothstep(0.0, 2.0, velocity.y)
+			stand_lift = _jump_start_stand * (1.0 - push) * (1.0 - 0.6 * push)
+			var retract := 1.0 if _leg_push_speed > 0.0 else smoothstep(0.0, 2.0, velocity.y)
+			leg_lift = (push + stand_lift) * retract
 
 func _update_wall_contacts() -> void:
 	if is_on_wall():
@@ -2706,6 +2766,8 @@ func _step_powered_off(delta: float) -> void:
 func _set_dead_collision(dead: bool) -> void:
 	_wall_normals.clear()
 	_rune_shot_pending = false
+	_leg_push_speed = 0.0
+	_leg_impact = 0.0
 	_jump_start_y = NAN
 	_reset_stand()
 	# A powered-off chassis still blocks traffic until a red card ejects it.
