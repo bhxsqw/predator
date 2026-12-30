@@ -1434,22 +1434,23 @@ func _update_tunnel_fold(delta: float) -> void:
 					tunnel_fold_state = "normal"
 
 func _step_player_builtin_autoaim(delta: float) -> bool:
-	## Smooth Built-in RMB Auto-Aim:
-	## - Sticky target hysteresis (zero rapid flickering between two enemies)
-	## - Non-spinning robots: locks front armor plate center + translation lead + gravity drop
-	## - Spinning robots: smoothly tracks armor-ring center plane (ZERO violent left-right camera whip!)
-	##   and gates LMB fire window onto front-facing armor plates!
-	## - Outpost / vulnerable Base fallback with tangential rotor lead
-	var cam_origin: Vector3 = aim_cam_anchor.global_position if is_instance_valid(aim_cam_anchor) else muzzle_node.global_position
-	var muzzle_pos: Vector3 = muzzle_node.global_position
-	var aim_fwd: Vector3 = (-gimbal_pitch_node.global_transform.basis.z).normalized()
+	# In perspective, distance from the screen centre increases monotonically
+	# with the angle to the camera axis. Compare the same cosine for every
+	# target, before lead or drop. Cover and protection only affect impacts.
+	var view: Node3D = aim_cam_anchor
+	if cam_tpv.current:
+		view = cam_tpv
+	elif cam_fpv.current and is_processing():
+		view = cam_fpv
+	var cam_origin := view.global_position
+	var aim_fwd := -view.global_basis.z.normalized()
+	var muzzle_pos := muzzle_node.global_position
 	var best_pt := Vector3.ZERO
-	var best_score := 999.0
+	var best_score := cos(deg_to_rad(38.0))
 	var best_id := ""
 	var best_fire_window := true
-	var found := false
 	var bullet_spd := maxf(10.0, float(spec["bullet_speed"]))
-	var space := get_world_3d().direct_space_state
+	_player_builtin_aim_locked = false
 	_player_rune_aim_active = false
 
 	# Selecting Q never redirects the sight to a vehicle between lit blades.
@@ -1468,139 +1469,103 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 		gimbal_pitch_rate = 0.0
 		return false
 
-	# 1. Scan all alive, non-invulnerable enemy robots (up to 5.5m, +-38 deg cone)
 	for other in MatchRules.get_all_robots():
-		if not is_instance_valid(other) or not other.is_alive or other.team == team or other.invuln_timer > 0.0:
+		if not is_instance_valid(other) or not other.is_alive or other.team == team:
 			continue
-		var r_center: Vector3 = other.global_position
-		var best_plate_pt := Vector3.ZERO
-		var best_plate_dot := -1.0
-		var best_plate_found := false
-		var avg_plate_y := r_center.y + 0.14
-		var plate_y_sum := 0.0
-		var plate_cnt := 0
+		var center: Vector3 = other.global_position
+		var spinning: bool = other.spin_top_enabled
+		var height := 0.0
+		var count := 0
+		var facing := -1.0
+		var plate_score := -1.0
+		var point := Vector3.ZERO
 		for plate in other.armor_plates:
 			if not is_instance_valid(plate):
 				continue
-			var pp: Vector3 = plate.global_position
-			plate_y_sum += pp.y
-			plate_cnt += 1
-			var outward := Vector3(pp.x - r_center.x, 0.0, pp.z - r_center.z)
-			if outward.length_squared() < 1e-4:
-				continue
-			var to_me := Vector3(cam_origin.x - pp.x, 0.0, cam_origin.z - pp.z)
-			if to_me.length_squared() < 1e-4:
-				continue
-			var face_dot: float = outward.normalized().dot(to_me.normalized())
-			if face_dot > 0.22 and face_dot > best_plate_dot:
-				best_plate_dot = face_dot
-				best_plate_pt = pp
-				best_plate_found = true
-		if plate_cnt > 0:
-			avg_plate_y = plate_y_sum / float(plate_cnt)
-		if not best_plate_found:
+			var pt: Vector3 = plate.global_position
+			height += pt.y
+			count += 1
+			var outward := Vector2(pt.x - center.x, pt.z - center.z).normalized()
+			var to_me := Vector2(cam_origin.x - pt.x, cam_origin.z - pt.z).normalized()
+			var face := outward.dot(to_me)
+			facing = maxf(facing, face)
+			if face > 0.22:
+				var score := aim_fwd.dot(cam_origin.direction_to(pt))
+				if score > plate_score:
+					plate_score = score
+					point = pt
+		if facing <= 0.22:
 			continue
-		# Anti-spin smooth target point: track armor-ring center plane when enemy is spinning (zero camera whip!),
-		# or direct front armor plate center when enemy is not spinning.
-		var is_spin: bool = bool(other.spin_top_enabled)
-		var base_aim_pt: Vector3 = Vector3(r_center.x, avg_plate_y, r_center.z) if is_spin else best_plate_pt
-		var dv: Vector3 = base_aim_pt - cam_origin
-		var dist: float = dv.length()
-		if dist < 0.40 or dist > 5.5:
+		# Keep tracking the centre of a spinning armor ring between plates.
+		if spinning:
+			point = Vector3(center.x, height / count, center.z)
+			plate_score = aim_fwd.dot(cam_origin.direction_to(point))
+		var dist := muzzle_pos.distance_to(point)
+		if plate_score <= best_score or dist > 15.0:
 			continue
-		var ang: float = acos(clampf(aim_fwd.dot(dv / dist), -1.0, 1.0))
-		if ang > deg_to_rad(38.0):
+		best_score = plate_score
+		best_id = other.robot_id
+		var tof := minf(Ballistics.flight_time(dist, bullet_spd), 0.70)
+		var relative: Vector3 = other.velocity - velocity * 0.75
+		relative.y = 0.0
+		best_pt = point + relative * tof
+		best_fire_window = not spinning or facing >= 0.68
+
+	var opp := "blue" if team == "red" else "red"
+	var drift := Vector3(velocity.x, 0.0, velocity.z) * 0.75
+	for post_site in [opp, team]:
+		var site: Dictionary = MatchRules.team_state[post_site]
+		if site.outpost_hp <= 0.0 or site.get("outpost_owner", post_site) == team:
 			continue
-		if space != null:
-			var q_los := PhysicsRayQueryParameters3D.create(cam_origin, best_plate_pt, 1)
-			q_los.collide_with_areas = false
-			if not space.intersect_ray(q_los).is_empty():
+		var post: Dictionary = MatchRules.outposts.get(post_site, {})
+		var rotor: Node3D = post.get("rotor")
+		if not is_instance_valid(rotor):
+			continue
+		var center := rotor.global_position
+		var dist := muzzle_pos.distance_to(center)
+		if dist > 15.0:
+			continue
+		var score := -1.0
+		for plate in post.plates:
+			if not is_instance_valid(plate):
 				continue
-		# Sticky hysteresis bonus for currently locked target prevents target-hopping jitter
-		var sticky_bonus: float = -0.22 if (other.robot_id == _player_locked_target_id) else 0.0
-		var score: float = ang + dist * 0.012 + sticky_bonus
-		if score < best_score:
+			var dir := cam_origin.direction_to(plate.global_position)
+			if plate.global_basis.z.dot(-dir) > 0.20:
+				score = maxf(score, aim_fwd.dot(dir))
+		if score <= best_score:
+			continue
+		best_score = score
+		best_id = "outpost:" + post_site
+		var to_me := Vector3(cam_origin.x - center.x, 0.0, cam_origin.z - center.z).normalized()
+		var tof := minf(Ballistics.flight_time(dist, bullet_spd), 0.70)
+		var lead := MatchRules.rotor_speed(post_site) * tof
+		var future_face := -1.0
+		for plate in post.plates:
+			if is_instance_valid(plate):
+				var normal: Vector3 = plate.global_basis.z.rotated(Vector3.UP, lead)
+				var face := normal.dot(to_me)
+				if face > future_face:
+					future_face = face
+					center.y = plate.global_position.y
+		best_pt = center + to_me * 0.2765 - drift * tof
+		best_fire_window = future_face >= 0.82
+
+	if MatchRules.team_state[opp].base_hp > 0.0 and MatchRules.bases.has(opp):
+		for plate in MatchRules.bases[opp].plates:
+			if not is_instance_valid(plate):
+				continue
+			var point: Vector3 = plate.global_position
+			var dir := cam_origin.direction_to(point)
+			var score := aim_fwd.dot(dir)
+			var dist := muzzle_pos.distance_to(point)
+			if score <= best_score or dist > 15.0 or plate.global_basis.z.dot(-dir) < 0.18:
+				continue
 			best_score = score
-			best_id = other.robot_id
-			var tof := minf(Ballistics.flight_time(dist, bullet_spd), 0.70)
-			var ev: Vector3 = other.velocity
-			var rel_v: Vector3 = ev - velocity * 0.75
-			rel_v.y = 0.0
-			best_pt = base_aim_pt + rel_v * tof
-			best_fire_window = (not is_spin) or (best_plate_dot >= 0.68)
-			found = true
+			best_id = "base:" + opp
+			best_pt = point - drift * minf(Ballistics.flight_time(dist, bullet_spd), 0.70)
+			best_fire_window = true
 
-	# 2. Fallback to Enemy Outpost spinning armor plates (with rotor tangential lead!) or vulnerable Base armor plates
-	if not found:
-		var opp := "blue" if team == "red" else "red"
-		# A dart can expose the base while the outpost is still standing. Let
-		# the reticle choose between the two visible structures.
-		var building_angle := INF
-		for post_site in [opp, team]:
-			var site: Dictionary = MatchRules.team_state.get(post_site, {})
-			var post_owner := str(site.get("outpost_owner", post_site))
-			if float(site.get("outpost_hp", 0.0)) > 0.0 and post_owner != team and MatchRules.outposts.has(post_site):
-				var o_info: Dictionary = MatchRules.outposts[post_site]
-				var o_plates: Array = o_info.get("plates", [])
-				var o_root: Node3D = o_info.get("rotor")
-				if is_instance_valid(o_root):
-					var o_ctr: Vector3 = o_root.global_position
-					var dv_o: Vector3 = o_ctr - cam_origin
-					var dist_o: float = dv_o.length()
-					var ang_o: float = acos(clampf(aim_fwd.dot(dv_o / maxf(0.01, dist_o)), -1.0, 1.0))
-					if ang_o < building_angle and dist_o >= 1.6 and dist_o <= 15.0 and ang_o <= deg_to_rad(38.0):
-						var best_op_dot := -1.0
-						var best_op_pt := o_ctr
-						for op in o_plates:
-							if not is_instance_valid(op):
-								continue
-							var pp_o: Vector3 = op.global_position
-							var pn_o: Vector3 = op.global_transform.basis.z.normalized()
-							var fd_o: float = pn_o.dot((cam_origin - pp_o).normalized())
-							if fd_o > best_op_dot:
-								best_op_dot = fd_o
-								best_op_pt = pp_o
-						if best_op_dot > 0.20 and (space == null or space.intersect_ray(PhysicsRayQueryParameters3D.create(cam_origin, best_op_pt, 1)).is_empty()):
-							# Track Outpost rotor front plane smoothly and predict plate rotation over bullet TOF!
-							var to_me_h := Vector3(cam_origin.x - o_ctr.x, 0.0, cam_origin.z - o_ctr.z).normalized()
-							var tof_o := minf(Ballistics.flight_time(dist_o, bullet_spd), 0.70)
-							var lead_angle_o := MatchRules.rotor_speed(post_site) * tof_o
-							var best_fut_dot_o := -1.0
-							for op_f in o_plates:
-								if not is_instance_valid(op_f):
-									continue
-								var pnf: Vector3 = op_f.global_transform.basis.z.normalized().rotated(Vector3.UP, lead_angle_o)
-								var fdf: float = pnf.dot(to_me_h)
-								if fdf > best_fut_dot_o:
-									best_fut_dot_o = fdf
-									o_ctr.y = op_f.global_position.y
-							best_pt = o_ctr + to_me_h * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_o)
-							building_angle = ang_o
-							best_id = "outpost:" + post_site
-							best_fire_window = (best_fut_dot_o >= 0.82)
-							found = true
-		if MatchRules.is_base_vulnerable(opp) and MatchRules.bases.has(opp):
-			var b_plates: Array = MatchRules.bases[opp].get("plates", [])
-			for bp in b_plates:
-				if not is_instance_valid(bp) or not bp.visible or bp.collision_layer != 4:
-					continue
-				var bp_pt: Vector3 = bp.global_position
-				var bpn: Vector3 = bp.global_transform.basis.z.normalized()
-				if bpn.dot((cam_origin - bp_pt).normalized()) < 0.18:
-					continue
-				var dv_b: Vector3 = bp_pt - cam_origin
-				var dist_b: float = dv_b.length()
-				var ang_b: float = acos(clampf(aim_fwd.dot(dv_b / maxf(0.01, dist_b)), -1.0, 1.0))
-				if dist_b <= 15.0 and ang_b <= deg_to_rad(38.0) and ang_b < building_angle:
-					if space == null or space.intersect_ray(PhysicsRayQueryParameters3D.create(cam_origin, bp_pt, 1)).is_empty():
-						building_angle = ang_b
-						var tof_b := minf(Ballistics.flight_time(dist_b, bullet_spd), 0.70)
-						best_pt = bp_pt - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_b)
-						best_id = "base:" + opp
-						best_fire_window = true
-						found = true
-
-	if not found:
+	if best_id.is_empty():
 		_player_locked_target_id = ""
 		_player_aim_fire_window_ok = true
 		gimbal_yaw_rate = lerpf(gimbal_yaw_rate, 0.0, minf(1.0, delta * 14.0))
