@@ -131,6 +131,11 @@ var team_state := {
 }
 
 # 4 Official Territories (5s continuous capture; Outpost rebuilds at 500 HP when flipped or held uncontested!)
+const Contacts = preload("res://scripts/field_contacts.gd")
+var contacts := Contacts.new()
+var _breaches := {}
+var _territory_time := 0.0
+
 var territories := {
 	"red_outpost": {"owner": "red", "progress": 0.0, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["R_OUTPOST", "R_CENTRAL_BUFF"]},
 	"blue_outpost": {"owner": "blue", "progress": 0.0, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["B_OUTPOST", "B_CENTRAL_BUFF"]},
@@ -202,7 +207,15 @@ func reset_match() -> void:
 	territories["blue_outpost"]["owner"] = "blue"
 	territories["red_base"]["owner"] = "red"
 	territories["blue_base"]["owner"] = "blue"
+	contacts = Contacts.new()
+	_breaches.clear()
+	_territory_time = 0.0
+	for r in robots.values():
+		if is_instance_valid(r):
+			r.cards = r.TerrainCards.new()
+			r.clear_crossings()
 	for k in territories.keys():
+		territories[k]["temporary"] = false
 		territories[k]["progress"] = 0.0
 		territories[k]["rebuild_progress"] = 0.0
 		territories[k]["contested"] = false
@@ -216,9 +229,13 @@ func register_robot(robot: Node) -> void:
 	robot.clear_crossings()
 
 func unregister_robot(robot_id: String) -> void:
+	contacts.forget(robot_id)
+	_breaches.erase(robot_id)
 	robots.erase(robot_id)
 
 func clear_robots() -> void:
+	contacts = Contacts.new()
+	_breaches.clear()
 	robots.clear()
 
 func get_all_robots() -> Array:
@@ -256,8 +273,8 @@ func _physics_process(delta: float) -> void:
 	_step_radar_and_info_wave(delta)
 	_step_radar_vuln_and_darts(delta)
 	_step_energy_mechanism()
-	_step_supply_and_outpost_heal(delta)
 	_step_territories(delta)
+	_step_supply_and_outpost_heal(delta)
 	_step_fortress_breach(delta)
 	_step_assembly_penalties(delta)
 
@@ -544,17 +561,19 @@ func _step_radar_and_info_wave(delta: float) -> void:
 			ts["info_wave_snapshot"] = {}
 
 # === Official RMUC 2027 V1.0.0 Zone & Fortress Buff Queries ===
-func on_other_card(robot: Node, p: Vector3) -> bool:
-	# An intervening card invalidates a crossing, even if its bonus is disabled.
-	for blue in [false, true]:
-		var q := GameConfig.Field.side(Vector2(p.x, p.y), blue)
-		if q.distance_to(GameConfig.Field.BASE) <= 2.3 or q.distance_to(GameConfig.Field.FORT) <= 1.28:
-			return true
-		if q.distance_to(GameConfig.Field.VANTAGE) <= 1.65 or q.distance_to(GameConfig.Field.OUTPOST) <= 1.45:
-			return true
-		if GameConfig.Field.touches_assembly(q, Vector2.ZERO, false):
-			return true
-		if robot.global_position.distance_to(GameConfig.get_node_godot_pos("B_SUPPLY" if blue else "R_SUPPLY")) <= 2.4:
+func on_other_card(robot: Node) -> bool:
+	return not contacts.sample(robot).raw.is_empty()
+
+func _key(team: String, kind: String) -> String:
+	return ("R_" if team == "red" else "B_") + kind
+
+func controls_post(team: String, site: String) -> bool:
+	var t: Dictionary = territories[site + "_outpost"]
+	return t.owner == team and not t.get("temporary", false) and team_state[site].outpost_hp > 0.0 and team_state[site].outpost_owner == team
+
+func _at_friendly_post(r: Node) -> bool:
+	for site in ["red", "blue"]:
+		if controls_post(r.team, site) and team_state[site].outpost_buff_disabled_s <= 0 and contacts.active(r, _key(site, "OUTPOST")):
 			return true
 	return false
 
@@ -584,50 +603,26 @@ func get_fortress_cooling_bonus(team: String) -> float:
 	return minf(75.0, floor(base_loss / 80.0))
 
 func is_on_fortress_platform(robot: Node, side_team: String) -> bool:
-	## Official RMUC 2027 Fortress hex platform: outer radius ~1.216m, crown elevation z=0.15m.
-	if not is_instance_valid(robot) or not robot.is_alive or robot.weakened:
-		return false
-	var fpos := GameConfig.get_node_godot_pos("R_FORTRESS" if side_team == "red" else "B_FORTRESS")
-	var horiz := Vector2(robot.global_position.x - fpos.x, robot.global_position.z - fpos.z).length()
-	var rm_z := GameConfig.godot_to_rm(robot.global_position).z
-	return horiz <= 1.28 and rm_z >= 0.08
+	return is_instance_valid(robot) and not robot.weakened and contacts.active(robot, _key(side_team, "FORTRESS"))
 
 func is_at_own_active_fortress(robot: Node) -> bool:
-	if not is_instance_valid(robot) or not is_fortress_active(robot.team):
-		return false
-	return is_on_fortress_platform(robot, robot.team)
+	return is_instance_valid(robot) and is_fortress_active(robot.team) and contacts.claim(robot, _key(robot.team, "FORTRESS"), robots, false)
+
+func _home_base_contact(r: Node) -> bool:
+	return team_state[r.team].base_buff_disabled_s <= 0 and contacts.active(r, _key(r.team, "BASE"))
 
 func is_at_own_base_buff(robot: Node) -> bool:
-	if not is_instance_valid(robot) or not robot.is_alive or robot.weakened:
-		return false
-	if float(team_state.get(robot.team, {}).get("base_buff_disabled_s", 0.0)) > 0.0:
-		return false
-	var bpos := GameConfig.get_node_godot_pos("R_BASE" if robot.team == "red" else "B_BASE")
-	return Vector2(robot.global_position.x - bpos.x, robot.global_position.z - bpos.z).length() <= 2.3
+	return is_instance_valid(robot) and not robot.weakened and _home_base_contact(robot)
 
 func is_at_own_vantage(robot: Node) -> bool:
-	if not is_instance_valid(robot) or not robot.is_alive or robot.weakened:
-		return false
-	if GameConfig.godot_to_rm(robot.global_position).z < 0.65:
-		return false
-	var vpos := GameConfig.get_node_godot_pos("R_VANTAGE" if robot.team == "red" else "B_VANTAGE")
-	return Vector2(robot.global_position.x - vpos.x, robot.global_position.z - vpos.z).length() <= 1.65
+	return is_instance_valid(robot) and not robot.weakened and contacts.active(robot, _key(robot.team, "VANTAGE"))
 
 func is_on_central_highland_deck(robot: Node) -> bool:
-	## Allow for the contact margin on the 300 mm CAD deck.
 	return is_instance_valid(robot) and GameConfig.godot_to_rm(robot.global_position).z >= GameConfig.Field.DECK_HEIGHT - 0.005
 
 func is_at_central_highland_buff(robot: Node) -> bool:
-	## Official Sec 5.6.4.4: 25% defense on Central Highland buff strip (on the deck, <=1.65m, exclusive!).
-	if not is_instance_valid(robot) or not robot.is_alive or robot.weakened or not is_on_central_highland_deck(robot):
-		return false
-	for nid in ["R_CENTRAL_BUFF", "B_CENTRAL_BUFF"]:
-		var npos := GameConfig.get_node_godot_pos(nid)
-		if Vector2(robot.global_position.x - npos.x, robot.global_position.z - npos.z).length() <= 1.65:
-			for other in robots.values():
-				if is_instance_valid(other) and other.is_alive and not other.weakened and is_on_central_highland_deck(other) and other.team != robot.team:
-					if Vector2(other.global_position.x - npos.x, other.global_position.z - npos.z).length() <= 1.65:
-						return false
+	for key in ["R_CENTRAL_BUFF", "B_CENTRAL_BUFF"]:
+		if contacts.claim(robot, key, robots, true):
 			return true
 	return false
 
@@ -643,37 +638,37 @@ func is_breaching_enemy_fortress(robot: Node) -> bool:
 	return is_on_fortress_platform(robot, opp)
 
 func _step_fortress_breach(delta: float) -> void:
-	for team in ["red", "blue"]:
-		var opp := "blue" if team == "red" else "red"
-		var ts: Dictionary = team_state[team]
-		if bool(ts.get("base_armor_open", false)):
+	for ts in team_state.values():
+		ts.fortress_breach_progress = 0.0
+		ts.fortress_breach_retain = 0.0
+	for r in robots.values():
+		if not is_instance_valid(r):
 			continue
-		var can_breach := (elapsed_s >= 180.0) and (str(territories[team + "_outpost"]["owner"]) == opp)
-		var breaching := false
-		if can_breach:
-			for r in robots.values():
-				if is_instance_valid(r) and r.team == opp and is_on_fortress_platform(r, team):
-					breaching = true
-					break
-		if breaching:
-			ts["fortress_breach_retain"] = 0.0
-			ts["fortress_breach_progress"] = float(ts.get("fortress_breach_progress", 0.0)) + delta
-			if float(ts["fortress_breach_progress"]) >= 10.0:
-				ts["fortress_breach_progress"] = 0.0
-				ts["fortress_breach_retain"] = 0.0
-				ts["base_armor_open"] = true
-				var o_lbl := "红方" if opp == "red" else "蓝方"
-				var t_lbl := "红方" if team == "red" else "蓝方"
-				emit_signal("econ_notice", "", "%s连续占领%s堡垒满10s，永久展开基地护甲!" % [o_lbl, t_lbl], true)
+		var site := "blue" if r.team == "red" else "red"
+		var ts: Dictionary = team_state[site]
+		if ts.base_armor_open:
+			_breaches.erase(r.robot_id)
+			continue
+		var clock: Dictionary = _breaches.get(r.robot_id, {"time": 0.0, "pause": 0.0})
+		if is_breaching_enemy_fortress(r):
+			clock.time += delta
+			clock.pause = 0.0
+			if clock.time >= 10.0 - 0.000001:
+				ts.base_armor_open = true
+				ts.fortress_breach_progress = 0.0
+				_breaches.erase(r.robot_id)
+				econ_notice.emit("", "%s 占领堡垒满 10 秒，敌方基地护甲展开" % r.robot_id, true)
+				continue
 		else:
-			# Official RMUC 2027 Sec 5.6.4.9: 3s progress pause/retention on leave/death, then decay at equal rate!
-			if float(ts.get("fortress_breach_progress", 0.0)) > 0.0:
-				var ret_t: float = float(ts.get("fortress_breach_retain", 0.0)) + delta
-				ts["fortress_breach_retain"] = ret_t
-				if ret_t > 3.0:
-					ts["fortress_breach_progress"] = maxf(0.0, float(ts["fortress_breach_progress"]) - delta)
-					if float(ts["fortress_breach_progress"]) <= 0.0:
-						ts["fortress_breach_retain"] = 0.0
+			clock.pause += delta
+			if clock.time == 0.0 or clock.pause > 3.000001:
+				_breaches.erase(r.robot_id)
+				continue
+		_breaches[r.robot_id] = clock
+		# The shared HUD displays the furthest individual progress only.
+		if clock.time > ts.fortress_breach_progress:
+			ts.fortress_breach_progress = clock.time
+			ts.fortress_breach_retain = clock.pause
 
 func is_base_vulnerable(target_team: String) -> bool:
 	## Official RMUC 2027 Sec 5.6.1 / 5.7.3:
@@ -686,26 +681,10 @@ func is_base_vulnerable(target_team: String) -> bool:
 		return false
 	return bool(ts.get("base_armor_open", false))
 
-func is_at_legal_ammo_exchange_zone(robot: Node) -> bool:
-	## Official RMUC 2027 Non-Remote Ammo Purchase Zones: OWN_SUPPLY, OWN_BASE, OWN_VANTAGE, or friendly standing OUTPOST (z>=0.30m).
-	if not is_instance_valid(robot) or not robot.is_alive:
+func is_at_legal_ammo_exchange_zone(r: Node) -> bool:
+	if not is_instance_valid(r) or not r.is_alive or r.weakened:
 		return false
-	var t: String = robot.team
-	var sup_pos := GameConfig.get_node_godot_pos("R_SUPPLY" if t == "red" else "B_SUPPLY")
-	if robot.global_position.distance_to(sup_pos) <= 2.4:
-		return true
-	var base_pos := GameConfig.get_node_godot_pos("R_BASE" if t == "red" else "B_BASE")
-	if float(team_state[t].get("base_buff_disabled_s", 0.0)) <= 0.0 and Vector2(robot.global_position.x - base_pos.x, robot.global_position.z - base_pos.z).length() <= 2.6:
-		return true
-	if is_at_own_vantage(robot):
-		return true
-	if is_on_central_highland_deck(robot):
-		for site_t in ["red", "blue"]:
-			if float(team_state[site_t]["outpost_hp"]) > 0.0 and float(team_state[site_t].get("outpost_buff_disabled_s", 0.0)) <= 0.0 and str(team_state[site_t].get("outpost_owner", site_t)) == t:
-				var out_pos := GameConfig.get_node_godot_pos("R_OUTPOST" if site_t == "red" else "B_OUTPOST")
-				if Vector2(robot.global_position.x - out_pos.x, robot.global_position.z - out_pos.z).length() <= 1.45:
-					return true
-	return false
+	return contacts.active(r, _key(r.team, "SUPPLY")) or _home_base_contact(r) or is_at_own_vantage(r) or _at_friendly_post(r)
 
 func get_buyback_cost(robot: Node = null) -> int:
 	## Official RMUC 2027 Table 5-7: ceil(elapsed / 60) * 80 + level * 20 (Sentry = Lv.1, Infantry = actual level)
@@ -873,26 +852,23 @@ func _step_supply_and_outpost_heal(delta: float) -> void:
 			continue
 		var t: String = r.team
 		var lam := get_logistics_lambda(t)
-		var sup_pos := GameConfig.get_node_godot_pos("R_SUPPLY" if t == "red" else "B_SUPPLY")
-		var base_pos := GameConfig.get_node_godot_pos("R_BASE" if t == "red" else "B_BASE")
-		var at_sup: bool = r.global_position.distance_to(sup_pos) <= 2.4
-		var at_base: bool = Vector2(r.global_position.x - base_pos.x, r.global_position.z - base_pos.z).length() <= 2.3
-		var at_friendly_outpost := false
-		# Strict Central Highland on-deck check (y >= 0.30m, horizontal <= 1.45m) so robots below the cliff NEVER soak Outpost heal/cure!
-		if is_on_central_highland_deck(r):
-			for site_t in ["red", "blue"]:
-				if float(team_state[site_t]["outpost_hp"]) > 0.0 and str(team_state[site_t].get("outpost_owner", site_t)) == t:
-					var out_pos := GameConfig.get_node_godot_pos("R_OUTPOST" if site_t == "red" else "B_OUTPOST")
-					if Vector2(r.global_position.x - out_pos.x, r.global_position.z - out_pos.z).length() <= 1.45:
-						at_friendly_outpost = true
-						break
-
-		# Official RMUC 2027 Sec 5.3.2: Weakened cured upon reaching OWN_SUPPLY, OWN_BASE, or friendly standing OUTPOST!
-		if r.weakened and (at_sup or at_base or at_friendly_outpost):
+		var at_sup := contacts.active(r, _key(t, "SUPPLY"))
+		var at_base := _home_base_contact(r)
+		var at_friendly_outpost := _at_friendly_post(r)
+		if r.weakened and r.buyback_gun_lock_timer <= 0.0 and (at_sup or at_base or at_friendly_outpost):
 			r.weakened = false
 			r.invuln_timer = minf(r.invuln_timer, maxf(0.0, 10.0 - r.weakened_invuln_elapsed))
 			var cure_loc := "补给区" if at_sup else ("基地" if at_base else "友方前哨站")
 			emit_signal("econ_notice", r.robot_id, "已在%s解除虚弱状态！" % cure_loc, true)
+
+		if r.weakened:
+			continue
+		if is_at_own_vantage(r):
+			r.reward_first_card("vantage")
+		if is_fortress_active(t):
+			is_at_own_active_fortress(r)
+		else:
+			contacts.release(_key(t, "FORTRESS"))
 
 		# Official RMUC 2027 Sec 5.4.2: Sentry accrues +100 free allowable ammo per minute claimable at OWN_SUPPLY (Infantry MUST buy with gold!)
 		if r.archetype == "tunnel_sentry":
@@ -911,34 +887,26 @@ func _step_supply_and_outpost_heal(delta: float) -> void:
 					r.sentry_free_ammo_bank -= float(claim)
 					emit_signal("econ_notice", r.robot_id, "哨兵在补给区领取 +%d 发免费允许发弹量" % claim, true)
 		elif at_friendly_outpost:
-			# Official RMUC 2027 FAQ & Sec 5.7.3: uncontested fully-controlled own Outpost heals unless dart-disabled for 30s!
-			var own_out_ter: Dictionary = territories[t + "_outpost"]
-			if float(team_state[t].get("outpost_buff_disabled_s", 0.0)) <= 0.0 and str(own_out_ter.get("owner", "")) == t and not bool(own_out_ter.get("contested", false)):
-				r.hp = minf(r.max_hp, r.hp + r.max_hp * (sup_rate * 0.50) * lam * delta)
+			r.hp = minf(r.max_hp, r.hp + r.max_hp * (sup_rate * 0.50) * lam * delta)
 
 func _step_territories(delta: float) -> void:
+	_territory_time += delta
+	contacts.time_s = maxf(elapsed_s, _territory_time)
 	for tid in territories.keys():
 		var ter: Dictionary = territories[tid]
 		var red_in := false
 		var blue_in := false
-		for nid in ter["nodes"]:
-			var npos := GameConfig.get_node_godot_pos(nid)
-			var n_rm_z: float = GameConfig.godot_to_rm(npos).z
-			var needs_highland: bool = n_rm_z >= GameConfig.Field.DECK_HEIGHT - 0.005
-			var node_rad: float = 1.45 if nid.ends_with("_OUTPOST") else (1.65 if nid.ends_with("_CENTRAL_BUFF") else (1.28 if nid.ends_with("_FORTRESS") else 2.2))
+		for nid in ter.nodes:
 			for r in robots.values():
 				if not is_instance_valid(r) or not r.is_alive or r.weakened:
 					continue
-				var r_rm_z: float = GameConfig.godot_to_rm(r.global_position).z
-				if needs_highland and r_rm_z < GameConfig.Field.DECK_HEIGHT - 0.005:
+				if nid.ends_with("_CENTRAL_BUFF"):
+					if not contacts.claim(r, nid, robots, true):
+						continue
+				elif not contacts.active(r, nid):
 					continue
-				if nid.ends_with("_FORTRESS") and r_rm_z < 0.08:
-					continue
-				if absf(r_rm_z - n_rm_z) > 0.20:
-					continue
-				if Vector2(r.global_position.x - npos.x, r.global_position.z - npos.z).length() <= node_rad:
-					if r.team == "red": red_in = true
-					else: blue_in = true
+				if r.team == "red": red_in = true
+				else: blue_in = true
 		var owner: String = ter["owner"]
 		if red_in and blue_in:
 			ter["contested"] = true
@@ -1173,6 +1141,7 @@ func serialize_match_state(lan := false) -> Dictionary:
 
 func apply_network_match_state(d: Dictionary) -> void:
 	elapsed_s = float(d.get("elapsed_s", elapsed_s))
+	contacts.time_s = elapsed_s
 	match_running = bool(d.get("running", match_running))
 	match_finished = bool(d.get("finished", match_finished))
 	winner_team = str(d.get("winner_team", winner_team))

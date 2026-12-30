@@ -602,6 +602,7 @@ func _update_timers_and_heat(delta: float) -> void:
 	# & Official Table 5-28 normal stance 180s cumulative decay tracking
 	if archetype == "tunnel_sentry":
 		if stance.begins_with("enh_"):
+			normal_stance_used[stance.substr(4)] += delta
 			enh_budgets[stance] = maxf(0.0, float(enh_budgets[stance]) - delta)
 			if float(enh_budgets[stance]) <= 0.0:
 				stance = stance.substr(4) # enh_attack -> attack
@@ -620,14 +621,16 @@ func get_effective_cooling_rate() -> float:
 	var extra_fort_cool := 0.0
 	if MatchRules.is_at_own_active_fortress(self):
 		extra_fort_cool = MatchRules.get_fortress_cooling_bonus(team)
-	var cool_mult := zone_cool
+	var scale := 1.0
 	if archetype == "tunnel_sentry":
-		var st: Dictionary = GameConfig.STANCES.get(stance, GameConfig.STANCES["mobile"])
-		var decayed := is_stance_decayed()
-		var s_cool := float(st["cooling_mult_decayed"] if decayed else st["cooling_mult"])
-		# Penalty stances (1/3 cooling) multiply AFTER external zone cooling; Attack takes max()
-		cool_mult = (zone_cool * s_cool) if s_cool < 1.0 else maxf(zone_cool, s_cool)
-	return cooling_rate * cool_mult + extra_fort_cool
+		var st: Dictionary = GameConfig.STANCES[stance]
+		var stance_rate := float(st["cooling_mult_decayed"] if is_stance_decayed() else st["cooling_mult"])
+		if stance_rate < 1.0:
+			scale = 1.0 / 3.0
+		else:
+			zone_cool = maxf(zone_cool, stance_rate)
+	var rate := maxf(cooling_rate * zone_cool, cooling_rate + extra_fort_cool) * scale
+	return floorf(rate) if archetype == "tunnel_sentry" else rate
 
 func _step_heat_settlement(delta: float) -> void:
 	## Official RMUC 10 Hz Referee Settlement:
@@ -2250,7 +2253,7 @@ func spawn_projectile(spawn_pos: Vector3, vel: Vector3, is_auth: bool) -> void:
 			_muzzle_flash_timer = 0.018
 
 func is_stance_decayed() -> bool:
-	return archetype == "tunnel_sentry" and normal_stance_used.has(stance) and float(normal_stance_used[stance]) >= 180.0
+	return archetype == "tunnel_sentry" and normal_stance_used.has(stance) and float(normal_stance_used[stance]) > 180.0
 
 func _apply_overheat_true_damage(true_dmg: float) -> void:
 	## Official referee overheat HP deduction (bypasses armor defense multipliers; respects respawn invuln).
@@ -2518,6 +2521,7 @@ func eject_from_match() -> void:
 
 func _power_off() -> void:
 	clear_crossings()
+	MatchRules.contacts.forget(robot_id)
 	is_alive = false
 	weakened = false
 	dead_elapsed = 0.0
@@ -2689,7 +2693,7 @@ func _check_tunnel_buff_crossing() -> void:
 		return
 	var p := GameConfig.godot_to_rm(global_position)
 	var card := TerrainCards.detect(p)
-	if card.is_empty() and MatchRules.on_other_card(self, p):
+	if card.is_empty() and MatchRules.on_other_card(self):
 		card = "other"
 	var kind := cards.sample(card, MatchRules.elapsed_s)
 	if kind.is_empty():

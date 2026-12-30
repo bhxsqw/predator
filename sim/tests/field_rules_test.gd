@@ -1,0 +1,49 @@
+extends Node3D
+const Robot = preload("res://scripts/robot_controller.gd")
+var failures := 0
+
+func check(ok: bool, msg: String) -> void:
+	if not ok:
+		failures += 1
+		push_error(msg)
+
+func spawn(id: String, team: String) -> Robot:
+	var r := Robot.new()
+	r.team = team
+	r.robot_id = id
+	add_child(r)
+	r.set_physics_process(false)
+	MatchRules.register_robot(r)
+	return r
+
+func _ready() -> void:
+	MatchRules.set_physics_process(false)
+	MatchRules.reset_match()
+	var a := spawn("a", "red")
+	var b := spawn("b", "red")
+	var c := spawn("c", "blue")
+	a.position = GameConfig.get_node_godot_pos("R_BASE")
+	check(MatchRules.is_at_own_base_buff(a), "Base contact")
+	a.position = GameConfig.rm_to_godot(7, 4)
+	MatchRules._step_territories(1.99)
+	check(MatchRules.is_at_own_base_buff(a) and MatchRules.is_at_legal_ammo_exchange_zone(a), "Leave grace")
+	MatchRules._step_territories(0.01)
+	check(not MatchRules.is_at_own_base_buff(a) and not MatchRules.is_at_legal_ammo_exchange_zone(a), "Expired grace")
+	a.position = GameConfig.rm_to_godot(10.75, 7.5, 0.3)
+	check(MatchRules.is_at_central_highland_buff(a), "Initial highland claim")
+	c.position = a.position
+	check(not MatchRules.is_at_central_highland_buff(c) and MatchRules.is_at_central_highland_buff(a), "Exclusive strip")
+	MatchRules.territories.blue_outpost.owner = "red"
+	MatchRules.elapsed_s = 181.0
+	a.position = GameConfig.get_node_godot_pos("B_FORTRESS")
+	MatchRules._step_fortress_breach(6)
+	a._power_off()
+	b.position = a.position
+	MatchRules._step_fortress_breach(4.1)
+	check(not MatchRules.team_state.blue.base_armor_open, "No fortress relay")
+	check(is_equal_approx(MatchRules.team_state.blue.fortress_breach_progress, 4.1), "Individual fortress progress")
+	MatchRules._step_fortress_breach(5.9)
+	check(MatchRules.team_state.blue.base_armor_open, "Ten seconds on one robot")
+	MatchRules.clear_robots()
+	print("Field rules failures=", failures)
+	get_tree().quit(int(failures > 0))
