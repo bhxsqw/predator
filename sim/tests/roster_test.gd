@@ -68,4 +68,3 @@ func _ready() -> void:
 	_on_leave_lan_room()
 	print("Roster tests complete, failures=", failures)
 	get_tree().quit(0 if failures == 0 else 1)
-
