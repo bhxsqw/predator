@@ -1138,7 +1138,7 @@ func serialize_match_state(lan := false) -> Dictionary:
 		"winner_team": winner_team,
 		"end_reason": end_reason,
 		"teams": teams,
-		"runes": rune_state.duplicate(true),
+		"runes": rune.snapshot_teams(lan),
 		"rune_shaft": rune.shaft.duplicate(),
 		"territories": {
 			"red_outpost": territories["red_outpost"]["owner"],
@@ -1164,7 +1164,7 @@ func apply_network_match_state(d: Dictionary) -> void:
 	if d.has("teams"):
 		team_state = d["teams"]
 	if d.has("runes"):
-		rune.teams = d["runes"]
+		rune.restore_teams(d["runes"])
 	if d.has("rune_shaft"):
 		rune.shaft = d["rune_shaft"]
 		_place_rotor()

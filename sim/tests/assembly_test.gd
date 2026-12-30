@@ -119,6 +119,11 @@ func _check_cards() -> void:
 	var state: Dictionary = decoded[1]
 	check(state.teams.red.ammo_17mm_bought == 100 and not state.teams.red.outpost_ever_destroyed, "Operator team status")
 	check(state.runes.red.initiator == ally.robot_id and state.rune_shaft == MatchRules.rune.shaft, "Live rune in LAN snapshot")
+	var client_rune := MatchRules.Rune.new()
+	client_rune.teams.blue.lit_blades.append(2)
+	client_rune.teams.blue.buff_type = "large"
+	client_rune.restore_teams(state.runes)
+	check(client_rune.teams == MatchRules.rune_state, "LAN frame clears stale blades and buffs")
 	replica.apply_network_state(decoded[0][0])
 	check(replica.ammo_delivery_s == 6.0 and replica.time_since_combat == 8.0, "Operator delivery during penalty")
 	check(replica.penalty.snapshot() == red.penalty.snapshot(), "Referee state in LAN snapshot")

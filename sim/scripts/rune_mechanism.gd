@@ -9,6 +9,14 @@ const EXTRA_TIME := 1.0
 const DURATIONS := [30, 35, 40, 45, 50, 60]
 const MIN_NORMAL_SPEED := 12.0
 const PLATE_RADIUS := 0.150
+const INITIAL_SIDE := {
+	"window_type": "small", "chances": 1, "spent": 0, "large_wins": 0,
+	"operator_until": 0.0, "initiator": "", "targets": [], "lit_blades": [],
+	"lit_count": 0, "next_group": 0.0, "deadline": 0.0, "first_hit": -1,
+	"hits": 0, "ring_total": 0, "buff_type": "", "buff_until": 0.0,
+	"buff_remaining_s": 0.0, "attack": 1.0, "defense": 0.0, "cooling": 1.0,
+	"extra_xp": 0.0,
+}
 
 var teams: Dictionary
 var shaft: Dictionary
@@ -21,16 +29,23 @@ func reset() -> void:
 	_clock = 0.0
 	shaft = {"angle": 0.0, "sign": [-1.0, 1.0].pick_random(), "variable": false,
 		"t": 0.0, "a": 0.0, "w": 1.0}
-	teams = {}
+	teams = {"red": INITIAL_SIDE.duplicate(true), "blue": INITIAL_SIDE.duplicate(true)}
+
+func snapshot_teams(compact: bool) -> Dictionary:
+	var data := teams.duplicate(true)
+	if compact:
+		for team in data:
+			for key in INITIAL_SIDE:
+				if data[team][key] == INITIAL_SIDE[key]:
+					data[team].erase(key)
+	return data
+
+func restore_teams(data: Dictionary) -> void:
+	# Each LAN frame is independent. A cleared target or expired buff
+	# must go back to its initial value even if the previous packet was lost.
 	for team in ["red", "blue"]:
-		teams[team] = {
-			"window_type": "small", "chances": 1, "spent": 0, "large_wins": 0,
-			"operator_until": 0.0, "initiator": "", "targets": [], "lit_blades": [],
-			"lit_count": 0, "next_group": 0.0, "deadline": 0.0, "first_hit": -1,
-			"hits": 0, "ring_total": 0, "buff_type": "", "buff_until": 0.0,
-			"buff_remaining_s": 0.0, "attack": 1.0, "defense": 0.0, "cooling": 1.0,
-			"extra_xp": 0.0,
-		}
+		teams[team] = INITIAL_SIDE.duplicate(true)
+		teams[team].merge(data[team], true)
 
 func can_start(team: String) -> bool:
 	var s: Dictionary = teams[team]
