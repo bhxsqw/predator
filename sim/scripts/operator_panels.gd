@@ -6,7 +6,7 @@ const ENABLED := Color("37ed9b")
 var controls: Actions
 
 func _draw_exchange(r: Node) -> void:
-	if r.archetype == "tunnel_sentry" or not r.is_alive:
+	if not r.is_alive:
 		return
 	var heal := MatchRules.remote_available(r, "remote_heal")
 	var rounds := MatchRules.remote_available(r, "remote_ammo")
@@ -15,7 +15,7 @@ func _draw_exchange(r: Node) -> void:
 		var price := MatchRules.REMOTE_PRICE if ammo else MatchRules.get_remote_heal_cost()
 		art("Supply_PopupBg", 960, 966, 300, 150)
 		label(960, 942, "是否消耗 %d 金币" % price, 17)
-		label(960, 967, "兑换 100 发 17mm 弹丸？" if ammo else "兑换 60% 血量回复？", 17)
+		label(960, 967, "兑换 100 发 17mm 弹丸？" if ammo else "6 秒后回血（受后勤系数影响）？", 17)
 		label(899, 1001, "Y  确定", 16, ENABLED, bold)
 		label(1021, 1001, "N  取消", 16, ALERT, bold)
 		return
@@ -40,7 +40,9 @@ func _draw_exchange(r: Node) -> void:
 		var available := heal or rounds
 		art("exchange_h_able" if available else "exchange_h_unable", 960, 948, 64, 64)
 		label(960, 948, "H", 20, WHITE if available else DIM, bold)
-		if r.ammo_delivery_s > 0:
+		if r.remote_heal_cd > 0:
+			tip = "远程回血  %.1f 秒后生效" % r.remote_heal_cd
+		elif r.ammo_delivery_s > 0:
 			tip = "远程补给  %.1f 秒后生效" % r.ammo_delivery_s
 		elif available:
 			tip = '按 "H" 打开远程兑换面板'
@@ -89,7 +91,7 @@ func _draw_supply(r: Node) -> void:
 		elif int(MatchRules.team_state[r.team].gold) < 10:
 			reason = "金币不足，无法兑换"
 		elif MatchRules.ammo_room(r) < 10:
-			reason = "已达到弹舱或全队兑换上限"
+			reason = "已达到全队兑换上限"
 		label(960, 507, reason, 17, ALERT)
 	art("supply_show2024", 960, 586, 137, 86, color)
 	label(960, 586, str(controls.quantity), 22, color, digits)
@@ -168,7 +170,7 @@ func _draw_scores(player: Node, lineups: Dictionary) -> void:
 			meter(prefix + "blood", x + 160, y, 120, 28, r.hp / r.max_hp)
 			label(x + 160, y + 21, "%d / %d" % [ceili(r.hp), r.max_hp] if r.is_alive else "已阵亡", 12)
 			var known: bool = r.team == player.team or r.is_alive
-			var power := "–" if sentry else str(int(GameConfig.INF_POWER_W[clampi(r.level - 1, 0, 9)]))
+			var power := str(roundi(r.chassis_power_limit()))
 			for stat in [[277, power], [372, roundi(r.heat_limit)], [462, roundi(r.get_effective_cooling_rate())], [552, roundi(r.spec.bullet_speed)]]:
 				label(x + stat[0], y, str(stat[1]) if known else "–", 18, WHITE, digits)
 

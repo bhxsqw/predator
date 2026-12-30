@@ -44,6 +44,23 @@ func _ready() -> void:
 	check(is_equal_approx(MatchRules.team_state.blue.fortress_breach_progress, 4.1), "Individual fortress progress")
 	MatchRules._step_fortress_breach(5.9)
 	check(MatchRules.team_state.blue.base_armor_open, "Ten seconds on one robot")
+	b.hp = 20
+	b.time_since_combat = 7.0
+	MatchRules.operator_action(b, "remote_heal")
+	check(b.hp == 20 and b.remote_heal_cd == 6, "Order is not delivered immediately")
+	b._update_timers_and_heat(5.99)
+	check(b.hp == 20, "No early delivery")
+	b._update_timers_and_heat(0.01)
+	check(b.hp == 110, "Delivery at six seconds")
+	MatchRules.operator_action(b, "remote_heal")
+	var paid: float = MatchRules.team_state.red.gold
+	b._power_off()
+	b.respawn_now(true)
+	b.hp = 60
+	b._update_timers_and_heat(3.0)
+	check(not b.weakened and b.chassis_power_limit() == 120.0, "Buyback locks expire before boost")
+	b._update_timers_and_heat(3.0)
+	check(b.hp == 60 and paid == MatchRules.team_state.red.gold, "Death voids the order without refund")
 	MatchRules.clear_robots()
 	MatchRules.reset_match()
 	MatchRules.destroy_post("blue")

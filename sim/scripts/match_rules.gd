@@ -699,29 +699,28 @@ func get_buyback_cost(robot: Node = null) -> int:
 	return mins * 80 + lv * 20
 
 func get_remote_heal_cost() -> int:
-	var mins := maxi(1, int(ceil(maxf(1.0, elapsed_s) / 60.0)))
-	return 50 + mins * 20
+	return 50 + ceili(20.0 * elapsed_s / 60.0 - 0.000001)
 
 const REMOTE_ROUNDS := 100
-const REMOTE_PRICE := 200
+const REMOTE_PRICE := 150
 
 func ammo_room(r: Node) -> int:
-	var reserved := REMOTE_ROUNDS if r.ammo_delivery_s > 0 else 0
-	return maxi(0, mini(250 - r.ammo - reserved, 1000 - int(team_state[r.team].ammo_17mm_bought)))
+	# Table 5-7 caps paid allowance per team. Reservations are charged at order time.
+	return maxi(0, 1000 - int(team_state[r.team].ammo_17mm_bought))
 
 func supply_limit(r: Node) -> int:
-	if not r.is_alive or r.archetype == "tunnel_sentry" or not is_at_legal_ammo_exchange_zone(r):
+	if not is_at_legal_ammo_exchange_zone(r):
 		return 0
 	var available := mini(ammo_room(r), int(team_state[r.team].gold))
 	return available - available % 10
 
 func remote_available(r: Node, action: String) -> bool:
-	if not r.is_alive or r.archetype == "tunnel_sentry" or r.weakened or r.time_since_combat < 6.0:
+	if not r.is_alive or r.weakened or r.time_since_combat < 6.0:
 		return false
 	var gold := int(team_state[r.team].gold)
 	match action:
 		"remote_heal":
-			return r.hp < r.max_hp and r.remote_heal_cd <= 0 and r.remote_heal_uses < 5 and gold >= get_remote_heal_cost()
+			return r.hp < r.max_hp and r.remote_heal_cd <= 0 and gold >= get_remote_heal_cost()
 		"remote_ammo":
 			return r.ammo_delivery_s <= 0 and ammo_room(r) >= REMOTE_ROUNDS and gold >= REMOTE_PRICE
 	return false
@@ -764,16 +763,8 @@ func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 	var t: String = robot.team
 	if not team_state.has(t):
 		return false
-	if robot.archetype == "tunnel_sentry":
-		emit_signal("econ_notice", robot.robot_id, "哨兵使用免费允许发弹量(每分钟+100，补给区领取)，无需金币买弹", false)
-		return false
 	if not is_at_legal_ammo_exchange_zone(robot):
 		emit_signal("econ_notice", robot.robot_id, "请前往己方补给区/基地/友方前哨站/制高点买弹", false)
-		return false
-	var ammo_cap := 250 - (REMOTE_ROUNDS if robot.ammo_delivery_s > 0 else 0)
-	var need := ammo_cap - int(robot.ammo)
-	if need <= 0:
-		emit_signal("econ_notice", robot.robot_id, "弹舱已满 (%d/%d)" % [int(robot.ammo), ammo_cap], false)
 		return false
 	var bought_so_far: int = int(team_state[t].get("ammo_17mm_bought", 0))
 	var team_cap_rem: int = maxi(0, 1000 - bought_so_far)
@@ -781,7 +772,8 @@ func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 		emit_signal("econ_notice", robot.robot_id, "全队本局 17mm 买弹已达官方上限 (1000发)", false)
 		return false
 	var avail_gold := int(floor(float(team_state[t]["gold"])))
-	var buy_n := mini(team_cap_rem, mini(want_amount, mini(need, avail_gold)))
+	var buy_n := mini(team_cap_rem, mini(want_amount, avail_gold))
+	buy_n -= buy_n % 10
 	if buy_n < 10:
 		emit_signal("econ_notice", robot.robot_id, "金币不足，无法买弹 (当前 %d 金币)" % avail_gold, false)
 		return false
@@ -826,14 +818,7 @@ func try_remote_heal(robot: Node) -> bool:
 	if float(robot.time_since_combat) < 6.0:
 		emit_signal("econ_notice", robot.robot_id, "需脱战 6s 后才可远程补血 (还差 %.1fs)" % (6.0 - float(robot.time_since_combat)), false)
 		return false
-	if robot.hp >= robot.max_hp - 1.0:
-		emit_signal("econ_notice", robot.robot_id, "生命值已满，无需补血", false)
-		return false
-	if robot.remote_heal_uses >= 5:
-		emit_signal("econ_notice", robot.robot_id, "本局远程补血次数已用完 (5/5)", false)
-		return false
-	if robot.remote_heal_cd > 0.0:
-		emit_signal("econ_notice", robot.robot_id, "远程补血冷却中 (%.1fs)" % robot.remote_heal_cd, false)
+	if robot.hp >= robot.max_hp or robot.remote_heal_cd > 0.0:
 		return false
 	var t: String = robot.team
 	var cost := get_remote_heal_cost()
@@ -842,12 +827,9 @@ func try_remote_heal(robot: Node) -> bool:
 		emit_signal("econ_notice", robot.robot_id, "金币不足，远程补血需 %d 金币 (当前 %d)" % [cost, int(avail_gold)], false)
 		return false
 	team_state[t]["gold"] = maxf(0.0, avail_gold - float(cost))
-	var lam := get_logistics_lambda(t)
-	var heal_amt: float = float(robot.max_hp) * 0.60 * lam
-	robot.hp = minf(float(robot.max_hp), float(robot.hp) + heal_amt)
-	robot.remote_heal_cd = 30.0
+	robot.remote_heal_cd = 6.0
 	robot.remote_heal_uses += 1
-	emit_signal("econ_notice", robot.robot_id, "远程补血 +%d HP (λ=%.2f, -%d 金币，剩余 %d 次)" % [int(heal_amt), lam, cost, 5 - robot.remote_heal_uses], true)
+	econ_notice.emit(robot.robot_id, "已支付 %d 金币，6 秒后回血" % cost, true)
 	return true
 
 func _step_supply_and_outpost_heal(delta: float) -> void:
@@ -883,15 +865,15 @@ func _step_supply_and_outpost_heal(delta: float) -> void:
 
 		var sup_rate := 0.25 if (elapsed_s >= 240.0 and float(r.time_since_combat) >= 6.0) else 0.10
 		if at_sup:
-			r.hp = minf(r.max_hp, r.hp + r.max_hp * sup_rate * lam * delta)
-			if r.archetype == "tunnel_sentry" and float(r.sentry_free_ammo_bank) >= 1.0 and int(r.ammo) < 500:
-				var claim := mini(int(floor(float(r.sentry_free_ammo_bank))), 500 - int(r.ammo))
+			r.heal_per_second(r.max_hp * sup_rate * lam, delta)
+			if r.archetype == "tunnel_sentry" and r.sentry_free_ammo_bank >= 1:
+				var claim := floori(r.sentry_free_ammo_bank)
 				if claim > 0:
 					r.ammo = int(r.ammo) + claim
 					r.sentry_free_ammo_bank -= float(claim)
 					emit_signal("econ_notice", r.robot_id, "哨兵在补给区领取 +%d 发免费允许发弹量" % claim, true)
 		elif at_friendly_outpost:
-			r.hp = minf(r.max_hp, r.hp + r.max_hp * (sup_rate * 0.50) * lam * delta)
+			r.heal_per_second(r.max_hp * sup_rate * 0.5 * lam, delta)
 
 # Table 5-21. A building's owner and the controller of its site can differ.
 func _set_control(id: String, owner: String, temporary: bool) -> void:

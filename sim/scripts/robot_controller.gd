@@ -35,7 +35,8 @@ var dead_elapsed: float = 0.0
 var invuln_timer: float = 0.0 # Only granted after respawn, not at match start!
 var buyback_boost_timer: float = 0.0
 var buyback_gun_lock_timer: float = 0.0 # Official RMUC 2027 Table 5-7: 3s invuln after buyback cannot fire!
-var remote_heal_cd: float = 0.0
+var remote_heal_cd: float = 0.0 # Pending delivery, shared with the existing LAN and AI fields.
+var _heal_remainder := 0.0
 var remote_heal_uses: int = 0
 var ammo_delivery_s := 0.0
 var damage_received := 0.0
@@ -545,6 +546,13 @@ func _update_visual_physics_fx(delta: float) -> void:
 	elif is_instance_valid(barrel_visual) and barrel_visual.position.z != 0.0:
 		barrel_visual.position.z = 0.0
 
+func heal_per_second(rate: float, delta: float) -> void:
+	# Round the rate, carry partial ticks so healing is independent of FPS.
+	_heal_remainder += roundf(rate) * delta
+	var whole := floorf(_heal_remainder + 0.000001)
+	hp = minf(max_hp, hp + whole)
+	_heal_remainder = 0.0 if hp >= max_hp else _heal_remainder - whole
+
 func _update_timers_and_heat(delta: float) -> void:
 	if invuln_timer > 0.0:
 		invuln_timer = maxf(0.0, invuln_timer - delta)
@@ -553,11 +561,21 @@ func _update_timers_and_heat(delta: float) -> void:
 		buyback_boost_timer = maxf(0.0, buyback_boost_timer - delta)
 	if buyback_gun_lock_timer > 0.0:
 		buyback_gun_lock_timer = maxf(0.0, buyback_gun_lock_timer - delta)
-	if remote_heal_cd > 0.0:
+		if buyback_gun_lock_timer <= 0.000001:
+			weakened = false
+			buyback_gun_lock_timer = 0.0
+	if remote_heal_cd > 0.0 and MatchRules.match_running:
 		remote_heal_cd = maxf(0.0, remote_heal_cd - delta)
+		if remote_heal_cd <= 0.000001:
+			remote_heal_cd = 0.0
+			if is_alive and MatchRules.is_authority():
+				var gain := minf(max_hp - hp, roundf(max_hp * 0.6 * MatchRules.get_logistics_lambda(team)))
+				hp += gain
+				MatchRules.econ_notice.emit(robot_id, "远程回血已到账  +%d HP" % gain, true)
 	if ammo_delivery_s > 0 and MatchRules.is_authority() and MatchRules.match_running:
 		ammo_delivery_s = maxf(0, ammo_delivery_s - delta)
-		if ammo_delivery_s <= 0:
+		if ammo_delivery_s <= 0.000001:
+			ammo_delivery_s = 0.0
 			ammo += MatchRules.REMOTE_ROUNDS
 			MatchRules.econ_notice.emit(robot_id, "远程补给已到账  +100 发", true)
 	if stance_cd > 0.0:
@@ -2175,7 +2193,7 @@ func _emit_player_fire_hint(msg: String) -> void:
 func try_fire(spread_rad: float = 0.008) -> bool:
 	if not is_alive or fire_cd > 0.0 or MatchRules.match_finished:
 		return false
-	if weakened:
+	if weakened and buyback_gun_lock_timer <= 0.0:
 		_emit_player_fire_hint("虚弱状态禁止开火，请回己方补给区/基地/友方前哨站解除")
 		return false
 	if buyback_gun_lock_timer > 0.0:
@@ -2520,6 +2538,10 @@ func eject_from_match() -> void:
 func _power_off() -> void:
 	clear_crossings()
 	MatchRules.contacts.forget(robot_id)
+	remote_heal_cd = 0.0
+	_heal_remainder = 0.0
+	heat = 0.0
+	overheat_active = false
 	is_alive = false
 	weakened = false
 	dead_elapsed = 0.0
@@ -2530,7 +2552,7 @@ func _power_off() -> void:
 	else:
 		var lam := MatchRules.get_logistics_lambda(team)
 		var raw_respawn := 10.0 + MatchRules.elapsed_s / 10.0 + 20.0 * float(buyback_count)
-		respawn_timer = clampf(roundf(raw_respawn / maxf(0.5, lam)), 10.0, 90.0)
+		respawn_timer = roundf(raw_respawn / lam)
 	velocity = Vector3.ZERO
 	auto_aim_active = false
 	ext_aim_valid = false
@@ -2557,9 +2579,6 @@ func respawn_now(is_buyback: bool = false) -> void:
 func _respawn_in_place(is_buyback: bool = false) -> void:
 	if penalty.ejected:
 		return
-	## Official RMUC 2027 Sec 5.3.2:
-	## - Free respawn: IN-PLACE at 10% HP in Weakened state (30s invuln, gun locked, 0.72x speed; cure at Supply/Base/friendly Outpost!)
-	## - Gold buyback: IN-PLACE at 100% HP, NO Weakened, 3s invuln, 4s 1.35x speed boost!
 	is_alive = true
 	heat = 0.0
 	damage_received = 0.0
@@ -2571,7 +2590,7 @@ func _respawn_in_place(is_buyback: bool = false) -> void:
 	weakened_invuln_elapsed = 0.0
 	if is_buyback:
 		hp = max_hp
-		weakened = false
+		weakened = true
 		invuln_timer = 3.0
 		buyback_gun_lock_timer = 3.0 # Official RMUC 2027 Table 5-7: cannot fire during 3s buyback invuln!
 		buyback_boost_timer = 4.0
@@ -2639,20 +2658,31 @@ func _leg_spin_down_speed_mult() -> float:
 	var ramp_t := clampf((0.35 - leg_spin_down_timer) / 0.35, 0.0, 1.0)
 	return lerpf(0.08, 0.60, ramp_t)
 
+func chassis_power_limit() -> float:
+	var power := float(GameConfig.INF_POWER_W[clampi(level - 1, 0, 9)])
+	if archetype == "tunnel_sentry":
+		power = 100.0
+		if stance == "enh_mobile":
+			power = 200.0
+		elif stance == "mobile":
+			power *= 1.2 if is_stance_decayed() else 1.5
+		else:
+			power *= 0.5
+	return minf(200.0, 2.0 * power) if buyback_boost_timer > 0.0 else power
+
 func _effective_speed() -> float:
 	var spd := base_speed_lv1
 	if archetype != "tunnel_sentry":
-		var pw: float = float(GameConfig.INF_POWER_W[clampi(level - 1, 0, 9)])
-		var p_frac: float = clampf((pw - 60.0) / 40.0, 0.0, 1.0)
+		var pw := chassis_power_limit()
+		var p_frac := maxf(0.0, (pw - 60.0) / 40.0)
 		spd = base_speed_lv1 * (1.0 + 0.24 * p_frac)
-	if weakened:
-		spd *= 0.72
-	elif archetype == "tunnel_sentry":
+	if archetype == "tunnel_sentry":
 		var st: Dictionary = GameConfig.STANCES.get(stance, GameConfig.STANCES["mobile"])
 		var decayed := is_stance_decayed()
 		spd *= float(st["speed_mult_decayed"] if decayed else st["speed_mult"])
-	if buyback_boost_timer > 0.0:
-		spd *= 1.20
+		if buyback_boost_timer > 0.0:
+			var unboosted := (120.0 if decayed else 150.0) if stance == "mobile" else (200.0 if stance == "enh_mobile" else 50.0)
+			spd *= sqrt(chassis_power_limit() / unboosted)
 	# Realistic 4-wheel spin-top power split: translating while spinning loses ~48% linear speed,
 	# and exiting spin-top causes a brief 0.45s translation dip (0.55x -> 1.0x) while wheels re-align.
 	if archetype != "leg_infantry":
@@ -2782,6 +2812,8 @@ func serialize_state() -> Dictionary:
 		state["terrain"] = [crossing_def_timer, tunnel_cooling_timer, active_crossing_types.keys()]
 	if ammo_delivery_s > 0.0:
 		state["delivery"] = ammo_delivery_s
+	if buyback_boost_timer > 0.0:
+		state["boost"] = buyback_boost_timer
 	if remote_heal_cd > 0.0:
 		state["heal_cd"] = remote_heal_cd
 	if remote_heal_uses > 0:
@@ -2819,6 +2851,7 @@ func apply_network_state(d: Dictionary) -> void:
 	active_crossing_types.clear()
 	for kind in terrain[2]:
 		active_crossing_types[kind] = true
+	buyback_boost_timer = float(d.get("boost", 0.0))
 	remote_heal_cd = float(d.get("heal_cd", 0.0))
 	remote_heal_uses = int(d.get("heals", 0))
 	time_since_combat = float(d.get("peace", time_since_combat))
