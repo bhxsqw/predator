@@ -96,8 +96,11 @@ func _setup_environment() -> void:
 	overhead.rotation_degrees = Vector3(-85.0, 25.0, 0.0)
 	overhead.light_color = Color("fffdf9")
 	overhead.light_energy = 0.49
-	overhead.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	overhead.directional_shadow_max_distance = 38.0
+	# The indoor field fits in 34 m. Keep one near cascade for robots and
+	# one for the rest of the arena instead of drawing the same CAD four times.
+	overhead.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	overhead.directional_shadow_split_1 = 0.25
+	overhead.directional_shadow_max_distance = 34.0
 	overhead.shadow_enabled = true
 	overhead.shadow_opacity = 0.48
 	overhead.shadow_blur = 1.35
