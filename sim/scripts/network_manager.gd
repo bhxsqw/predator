@@ -107,7 +107,8 @@ func client_notice(robot_id: String, message: String, ok: bool) -> void:
 	MatchRules.econ_notice.emit(robot_id, message, ok)
 
 @rpc("any_peer", "unreliable_ordered")
-func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy: float, gp: float, stance_str: String, spinning := false) -> void:
+func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy: float, gp: float, stance_str: String,
+		spinning := false, leg_lift := 0.0) -> void:
 	if not multiplayer.is_server():
 		return
 	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
@@ -118,6 +119,8 @@ func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy:
 			if can_drive:
 				r.global_position = pos
 				r.net_target_chassis_yaw = cy
+			if r.cad_rig.leg:
+				r.leg_lift = clampf(leg_lift, 0.0, 1.0) if can_drive and is_finite(leg_lift) else 0.0
 			r.gimbal_yaw = gy
 			r.gimbal_pitch = gp
 			r.stance = stance_str

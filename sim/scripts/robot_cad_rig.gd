@@ -2,8 +2,16 @@ extends RefCounted
 ## Runtime joints of the two SolidWorks assemblies. The player, AI and network
 ## still command an upright sight independently of the spinning chassis.
 
-const LEG_HIP := 0.292
-const LEG_YAW := LEG_HIP + 0.087
+# Vertical hip-to-axle span at the two calf/stop contacts in the 5.4 assembly.
+# The GLB's LegLift preview ends early, at 0.282 m.
+const LEG_MIN := 0.13267128
+const LEG_MAX := 0.327138
+const LEG_TRAVEL := LEG_MAX - LEG_MIN
+const LEG_WHEEL_RADIUS := 0.060
+const LEG_HIP := LEG_MIN + LEG_WHEEL_RADIUS
+const LEG_AXLE := Vector3(0, LEG_WHEEL_RADIUS, -0.003728)
+# Knee to the tie rod's distal pin in the calf's local YZ plane (mate 同心4).
+const LEG_ROD_PIN := Vector2(0.05705254, 0.04712757)
 const GUI_YAW := 0.12951448
 const FOLD_DROP := 0.022
 const GUI_PITCH := Vector3(0.0, 0.22175, -0.10730069)
@@ -18,7 +26,7 @@ const GUI_VIDEO := Vector3(0, 0.058, -0.078)
 const PARK_PITCH := deg_to_rad(-24.8)
 const PARK_HEADING := PI * 0.5 + PARK_PITCH
 const LEG_WHEEL_X := 0.2094
-const LEG_TRACKS := ["UpperL", "LowerL", "CrankL", "TieRodL", "GasBodyL", "GasShaftL"]
+const LEG_JOINTS := ["Upper", "Lower", "Crank", "TieRod", "GasBody", "GasShaft"]
 
 var leg: bool
 var yaw: Node3D
@@ -32,12 +40,9 @@ var _crank: Node3D
 var _link: Node3D
 var _trim := 0.0
 var _last_heading := NAN
-var _extension := 0.0
-var _lift: Animation
-var _height_track: int
-var _rot_tracks := PackedInt32Array()
+var _last_lift := -1.0
+var _calf_angle := 0.0
 var _joints: Array[Node3D] = []
-var _last_height := PackedFloat32Array([-1.0, -1.0])
 var _wheel_phase := PackedFloat32Array()
 var _wheel_rest: Array[Basis] = []
 
@@ -52,15 +57,10 @@ func _init(model: Node3D, is_leg: bool) -> void:
 		yaw = body.get_node("GimbalYaw")
 		pitch = yaw.get_node("GimbalPitch")
 		barrel = pitch.get_node("GimbalHead")
-		_lift = player.get_animation("LegLift")
-		var root := player.get_node(player.root_node)
-		_height_track = _lift.find_track(root.get_path_to(body), Animation.TYPE_POSITION_3D)
+		body.position.y = LEG_HIP
 		for side in ["L", "R"]:
-			for left in LEG_TRACKS:
-				var joint: Node3D = body.find_child(left.trim_suffix("L") + side, true, false)
-				_joints.append(joint)
-				if side == "L":
-					_rot_tracks.append(_lift.find_track(root.get_path_to(joint), Animation.TYPE_ROTATION_3D))
+			for joint in LEG_JOINTS:
+				_joints.append(body.find_child(joint + side, true, false))
 			wheels.append(body.find_child("Wheel" + side, true, false))
 	else:
 		yaw = body.get_node("BigYaw")
@@ -80,7 +80,7 @@ func _init(model: Node3D, is_leg: bool) -> void:
 func update_gimbal(chassis: Node3D, sight: Node3D, elevation: Node3D, fold: float, delta: float) -> void:
 	# Update the physics sight independently of the interpolated camera.
 	if leg:
-		sight.position = chassis.transform * Vector3(0.0, LEG_YAW, 0.0)
+		sight.position = chassis.transform * Vector3(0.0, LEG_HIP + 0.087, 0.0)
 		elevation.position = LEG_PITCH
 	else:
 		var error := angle_difference(chassis.rotation.y, sight.rotation.y)
@@ -117,45 +117,58 @@ func pose_head(chassis: Node3D, sight: Node3D, elevation: float, fold: float) ->
 	var axis := _roll.basis * _small.basis * pitch.basis.z
 	yaw.basis = relative * Basis(Vector3.UP, -atan2(axis.x, axis.z))
 
-func _set_leg(side: int, height: float) -> void:
-	# Invert the monotone extension of LegLift (1.75..3.25 s) using the
-	# imported height samples, so linkages stay closed at intermediate poses.
-	if absf(_last_height[side] - height) < 0.0001:
-		return
-	_last_height[side] = height
-	var lo := _lift.track_find_key(_height_track, 1.75, Animation.FIND_MODE_NEAREST)
-	var hi := _lift.track_find_key(_height_track, 3.25, Animation.FIND_MODE_NEAREST)
-	while hi - lo > 1:
-		var mid := (lo + hi) >> 1
-		if _lift.track_get_key_value(_height_track, mid).y < height:
-			lo = mid
-		else:
-			hi = mid
-	var h0: float = _lift.track_get_key_value(_height_track, lo).y
-	var h1: float = _lift.track_get_key_value(_height_track, hi).y
-	var time := lerpf(_lift.track_get_key_time(_height_track, lo), _lift.track_get_key_time(_height_track, hi),
-		clampf(inverse_lerp(h0, h1, height), 0.0, 1.0))
-	for j in _rot_tracks.size():
-		_joints[side * LEG_TRACKS.size() + j].quaternion = _lift.rotation_track_interpolate(_rot_tracks[j], time)
+static func _yz(node: Node3D) -> Vector2:
+	return Vector2(node.position.y, node.position.z)
 
-func update_drive(chassis: Node3D, velocity: Vector3, grounded: bool, delta: float) -> void:
+static func _joint_at(end: Vector2, first: Vector2, second: Vector2) -> Vector2:
+	# Intersection of the two link circles on the assembled side of the chain.
+	var d2 := end.length_squared()
+	var along := (first.length_squared() - second.length_squared() + d2) / (2.0 * d2)
+	var across := sqrt(maxf(0.0, first.length_squared() / d2 - along * along))
+	return end * along + end.orthogonal() * across
+
+func _set_legs(lift: float) -> void:
+	if _last_lift == lift:
+		return
+	_last_lift = lift
+	# Local translations are the pin offsets in the fully folded assembly.
+	var thigh := _yz(_joints[1])
+	var calf := _yz(wheels[0])
+	var crank := _yz(_joints[3])
+	var rod := thigh + LEG_ROD_PIN - crank
+	var sleeve := _yz(_joints[4])
+	var shaft := _yz(_joints[5])
+	var wheel := Vector2(-lerpf(LEG_MIN, LEG_MAX, lift), thigh.y + calf.y)
+	var knee := _joint_at(wheel, thigh, calf)
+	var upper := thigh.angle_to(knee)
+	_calf_angle = calf.angle_to(wheel - knee)
+	var pin := knee + LEG_ROD_PIN.rotated(_calf_angle)
+	var driver := _joint_at(pin, crank, rod)
+	var drive := crank.angle_to(driver)
+	var spring := knee + shaft.rotated(_calf_angle) - sleeve.rotated(upper)
+	var gas := (thigh + shaft - sleeve).angle_to(spring)
+	var angles := [upper, _calf_angle - upper, drive, rod.angle_to(pin - driver) - drive,
+		gas - upper, gas - _calf_angle]
+	for j in LEG_JOINTS.size():
+		var rotation := Basis(Vector3.RIGHT, angles[j])
+		_joints[j].basis = rotation
+		_joints[LEG_JOINTS.size() + j].basis = rotation
+
+func update_drive(chassis: Node3D, velocity: Vector3, delta: float, lift := 0.0) -> void:
+	if leg:
+		# Lean around the wheel axle so both legs can stay at the lower stop.
+		chassis.position = Basis(Vector3.UP, chassis.rotation.y) * LEG_AXLE - chassis.basis * LEG_AXLE
 	if wheels.is_empty():
 		return
 	var travel := chassis.basis.transposed() * Vector3(velocity.x, 0, velocity.z) * delta
 	var turn := 0.0 if is_nan(_last_heading) else angle_difference(_last_heading, chassis.rotation.y)
 	_last_heading = chassis.rotation.y
 	if leg:
-		var target := 0.047 if velocity.y > 0.6 else (-0.054 if velocity.y > -0.8 else -0.022)
-		_extension = 0.0 if grounded else move_toward(_extension, target, delta * 0.95)
+		_set_legs(clampf(lift, 0.0, 1.0))
 		for i in 2:
 			var x := -LEG_WHEEL_X if i == 0 else LEG_WHEEL_X
-			# Solve the two sides independently under roll. No node scaling.
-			var height := LEG_HIP + _extension + chassis.position.y + chassis.basis.x.y * x
-			_set_leg(i, clampf(height, 0.193, 0.342))
-			var k := i * LEG_TRACKS.size()
-			var axle := _joints[k].rotation.x + _joints[k + 1].rotation.x
-			_wheel_phase[i] = wrapf(_wheel_phase[i] + (travel.z - turn * x) / 0.060, -PI, PI)
-			var spin := Basis(Vector3.RIGHT, _wheel_phase[i] - axle)
+			_wheel_phase[i] = wrapf(_wheel_phase[i] + (travel.z - turn * x) / LEG_WHEEL_RADIUS, -PI, PI)
+			var spin := Basis(Vector3.RIGHT, _wheel_phase[i] - _calf_angle)
 			wheels[i].basis = spin if i == 0 else spin * Basis(Vector3.BACK, PI)
 	elif travel.length_squared() > 1e-12 or absf(turn) > 0.000001:
 		for i in wheels.size():

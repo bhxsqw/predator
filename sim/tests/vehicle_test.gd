@@ -57,12 +57,13 @@ func _ready() -> void:
 		await _armor_strip(red, 0.0)
 		await _armor_strip(blue, 0.35)
 		red[0].visible = true
-		await _shot("uwb", Vector3(3.27, 0.715, 8.45), red[0].position + Vector3(0, 0.48, 0), 28)
+		await _shot("uwb", Vector3(3.27, 0.615, 8.45), red[0].position + Vector3(0, 0.38, 0), 28)
 		red[0].visible = false
 		red[1].visible = true
 		_pose(red[1], 1.0)
 		await _shot("fold", Vector3(5.23, 0.58, 7.92), Vector3(4.1, 0.12, 7.5), 30)
 	_check_spin_and_approach(red[1])
+	await _check_leg_jump(red[0], blue[0])
 	print("Vehicle test ", "FAILED" if failed else "PASSED")
 	get_tree().quit(1 if failed else 0)
 
@@ -70,7 +71,7 @@ func _check_spin_and_approach(car) -> void:
 	# Spin for 60 simulated seconds, then fold without rescaling the joints.
 	for tick in 6000:
 		car._spin_chassis(0.0594)
-		car.cad_rig.update_drive(car.chassis_visual, Vector3.ZERO, true, 0.01)
+		car.cad_rig.update_drive(car.chassis_visual, Vector3.ZERO, 0.01)
 	_pose(car, 0.2)
 	for part in [car.chassis_visual, car.cad_rig.yaw] + car.cad_rig.wheels:
 		var basis: Basis = part.basis
@@ -114,15 +115,83 @@ func _check_vehicle(car, i: int) -> void:
 		check(top < 0.240 and top > 0.22, "Folded tunnel height %s" % top)
 		print(car.robot_id, " folded ", snappedf(top * 1000, 0.01), " mm")
 	else:
-		for offset in [-0.052, -0.017, 0.0]:
-			car.chassis_visual.position.y = offset
-			rig.update_drive(car.chassis_visual, Vector3.FORWARD, true, 0.01)
-			for wheel in rig.wheels:
-				check(absf(wheel.global_position.y - car.position.y - 0.060) < 0.0003, "Leg contact")
-				check(wheel.global_basis.is_conformal(), "Non-circular wheel")
+		check(absf(body.position.y - 0.19267128) < 0.00001, "Hip above the lower stop")
+		_check_linkage(car, body)
+		for lean in [-0.13, 0.13, 0.0]:
+			car.chassis_visual.rotation.x = lean
+			rig.update_drive(car.chassis_visual, Vector3.FORWARD, 0.01)
+			_check_low_legs(car)
 	_pose(car, 0)
 	check(rig.pitch.global_basis.is_equal_approx(car.gimbal_pitch_node.global_basis), "Sight orientation")
 	check(rig.pitch.global_position.distance_to(car.gimbal_pitch_node.global_position) < 0.0001, "Sight position")
+
+func _check_low_legs(car) -> void:
+	var body: Node3D = car.cad_rig.yaw.get_parent()
+	for wheel in car.cad_rig.wheels:
+		check(absf(body.to_local(wheel.global_position).y + 0.13267128) < 0.0001, "Leg above lower stop")
+		check(absf(wheel.global_position.y - car.position.y - 0.060) < 0.0003, "Leg contact")
+		check(wheel.global_basis.is_conformal(), "Non-circular wheel")
+
+func _check_linkage(car, body: Node3D) -> void:
+	# Check the original pins through the extended stroke, including the
+	# last 45 mm of travel beyond the GLB preview.
+	for side in ["L", "R"]:
+		var lower: Node3D = body.find_child("Lower" + side, true, false)
+		var rod: Node3D = body.find_child("TieRod" + side, true, false)
+		var sleeve: Node3D = body.find_child("GasBody" + side, true, false)
+		var shaft: Node3D = body.find_child("GasShaft" + side, true, false)
+		for step in range(20, -1, -1):
+			car.cad_rig.update_drive(car.chassis_visual, Vector3.ZERO, 0.0, step / 20.0)
+			var distal := lower.to_global(Vector3(0.0, 0.05705254, 0.04712757))
+			var gap := rod.to_local(distal) - Vector3(0.0, 0.00107049, 0.15999642)
+			check(Vector2(gap.y, gap.z).length() < 0.00005, "Tie rod detached")
+			var axis := Vector3(0.0, -0.02033936, 0.12957227).normalized()
+			var direction := sleeve.global_position.direction_to(shaft.global_position)
+			check((sleeve.global_basis * axis).dot(direction) > 0.99999, "Sleeve misaligned")
+			check((shaft.global_basis * axis).dot(direction) > 0.99999, "Piston misaligned")
+
+func _check_leg_jump(car, replica) -> void:
+	# Drop to the floor, request a buffered jump, then watch the first contact
+	# and the following suspension ticks. A remote car has no local floor flag.
+	car.position = GameConfig.rm_to_godot(5.0, 6.7, 0.10)
+	car.control_mode = "player"
+	car.block_player_input(true)
+	car.set_physics_process(true)
+	replica.control_mode = "remote"
+	replica.collision_layer = 0
+	for tick in 35:
+		await get_tree().physics_frame
+		_check_low_legs(car)
+	check(car.is_on_floor(), "Leg car failed to reach the ground")
+	var start_y: float = car.position.y
+	replica.position = car.position
+	car._jump_buffer_timer = 0.1
+	var longest := 0.0
+	var landed := false
+	for tick in 65:
+		await get_tree().physics_frame
+		if tick % 4 == 0:
+			replica.apply_network_state(car.serialize_state())
+		replica._interpolate_remote_pose(0.01)
+		replica._record_chassis_visual_pose(0.01)
+		var body: Node3D = car.cad_rig.yaw.get_parent()
+		var length := -body.to_local(car.cad_rig.wheels[0].global_position).y
+		longest = maxf(longest, length)
+		check(length <= 0.32715, "Jump exceeds the calf stop")
+		if not car.is_on_floor() and car.velocity.y > 2.0:
+			var rise: float = car.position.y - start_y
+			check(absf(length - minf(0.13267128 + rise, 0.327138)) < 0.0001, "Tire slipped during push")
+		if car.velocity.y <= 0.0:
+			_check_low_legs(car)
+		check(replica.cad_rig.wheels[0].global_position.y > start_y + 0.059, "Remote wheel below ground")
+		if tick == 8:
+			check(replica.leg_lift > 0.4, "Remote jump pose missing")
+		if car.is_on_floor():
+			landed = longest > 0.327
+			_check_low_legs(replica)
+	car.set_physics_process(false)
+	check(landed and car.is_on_floor(), "Expected a complete jump and landing")
+	print("Vertical hip-to-axle span: 132.67 mm -> %.2f mm -> 132.67 mm" % (longest * 1000.0))
 
 func _check_armor_faces(car, body: MeshInstance3D) -> void:
 	var print_surface := -1
