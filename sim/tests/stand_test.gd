@@ -55,10 +55,21 @@ func _run() -> void:
  Input.flush_buffered_events()
  var saw_step := false
  var climbed := false
+ var command: float = r.gimbal_pitch
+ var nose_down := false
+ var sight_down := 0.0
+ var sight_up := 0.0
  for i in 180:
   await get_tree().physics_frame
+  var sight: float = r.gimbal_pitch_node.rotation.x - command
+  if not saw_step and not r.climbing_step() and r._legs.loading_step:
+   sight_down = minf(sight_down, sight)
+   nose_down = nose_down or r._chassis_visual_physics_rotation.x <= deg_to_rad(-5.5)
   if r.climbing_step():
+   if not saw_step:
+    check(nose_down and sight_down < deg_to_rad(-2.0), "Pull-up started before nose dipped into the step")
    saw_step = true
+   sight_up = maxf(sight_up, sight)
   if saw_step and not r.climbing_step() and not r.stand_high and r.stand_lift < 0.05 and r.position.x > 9.15:
    climbed = true
    break
@@ -68,18 +79,33 @@ func _run() -> void:
  check(saw_step, "forward contact did not trigger leg retraction")
  check(climbed, "stand-high leg car did not pull onto the 200mm step")
  check(r.position.x > 9.15 and r.position.y > 0.12, "car did not reach raised deck")
+ check(sight_up > deg_to_rad(2.0), "Sight did not rebound after loading the step")
  r.toggle_stand()
  for i in 35:
   await get_tree().physics_frame
  check(r.stand_lift > 0.95, "R did not stand again on deck")
+ check(r.gimbal_pitch == command and absf(r.gimbal_pitch_node.rotation.x - command) < deg_to_rad(0.25), "Climb changed mouse pitch")
  var high_y: float = r.gimbal_pitch_node.global_position.y
- r._begin_jump(float(r.spec.jump_velocity), 0.65)
+ var jump := InputEventKey.new()
+ jump.keycode = KEY_SPACE
+ jump.pressed = true
+ Input.parse_input_event(jump)
+ Input.flush_buffered_events()
  var dip := 0.0
+ var took_off := false
  for i in 100:
   await get_tree().physics_frame
-  if r.velocity.y > 0.0:
+  if i == 0:
+   jump.pressed = false
+   Input.parse_input_event(jump)
+   Input.flush_buffered_events()
+  if not r.is_on_floor():
+   took_off = true
+  elif not took_off:
    dip = maxf(dip, high_y - r.gimbal_pitch_node.global_position.y)
- check(dip > 0.02 and dip < 0.04, "stand-high jump did not preload the linkage")
+ check(took_off and r.is_on_floor(), "High-stance jump never completed")
+ check(dip > 0.08 and dip < 0.115, "stand-high jump did not preload the linkage")
  check(r.stand_lift == 0.0 and r.leg_lift == 0.0 and not r.stand_high, "jump did not return to low stop")
+ print("Step sight %.2f to %.2f degrees, jump preload %.3f m" % [rad_to_deg(sight_down), rad_to_deg(sight_up), dip])
  print("Stand checks: failures=%d pos=%s lift=%.3f stand=%.3f" % [failures, r.position, r.leg_lift, r.stand_lift])
  get_tree().quit(1 if failures else 0)

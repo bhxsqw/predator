@@ -174,8 +174,13 @@ func _check_leg_jump(car, replica) -> void:
 	car._jump_buffer_timer = 0.1
 	var longest := 0.0
 	var dip := 0.0
+	var command: float = car.gimbal_pitch
+	var down := 0.0
+	var up := 0.0
+	var airborne := false
 	var landed := false
-	for tick in 65:
+	for tick in 100:
+		var previous_y: float = car.position.y
 		await get_tree().physics_frame
 		if tick % 4 == 0:
 			replica.apply_network_state(car.serialize_state())
@@ -184,24 +189,39 @@ func _check_leg_jump(car, replica) -> void:
 		var body: Node3D = car.cad_rig.yaw.get_parent()
 		var length := -body.to_local(car.cad_rig.wheels[0].global_position).y
 		longest = maxf(longest, length)
-		check(length <= 0.32715, "Jump exceeds the calf stop")
-		if not car.is_on_floor() and car.velocity.y > 2.0:
-			var rise: float = car.position.y - start_y
-			check(absf(length - minf(0.13267128 + rise, 0.327138)) < 0.0001, "Tire slipped during push")
-		if car.velocity.y <= 0.0:
-			_check_low_legs(car)
-		check(replica.cad_rig.wheels[0].global_position.y > start_y + 0.059, "Remote wheel below ground")
-		if tick == 8:
+		check(length >= 0.13266 and length <= 0.32715, "Jump exceeds the calf stop")
+		check(absf(length - (0.13267128 + car.leg_lift * 0.19446672)) < 0.0001, "Linkage differs from physical extension")
+		for wheel in car.cad_rig.wheels:
+			check(absf(wheel.global_position.y - car.position.y - 0.060) < 0.00035, "Tire slipped off collision plane")
+		car._render_player_pose(0.5)
+		var axle_y := lerpf(previous_y, car.position.y, 0.5) + 0.060
+		check(absf(car.cad_rig.wheels[0].global_position.y - axle_y) < 0.00035, "Tire slipped between physics ticks")
+		car._render_player_pose(1.0)
+		check(replica.cad_rig.wheels[0].global_position.y >= replica.position.y + 0.059, "Remote tire below collision plane")
+		check(replica.position.y > start_y - 0.012, "Remote car below ground")
+		if tick == 15:
 			check(replica.leg_lift > 0.4, "Remote jump pose missing")
-		if car.is_on_floor():
-			landed = longest > 0.327
+		check(car.cam_fpv.global_basis.is_equal_approx(car.gimbal_pitch_node.global_basis), "Sight separated from the gun")
+		var sight: float = car.gimbal_pitch_node.rotation.x - command
+		check(is_equal_approx(car.transmitted_pitch(), car.gimbal_pitch_node.rotation.x), "Remote pitch mismatch")
+		if not airborne:
+			down = minf(down, sight)
+			if down < deg_to_rad(-2.0):
+				up = maxf(up, sight)
+			if not car.is_on_floor():
+				airborne = true
+		elif car.is_on_floor():
+			landed = true
 			dip = maxf(dip, -car.chassis_visual.rotation.x)
-			check(car.cam_fpv.global_basis.is_equal_approx(car.gimbal_pitch_node.global_basis), "Impact tilted the sight")
-			_check_low_legs(replica)
 	car.set_physics_process(false)
-	check(landed and car.is_on_floor(), "Expected a complete jump and landing")
+	_check_low_legs(car)
+	_check_low_legs(replica)
+	check(landed and longest > 0.327 and car.is_on_floor(), "Expected a complete jump and landing")
+	check(up > deg_to_rad(2.0), "Jump sight did not dip then rise")
+	check(car.gimbal_pitch == command and absf(car.gimbal_pitch_node.rotation.x - command) < deg_to_rad(0.15), "Jump left a pitch offset")
 	check(dip > deg_to_rad(1.5) and dip < deg_to_rad(4.5), "Landing pitch outside the balancing range")
 	check(absf(car.chassis_visual.rotation.x) < deg_to_rad(0.15), "Landing pitch did not settle")
+	print("Takeoff sight %.2f to %.2f degrees" % [rad_to_deg(down), rad_to_deg(up)])
 	print("Landing pitch %.2f degrees, settled to %.2f" % [rad_to_deg(dip), rad_to_deg(car.chassis_visual.rotation.x)])
 	print("Vertical hip-to-axle span: 132.67 mm -> %.2f mm -> 132.67 mm" % (longest * 1000.0))
 

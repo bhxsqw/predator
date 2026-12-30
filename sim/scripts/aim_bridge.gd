@@ -145,6 +145,7 @@ func _step_shm_pbo_pipeline(delta: float) -> void:
 	var vp_h := float(target_robot.aim_viewport.size.y)
 	var fy := (vp_h * 0.5) / tan(deg_to_rad(cam.fov) * 0.5)
 	var prio: int = target_robot.get_aim_target_priority() if target_robot.has_method("get_aim_target_priority") else 0
+	var body_velocity: Vector3 = target_robot.body_velocity()
 	var meta := PackedFloat64Array([
 		Time.get_unix_time_from_system(),
 		atan2(-cam_fwd.x, -cam_fwd.z),
@@ -152,9 +153,9 @@ func _step_shm_pbo_pipeline(delta: float) -> void:
 		cam.global_position.x,
 		cam.global_position.y,
 		cam.global_position.z,
-		target_robot.velocity.x,
-		target_robot.velocity.y,
-		target_robot.velocity.z,
+		body_velocity.x,
+		body_velocity.y,
+		body_velocity.z,
 		fy,
 		fy,
 		float(target_robot.spec.get("bullet_speed", 25.0)),
@@ -208,7 +209,7 @@ func _step_tcp_exposure_pipeline() -> void:
 	exp_yaw = atan2(-cam_fwd.x, -cam_fwd.z)
 	exp_pitch = asin(clampf(cam_fwd.y, -0.999, 0.999))
 	exp_cam_pos = cam.global_position
-	exp_v_self = target_robot.velocity
+	exp_v_self = target_robot.body_velocity()
 	exp_fy = (vp_h * 0.5) / tan(deg_to_rad(cam.fov) * 0.5)
 	exp_fx = exp_fy
 	exp_v0 = float(target_robot.spec.get("bullet_speed", 25.0))

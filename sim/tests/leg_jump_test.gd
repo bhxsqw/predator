@@ -25,6 +25,7 @@ func _ready() -> void:
 	await _jump(KEY_NONE)
 	await _jump(KEY_S)
 	await _jump(KEY_D)
+	await _jump_onto_step()
 	print("Leg jump checks complete, failures=", failures)
 	get_tree().quit(1 if failures else 0)
 
@@ -77,6 +78,19 @@ func _check_heading() -> void:
 	_check(car.jump_cd == 0.0, "Jumped while reversing in FRONT")
 	_key(KEY_SPACE, false)
 	_key(KEY_S, false)
+	# A quick swipe usually arrives over several ticks. Check both switches,
+	# and reject a jump during the lag before the first switch.
+	var swipe := maxi(2, roundi(0.06 * hz))
+	for turn in 2:
+		for i in swipe:
+			car.apply_mouse_look(Vector2(PI / swipe, 0), 1.0)
+			if i == swipe / 2:
+				_key(KEY_SPACE, true)
+			await get_tree().physics_frame
+			_key(KEY_SPACE, false)
+		for i in roundi(0.2 * hz):
+			await get_tree().physics_frame
+		_check(car.leg_reversed == (turn == 0) and car.jump_cd == 0.0, "Fast turn switched incorrectly or replayed a jump")
 	car.queue_free()
 
 func _jump(air_key: Key) -> void:
@@ -100,36 +114,70 @@ func _jump(air_key: Key) -> void:
 	await get_tree().physics_frame
 	_key(KEY_SPACE, false)
 	_key(KEY_W, false)
-	_check(car.velocity.y > 0.0 and car.velocity.y < 0.6 * car.spec.jump_velocity, "Missing powered push")
+	_check(car.is_on_floor() and car.leg_lift > 0.0 and car.leg_lift < 0.1, "Missing grounded push")
 	if air_key != KEY_NONE:
 		_key(air_key, true)
 	var peak := 0.0
-	var flight := 0.0
-	for i in roundi(0.5 * hz):
+	var body_peak := 0.0
+	var extended := 0.0
+	var takeoff := 0.0
+	var landed := 0.0
+	for i in roundi(0.65 * hz):
 		var incoming := car.velocity
 		await get_tree().physics_frame
+		var elapsed := (i + 2.0) / hz
 		peak = maxf(peak, car.position.y - start.y)
-		if not car.is_on_floor():
+		body_peak = maxf(body_peak, car.position.y - start.y + car.leg_lift * Robot.LegMotion.TRAVEL)
+		if takeoff == 0.0 and car.is_on_floor():
+			extended = maxf(extended, car.leg_lift)
+			_check(absf(car.position.y - start.y) < 0.015, "Tires moved up during extension")
 			continue
-		flight = (i + 2.0) / hz
-		_check(incoming.y < -4.4, "Descent too slow")
-		_check(car.velocity.x > 0.80 * incoming.x and car.velocity.x < 0.92 * incoming.x, "Unexpected speed loss at landing")
-		match air_key:
-			KEY_NONE:
-				_check(incoming.x > 0.95 * speed, "Releasing W braked in midair")
-			KEY_S:
-				_check(incoming.x > 0.68 * speed and incoming.x < 0.9 * speed, "Reverse lost launch momentum or had no effect")
-			KEY_D:
-				_check(incoming.x > 0.8 * speed and incoming.z > 0.1 and incoming.z < 0.45, "Air steering outside correction range")
+		if not car.is_on_floor():
+			if takeoff == 0.0:
+				takeoff = elapsed
+			_check(absf(car.velocity.x - speed) < 0.02 and absf(car.velocity.z) < 0.01, "Airborne drive changed momentum")
+			_check(absf(car.body_velocity().y) < 2.0, "Wheel retraction accelerated the gun")
+			continue
+		landed = elapsed
+		_check(incoming.y < -1.4, "Descent too slow")
+		_check(car.velocity.x > 0.78 * incoming.x and car.velocity.x < 0.90 * incoming.x, "Unexpected speed loss at landing")
+		_check(car.leg_lift > 0.30 and car.leg_lift <= 0.51, "No compression travel at first contact")
 		break
 	if air_key != KEY_NONE:
 		_key(air_key, false)
-	_check(peak > 0.29 and peak < 0.33, "Jump clearance changed")
-	_check(flight >= 0.27 and flight <= 0.31, "Unexpected flight time")
+	var flight := landed - takeoff
+	_check(extended > 0.99 and takeoff >= 0.14 and takeoff < 0.18, "Extension did not finish on the floor")
+	_check(peak > 0.22 and peak < 0.255 and body_peak > 0.24 and body_peak < 0.27, "Jump clearance changed")
+	_check(flight >= 0.26 and flight <= 0.33, "Unexpected flight time")
 	var key_name := "coast" if air_key == KEY_NONE else OS.get_keycode_string(air_key)
 	print("%s, apex %.3f m, flight %.3f s, landing %.2f m/s" % [key_name, peak, flight, car.velocity.x])
-	for i in roundi(0.20 * hz):
+	for i in roundi(0.3 * hz):
+		var extension := car.leg_lift
 		await get_tree().physics_frame
-		_check(car.is_on_floor() and car.leg_lift == 0.0 and car.stand_lift == 0.0, "Legs bounced after impact")
+		_check(car.is_on_floor() and car.leg_lift <= extension and car.stand_lift == car.leg_lift, "Legs bounced after impact")
+	_check(car.leg_lift == 0.0, "Legs did not return to low stance")
 	_check(car.velocity.length() < 0.01, "Chassis kept sliding after braking")
+	car.queue_free()
+
+func _jump_onto_step() -> void:
+	var car := Robot.new()
+	car.archetype = "leg_infantry"
+	car.gimbal_yaw = -PI * 0.5
+	car.position = GameConfig.rm_to_godot(8.0, 7.0, 0.03)
+	add_child(car)
+	var hz := Engine.physics_ticks_per_second
+	for i in roundi(hz * 0.32):
+		await get_tree().physics_frame
+	_key(KEY_W, true)
+	for i in hz:
+		await get_tree().physics_frame
+		if car.position.x > 8.62:
+			break
+	_key(KEY_SPACE, true)
+	for i in roundi(hz * 0.8):
+		await get_tree().physics_frame
+		_check(not car.climbing_step(), "Low jump used standing pull-up")
+	_key(KEY_SPACE, false)
+	_key(KEY_W, false)
+	_check(car.position.x > 9.2 and car.position.y > 0.15 and car.is_on_floor(), "Jump blocked by the riser or repeated on hold")
 	car.queue_free()
