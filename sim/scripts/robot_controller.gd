@@ -3010,6 +3010,7 @@ func serialize_state() -> Dictionary:
 		"bb_lock": buyback_gun_lock_timer,
 		"level": level,
 		"stance": stance,
+		"owner": peer_owner_id,
 	}
 	# Leave room for the live rune and referee data. Missing counters
 	# are reset to zero on every snapshot, including a completed delivery.

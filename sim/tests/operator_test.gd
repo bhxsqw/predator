@@ -225,6 +225,14 @@ func _ready() -> void:
 	_check(settings_layer.visible and not controlled_robot.spin_top_enabled, "Opening settings left spin on")
 	_key(KEY_P)
 	_check(not settings_layer.visible, "P did not close settings")
+	# Esc must exit fullscreen and release the mouse cursor cleanly.
+	AppSettings.fullscreen = true
+	mouse_locked_in_match = true
+	_key(KEY_ESCAPE)
+	_check(not AppSettings.fullscreen and not mouse_locked_in_match, "Esc did not exit fullscreen and release mouse")
+	mouse_locked_in_match = true
+	_key(KEY_ESCAPE)
+	_check(not mouse_locked_in_match, "Esc did not release mouse when windowed")
 	_key(KEY_TAB)
 	_check(controls.scores and controlled_robot == MatchRules.robots.blue_tunnel_1, "Tab changed seats")
 	await _frame("scores")

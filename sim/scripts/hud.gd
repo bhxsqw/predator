@@ -20,6 +20,7 @@ const MAP_COLORS := {
 	"fortress": Color("698795"), "road": Color("415865"), "vantage": Color("6b8494"),
 }
 const OperatorHUD = preload("res://scripts/operator_hud.gd")
+const RefereePanel = preload("res://scripts/referee_panel.gd")
 const TACTICAL_LABELS := {
 	"auto": "自动",
 	"balanced": "均衡",
@@ -35,7 +36,7 @@ const HELP_ROWS := [
 	["1–6", "哨兵姿态", "F8 / V", "换车 / 视角"],
 	["F3 / F4", "观战 / 节点", "F5", "再来一局"],
 	["F6 / F7", "己/敌战术", "按住 F12", "操作手帮助"],
-	["Esc", "释放鼠标", "P / F11", "设置 / 全屏"],
+	["Esc", "退全屏/释鼠标", "P / F11", "设置 / 全屏"],
 ]
 
 var controlled_robot: Node = null:
@@ -57,6 +58,11 @@ var is_ob_mode := false:
 		is_ob_mode = observing
 		if is_node_ready():
 			_apply_mode()
+var is_referee_mode := false:
+	set(enabled):
+		is_referee_mode = enabled
+		if is_node_ready():
+			_apply_mode()
 var waiting_team := "red"
 var _ob_help := true
 var hit_flash_timer: float = 0.0
@@ -76,6 +82,7 @@ var toast_ctrl: Control
 var help_panel: Control
 var minimap_ctrl: Control
 var map_background: Control
+var referee_panel: Control
 
 var regular := SystemFont.new()
 var bold := SystemFont.new()
@@ -140,6 +147,10 @@ func _ready() -> void:
 	toast_ctrl = _control("EconToast", Vector2(0.5, 0), Rect2(-250, 114, 500, 40), _draw_toast)
 	penalty_ctrl = _control("Referee", Vector2.ZERO, Rect2(), _draw_penalty)
 	penalty_ctrl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	referee_panel = RefereePanel.new()
+	referee_panel.name = "RefereeConsole"
+	referee_panel.visible = false
+	add_child(referee_panel)
 	get_viewport().size_changed.connect(_layout)
 	_apply_mode()
 	MatchRules.hit_event.connect(_on_hit_event)
@@ -154,15 +165,19 @@ func _on_hit_event(target_id: String, attacker_id: String, dmg: float, target_ty
 			operator.register_kill(target)
 		operator.queue_redraw()
 
-func begin_match(robot: Node, observing: bool, team := "red") -> void:
+func begin_match(robot: Node, observing: bool, team := "red", referee := false) -> void:
 	waiting_team = team
 	operator.reset_vehicle()
 	operator.system_messages.clear()
-	_ob_help = true
+	_ob_help = not referee
 	toast_timer = 0.0
 	toast_ctrl.queue_redraw()
 	controlled_robot = robot
+	is_referee_mode = referee
 	is_ob_mode = observing
+	if is_instance_valid(referee_panel):
+		referee_panel.set_active_camera_id("")
+		referee_panel.refresh_now()
 	visible = true
 
 func _on_econ_notice(rid: String, msg: String, ok: bool) -> void:
@@ -194,10 +209,12 @@ func _apply_mode() -> void:
 	operator.visible = not is_ob_mode
 	for panel in [score, status, perf_ctrl, tactic_ctrl]:
 		panel.visible = is_ob_mode
-	help_panel.visible = is_ob_mode and _ob_help
+	help_panel.visible = is_ob_mode and _ob_help and not is_referee_mode
 	map_background.visible = is_ob_mode
 	minimap_ctrl.visible = is_ob_mode
 	toast_ctrl.visible = is_ob_mode
+	if is_instance_valid(referee_panel):
+		referee_panel.visible = is_ob_mode and is_referee_mode
 	toast_ctrl.queue_redraw()
 	_layout()
 	status.queue_redraw()
@@ -452,6 +469,13 @@ func _draw_score() -> void:
 	_center(score, 256.0, 79.0, 320.0, alert_txt, 13, alert_col, alert_col != MUTED)
 
 func _draw_status() -> void:
+	if is_referee_mode:
+		status.draw_style_box(_panel_style, Rect2(0, 114, 424, 86))
+		_text(status, 18, 146, "裁判导播视角", 20, TEXT, true)
+		_draw_pill(status, Rect2(148, 128, 54, 22), Color("ffdb6928"), Color("ffdb6999"), 4)
+		_center(status, 148, 144, 54, "REF", 13, Color("ffdb69"), true)
+		_text(status, 18, 178, "右键拖动转向  ·  WASD/EC 漫游  ·  0/1-6 跟随  ·  P 设置", 13, MUTED)
+		return
 	status.draw_style_box(_panel_style, Rect2(0, 114, 392, 86))
 	_text(status, 18, 146, "自由观战视角", 20, TEXT, true)
 	_draw_pill(status, Rect2(148, 128, 46, 22), Color(MINT, 0.16), Color(MINT, 0.5), 4)

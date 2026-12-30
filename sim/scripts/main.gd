@@ -26,6 +26,7 @@ var chk_rl: CheckBox
 var chk_aim: CheckBox
 var chk_fpv: CheckBox
 var chk_fullscreen: CheckBox
+var chk_auto_darts: CheckBox
 var slider_hit_rate: HSlider
 var lbl_hit_rate: Label
 var slider_sens: HSlider
@@ -36,6 +37,9 @@ var controlled_robot: Node = null
 var local_test_robots: Array = []
 var local_test_idx: int = 0
 var is_ob_mode: bool = false
+var is_referee_mode: bool = false
+var referee_follow_id: String = ""
+var _ref_orbit_drag: bool = false
 var ob_yaw: float = 0.0
 var ob_pitch: float = deg_to_rad(-40.0)
 var client_push_accum: float = 0.0
@@ -57,6 +61,10 @@ func _ready() -> void:
 	NetworkManager.snapshot_received.connect(_on_snapshot_received)
 	NetworkManager.connected_to_host.connect(_on_connected_to_host)
 	NetworkManager.connection_failed_signal.connect(_on_connection_failed)
+	NetworkManager.server_disconnected_signal.connect(_on_server_disconnected)
+	NetworkManager.room_state_updated.connect(_on_room_state_updated)
+	NetworkManager.room_match_started.connect(_on_room_match_started)
+	NetworkManager.room_returned_to_lobby.connect(_on_room_returned_to_lobby)
 
 func _setup_environment() -> void:
 	# Keep subpixel bevels and team markings longer in the player's view.
@@ -163,6 +171,7 @@ func _setup_subsystems() -> void:
 	hud_node.visible = false
 	add_child(hud_node)
 	hud_node.operator.controls = controls
+	hud_node.referee_panel.camera_target_requested.connect(_set_referee_camera_target)
 	controls.panel_changed.connect(_panel_changed)
 	controls.request.connect(_request_econ_action)
 
@@ -191,6 +200,8 @@ func _open_settings() -> void:
 	chk_aim.button_pressed = AppSettings.enable_auto_aim
 	chk_fpv.button_pressed = AppSettings.default_fpv
 	chk_fullscreen.button_pressed = AppSettings.fullscreen
+	if is_instance_valid(chk_auto_darts):
+		chk_auto_darts.button_pressed = AppSettings.auto_darts
 	slider_hit_rate.value = AppSettings.rl_hit_rate
 	lbl_hit_rate.text = "哨兵模拟命中率    %d%%" % int(round(AppSettings.rl_hit_rate * 100.0))
 	slider_sens.value = AppSettings.mouse_sensitivity
@@ -205,15 +216,20 @@ func _open_settings() -> void:
 func _close_settings() -> void:
 	settings_layer.visible = false
 	_sync_player_input()
-	if not lobby_layer.visible:
+	if not lobby_layer.visible and not is_referee_mode:
 		mouse_locked_in_match = true
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif is_referee_mode:
+		mouse_locked_in_match = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func _apply_and_close_settings() -> void:
 	AppSettings.enable_rl_bridge = chk_rl.button_pressed
 	AppSettings.enable_auto_aim = chk_aim.button_pressed
 	AppSettings.default_fpv = chk_fpv.button_pressed
 	AppSettings.fullscreen = chk_fullscreen.button_pressed
+	if is_instance_valid(chk_auto_darts):
+		AppSettings.auto_darts = chk_auto_darts.button_pressed
 	AppSettings.rl_hit_rate = slider_hit_rate.value
 	AppSettings.mouse_sensitivity = slider_sens.value
 	if edit_aim_script.text.strip_edges() != "":
@@ -230,6 +246,8 @@ func _apply_and_close_settings() -> void:
 			controlled_robot.set_active_camera(true)
 
 	if not lobby_layer.visible:
+		if not NetworkManager.is_lan_active and not is_referee_mode:
+			MatchRules.dart_control_mode = "auto" if AppSettings.auto_darts else "off"
 		var enemy_col := "blue"
 		if is_instance_valid(controlled_robot):
 			enemy_col = "blue" if controlled_robot.team == "red" else "red"
@@ -241,11 +259,15 @@ func _apply_and_close_settings() -> void:
 func _return_to_lobby() -> void:
 	settings_layer.visible = false
 	mouse_locked_in_match = false
+	is_referee_mode = false
+	referee_follow_id = ""
+	_ref_orbit_drag = false
 	NetworkManager.shutdown()
 	AppSettings.stop_all_bridges()
 	_clear_robots()
 	MatchRules.match_running = false
 	hud_node.visible = false
+	menu.show_room(false)
 	lobby_layer.visible = true
 	menu.preview.make_current()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -256,9 +278,10 @@ func _refresh_lobby_status() -> void:
 		return
 	var rl_txt := "开启" if AppSettings.enable_rl_bridge else "关闭"
 	var aim_txt := "开启" if AppSettings.enable_auto_aim else "关闭"
+	var dart_txt := "开启" if AppSettings.auto_darts else "关闭"
 	menu.operator_tab.text = "第一人称操作" if AppSettings.default_fpv else "第三人称操作"
-	var mode := "自由观战" if menu.observer_tab.button_pressed else menu.operator_tab.text
-	status_lbl.text = "%s   ·   RL 协同决策 %s   ·   外置自瞄 %s" % [mode, rl_txt, aim_txt]
+	var mode := "裁判视角" if (is_instance_valid(menu.referee_tab) and menu.referee_tab.button_pressed) else ("自由观战" if menu.observer_tab.button_pressed else menu.operator_tab.text)
+	status_lbl.text = "%s   ·   RL 协同 %s   ·   外置自瞄 %s   ·   自动飞镖 %s" % [mode, rl_txt, aim_txt, dart_txt]
 
 func _selected_team() -> String:
 	return "red" if team_opt.selected == 0 else "blue"
@@ -293,12 +316,16 @@ func _on_start_singleplayer() -> void:
 	var enemy_col := "blue" if my_team == "red" else "red"
 
 	var sel := _selected_archetype()
+	MatchRules.dart_control_mode = "referee" if sel == "referee" else ("auto" if AppSettings.auto_darts else "off")
+	MatchRules.radar_control_mode = "referee" if sel == "referee" else "auto"
 	local_test_idx = menu.selected_seat_index()
-	if sel == "ob":
-		_enter_match(null, true)
+	if sel == "referee":
+		_enter_match(null, true, true)
+	elif sel == "ob":
+		_enter_match(null, true, false)
 	else:
 		_select_local_robot(local_test_robots[local_test_idx])
-		_enter_match(controlled_robot, false)
+		_enter_match(controlled_robot, false, false)
 
 	rl_bridge.enabled = AppSettings.enable_rl_bridge
 	rl_bridge.step_accum = rl_bridge.decision_interval_s
@@ -308,31 +335,12 @@ func _on_start_singleplayer() -> void:
 		rl_bridge._try_connect()
 
 func _on_host_lan() -> void:
-	var err := NetworkManager.host_lan()
+	var err := NetworkManager.host_open_room(_selected_team(), _selected_archetype())
 	if err != OK:
 		status_lbl.text = "创建局域网房间失败 (端口 19826 被占用? err=%d)" % err
 		return
-	_clear_robots()
-	MatchRules.reset_match()
-	local_test_robots.clear()
-
-	var rs := _spawn_robot("red_sentry", "red", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_SUPPLY") + Vector3(0.5, 0.15, 0.0))
-	var bs := _spawn_robot("blue_sentry", "blue", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("B_SUPPLY") + Vector3(-0.5, 0.15, 0.0))
-	rs.rl_hit_rate = AppSettings.rl_hit_rate
-	bs.rl_hit_rate = AppSettings.rl_hit_rate
-
-	var sel := _selected_archetype()
-	var t := _selected_team()
-	if sel == "ob":
-		_enter_match(null, true)
-	else:
-		var spawn_pos := GameConfig.get_node_godot_pos("R_BASE" if t == "red" else "B_BASE") + Vector3(1.5 if t == "red" else -1.5, 0.15, 0.0)
-		var r := _spawn_robot("%s_host_%s" % [t, sel], t, sel, "player", 1, spawn_pos)
-		_select_local_robot(r)
-		_enter_match(r, false)
-
-	rl_bridge.enabled = AppSettings.enable_rl_bridge
-	AppSettings.sync_background_bridges("blue" if t == "red" else "red", true)
+	menu.show_room(true)
+	status_lbl.text = "局域网准备房间已开启 (端口 19826)，等待玩家选车或点击开始比赛"
 
 func _on_join_lan() -> void:
 	var ip := ip_edit.text.strip_edges()
@@ -344,18 +352,125 @@ func _on_join_lan() -> void:
 		status_lbl.text = "连接失败 (err=%d)" % err
 
 func _on_connected_to_host() -> void:
-	status_lbl.text = "已连接局域网房间!"
-	var sel := _selected_archetype()
-	var t := _selected_team()
-	if sel == "ob":
-		_enter_match(null, true)
-	else:
-		NetworkManager.rpc_id(1, "server_request_spawn", t, sel)
-		_enter_match(null, false)
-	AppSettings.sync_background_bridges("blue" if t == "red" else "red", false)
+	menu.show_room(true)
+	status_lbl.text = "已加入联机准备房间，请选择红/蓝方车辆或裁判方"
 
 func _on_connection_failed() -> void:
+	menu.show_room(false)
 	status_lbl.text = "连接局域网房主超时或失败，请检查 IP 与防火墙。"
+
+func _on_server_disconnected() -> void:
+	_return_to_lobby()
+	status_lbl.text = "房主已关闭房间或断开连接。"
+
+func _on_leave_lan_room() -> void:
+	NetworkManager.shutdown()
+	menu.show_room(false)
+	_refresh_lobby_status()
+
+func _on_room_state_updated(members: Dictionary, cfg: Dictionary, _in_progress: bool) -> void:
+	menu.update_room_state(members, cfg, NetworkManager.is_host(), NetworkManager.my_peer_id())
+
+func _on_start_room_match() -> void:
+	NetworkManager.host_start_room_match()
+
+func _on_return_to_room() -> void:
+	settings_layer.visible = false
+	NetworkManager.host_return_room()
+
+func _on_room_returned_to_lobby() -> void:
+	settings_layer.visible = false
+	mouse_locked_in_match = false
+	is_referee_mode = false
+	referee_follow_id = ""
+	_ref_orbit_drag = false
+	AppSettings.stop_all_bridges()
+	_clear_robots()
+	MatchRules.match_running = false
+	hud_node.visible = false
+	lobby_layer.visible = true
+	menu.show_room(true)
+	menu.preview.make_current()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	status_lbl.text = "已返回联机准备房间，可重新选择车辆或裁判席位"
+
+func _on_room_match_started(assignments: Dictionary, cfg: Dictionary) -> void:
+	settings_layer.visible = false
+	menu.show_room(false)
+	_clear_robots()
+	var d_mode := str(cfg.get("dart_mode", "referee"))
+	var r_mode := str(cfg.get("radar_mode", "referee"))
+	var fill_ai := bool(cfg.get("fill_ai", true))
+	var my_peer := NetworkManager.my_peer_id()
+	var my_seat: Dictionary = assignments.get(my_peer, {"team": "ob", "role": "ob"})
+	var my_role := str(my_seat.get("role", "ob"))
+	var my_team := str(my_seat.get("team", "red"))
+
+	if NetworkManager.is_host():
+		MatchRules.reset_match()
+		MatchRules.dart_control_mode = d_mode
+		MatchRules.radar_control_mode = r_mode
+		var seat_peer := {}
+		for pid in assignments:
+			var m: Dictionary = assignments[pid]
+			var r_k := str(m.get("role", ""))
+			var t_k := str(m.get("team", ""))
+			if t_k in ["red", "blue"] and r_k in NetworkManager.VEHICLE_ROLES:
+				seat_peer["%s:%s" % [t_k, r_k]] = int(pid)
+
+		var slot_defs := [
+			["red_leg_1", "red", "leg_infantry", GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, -1.1)],
+			["red_tunnel_1", "red", "tunnel_infantry", GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, 1.1)],
+			["red_sentry", "red", "tunnel_sentry", GameConfig.get_node_godot_pos("R_SUPPLY") + Vector3(0.7, 0.15, -0.6)],
+			["blue_sentry", "blue", "tunnel_sentry", GameConfig.get_node_godot_pos("B_SUPPLY") + Vector3(-0.7, 0.15, 0.6)],
+			["blue_leg_1", "blue", "leg_infantry", GameConfig.get_node_godot_pos("B_BASE") + Vector3(-1.6, 0.15, 1.1)],
+			["blue_tunnel_1", "blue", "tunnel_infantry", GameConfig.get_node_godot_pos("B_BASE") + Vector3(-1.6, 0.15, -1.1)],
+		]
+		var host_robot: Node = null
+		for sdef in slot_defs:
+			var skey := "%s:%s" % [sdef[1], sdef[2]]
+			var owner_pid := int(seat_peer.get(skey, 0))
+			if owner_pid == 0 and not fill_ai:
+				continue
+			var mode := "rl_ai"
+			var peer_id := 1
+			if owner_pid == 1:
+				mode = "player"
+				peer_id = 1
+			elif owner_pid > 1:
+				mode = "remote"
+				peer_id = owner_pid
+			var r := _spawn_robot(sdef[0], sdef[1], sdef[2], mode, peer_id, sdef[3])
+			r.rl_hit_rate = AppSettings.rl_hit_rate
+			if owner_pid == 1:
+				host_robot = r
+
+		if my_role == "referee":
+			_enter_match(null, true, true)
+		elif my_role == "ob" or not is_instance_valid(host_robot):
+			_enter_match(null, true, false)
+		else:
+			_select_local_robot(host_robot)
+			_enter_match(host_robot, false, false)
+
+		rl_bridge.enabled = AppSettings.enable_rl_bridge
+		rl_bridge.step_accum = rl_bridge.decision_interval_s
+		rl_bridge.urgent_pending = true
+		var enemy_col := "blue" if my_team == "red" else "red"
+		AppSettings.sync_background_bridges(enemy_col, true)
+		if rl_bridge.enabled and not rl_bridge.connected:
+			rl_bridge._try_connect()
+	else:
+		MatchRules.dart_control_mode = d_mode
+		MatchRules.radar_control_mode = r_mode
+		if my_role == "referee":
+			_enter_match(null, true, true)
+		elif my_role == "ob":
+			_enter_match(null, true, false)
+		else:
+			_enter_match(null, false, false, my_team)
+		if my_team in ["red", "blue"]:
+			AppSettings.sync_background_bridges("blue" if my_team == "red" else "red", false)
 
 func _on_peer_spawn_requested(peer_id: int, team: String, archetype: String) -> void:
 	# The original random square included the solid base. Use free places
@@ -386,10 +501,11 @@ func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
 		var rid: String = str(rd["id"])
 		seen[rid] = true
 		if not MatchRules.robots.has(rid):
-			var is_mine := rid.contains("_p%d_" % my_peer)
+			var owner_id := int(rd.get("owner", 0))
+			var is_mine := (not is_ob_mode) and (owner_id == my_peer or rid.contains("_p%d_" % my_peer))
 			var p: Array = rd["pos"]
 			var mode := "player" if is_mine else "remote"
-			var r := _spawn_robot(rid, str(rd["team"]), str(rd["archetype"]), mode, my_peer if is_mine else 1, Vector3(float(p[0]), float(p[1]), float(p[2])))
+			var r := _spawn_robot(rid, str(rd["team"]), str(rd["archetype"]), mode, my_peer if is_mine else maxi(1, owner_id), Vector3(float(p[0]), float(p[1]), float(p[2])))
 			if is_mine and controlled_robot == null:
 				_select_local_robot(r)
 				hud_node.controlled_robot = r
@@ -452,20 +568,46 @@ func _select_local_robot(r: Node) -> void:
 		hud_node.controlled_robot = controlled_robot
 		aim_bridge.set_target_robot(controlled_robot)
 
-func _enter_match(robot: Node, ob: bool) -> void:
+func _enter_match(robot: Node, ob: bool, referee := false, team_override := "") -> void:
 	lobby_layer.visible = false
 	settings_layer.visible = false
 	is_ob_mode = ob
+	is_referee_mode = referee
+	referee_follow_id = ""
+	_ref_orbit_drag = false
 	_sync_player_input()
-	hud_node.begin_match(robot, ob, _selected_team())
+	var hud_team := team_override if not team_override.is_empty() else _selected_team()
+	hud_node.begin_match(robot, ob, hud_team, referee)
 	ob_camera.current = ob or not is_instance_valid(robot)
 	if is_instance_valid(robot) and not ob:
 		robot.set_active_camera(true)
-	mouse_locked_in_match = true
-	call_deferred("_capture_mouse_deferred")
+	if referee:
+		mouse_locked_in_match = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	else:
+		mouse_locked_in_match = true
+		call_deferred("_capture_mouse_deferred")
+
+func _set_referee_camera_target(robot_id: String) -> void:
+	if not is_referee_mode:
+		return
+	referee_follow_id = robot_id
+	for r in MatchRules.get_all_robots():
+		if is_instance_valid(r):
+			r.cam_fpv.current = false
+			r.cam_tpv.current = false
+	if robot_id.is_empty() or not MatchRules.robots.has(robot_id) or not is_instance_valid(MatchRules.robots[robot_id]):
+		referee_follow_id = ""
+		ob_camera.current = true
+	else:
+		ob_camera.current = false
+		var target_r: Node = MatchRules.robots[robot_id]
+		target_r.cam_tpv.current = true
+	if is_instance_valid(hud_node.referee_panel):
+		hud_node.referee_panel.set_active_camera_id(referee_follow_id)
 
 func _capture_mouse_deferred() -> void:
-	if not lobby_layer.visible and not settings_layer.visible and not controls.uses_cursor() and _focused:
+	if not lobby_layer.visible and not settings_layer.visible and not is_referee_mode and not controls.uses_cursor() and _focused:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 func _on_focus_lost() -> void:
@@ -480,7 +622,7 @@ func _on_focus_gained() -> void:
 func _panel_changed() -> void:
 	_sync_player_input()
 	if not lobby_layer.visible and not settings_layer.visible and _focused:
-		var capture := mouse_locked_in_match and not controls.uses_cursor()
+		var capture := mouse_locked_in_match and not is_referee_mode and not controls.uses_cursor()
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if capture else Input.MOUSE_MODE_VISIBLE
 	hud_node.operator.queue_redraw()
 
@@ -495,24 +637,42 @@ func _input(event: InputEvent) -> void:
 			controlled_robot.set_player_spin(event.pressed)
 			hud_node.operator.refresh_inputs()
 		return
-	# Global Fullscreen shortcut (F11 or Alt+Enter) works everywhere!
+	# Global Fullscreen (F11 / Alt+Enter) & Esc (exit fullscreen + release mouse) shortcuts work everywhere.
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_F11 or (event.keycode == KEY_ENTER and event.alt_pressed):
+		var key: Key = event.keycode if event.keycode != KEY_NONE else event.physical_keycode
+		if key == KEY_F11 or (key == KEY_ENTER and event.alt_pressed):
 			AppSettings.toggle_fullscreen()
 			if settings_layer.visible:
 				chk_fullscreen.button_pressed = AppSettings.fullscreen
 			get_viewport().set_input_as_handled()
 			return
-		var settings_key: bool = event.keycode == KEY_P and not lobby_layer.visible and not edit_aim_script.has_focus()
-		if settings_key or event.keycode == KEY_F2:
+		if key == KEY_ESCAPE and AppSettings.is_fullscreen():
+			mouse_locked_in_match = false
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			AppSettings.set_fullscreen(false)
+			if is_instance_valid(chk_fullscreen):
+				chk_fullscreen.button_pressed = false
+			if is_instance_valid(controlled_robot) and controlled_robot.control_mode == "player":
+				controlled_robot.set_player_spin(false)
+			_sync_player_input()
+			get_viewport().set_input_as_handled()
+			return
+		var settings_key: bool = key == KEY_P and not lobby_layer.visible and not edit_aim_script.has_focus()
+		if settings_key or key == KEY_F2:
 			if settings_layer.visible:
 				_close_settings()
 			else:
 				_open_settings()
 			return
 		if settings_layer.visible:
-			if event.keycode == KEY_ESCAPE:
+			if key == KEY_ESCAPE:
 				_close_settings()
+				get_viewport().set_input_as_handled()
+			return
+		if lobby_layer.visible and key == KEY_ESCAPE:
+			mouse_locked_in_match = false
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			get_viewport().set_input_as_handled()
 			return
 
 	if lobby_layer.visible or settings_layer.visible or not _focused:
@@ -540,10 +700,14 @@ func _input(event: InputEvent) -> void:
 			controlled_robot.request_rune_shot()
 
 	if event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
+		var match_key: Key = event.keycode if event.keycode != KEY_NONE else event.physical_keycode
+		match match_key:
 			KEY_ESCAPE:
-				mouse_locked_in_match = not mouse_locked_in_match
-				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mouse_locked_in_match else Input.MOUSE_MODE_VISIBLE
+				mouse_locked_in_match = false
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+				if is_instance_valid(controlled_robot) and controlled_robot.control_mode == "player":
+					controlled_robot.set_player_spin(false)
+				get_viewport().set_input_as_handled()
 			KEY_H:
 				if is_ob_mode:
 					hud_node.toggle_help()
@@ -562,6 +726,8 @@ func _input(event: InputEvent) -> void:
 					var opp_t2: String = "blue" if own_t2 == "red" else "red"
 					rl_bridge.cycle_team_tactical_mode(opp_t2)
 			KEY_F3:
+				if is_referee_mode:
+					return
 				controls.reset_vehicle()
 				if is_ob_mode and not is_instance_valid(controlled_robot):
 					if local_test_robots.is_empty():
@@ -591,12 +757,53 @@ func _input(event: InputEvent) -> void:
 				if not is_ob_mode and local_test_robots.size() > 1 and not NetworkManager.is_lan_active:
 					local_test_idx = (local_test_idx + 1) % local_test_robots.size()
 					_select_local_robot(local_test_robots[local_test_idx])
-			KEY_1: _try_stance("mobile")
-			KEY_2: _try_stance("attack")
-			KEY_3: _try_stance("defense")
-			KEY_4: _try_stance("enh_mobile")
-			KEY_5: _try_stance("enh_attack")
-			KEY_6: _try_stance("enh_defense")
+			KEY_F9:
+				if is_referee_mode and is_instance_valid(hud_node.referee_panel):
+					hud_node.referee_panel.toggle_collapsed()
+			KEY_0:
+				if is_referee_mode:
+					_set_referee_camera_target("")
+			KEY_1:
+				if is_referee_mode:
+					_set_referee_camera_target("red_leg_1")
+				else:
+					_try_stance("mobile")
+			KEY_2:
+				if is_referee_mode:
+					_set_referee_camera_target("red_tunnel_1")
+				else:
+					_try_stance("attack")
+			KEY_3:
+				if is_referee_mode:
+					_set_referee_camera_target("red_sentry")
+				else:
+					_try_stance("defense")
+			KEY_4:
+				if is_referee_mode:
+					_set_referee_camera_target("blue_leg_1")
+				else:
+					_try_stance("enh_mobile")
+			KEY_5:
+				if is_referee_mode:
+					_set_referee_camera_target("blue_tunnel_1")
+				else:
+					_try_stance("enh_attack")
+			KEY_6:
+				if is_referee_mode:
+					_set_referee_camera_target("blue_sentry")
+				else:
+					_try_stance("enh_defense")
+
+	if is_referee_mode:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
+			_ref_orbit_drag = event.pressed
+		if event is InputEventMouseMotion and _ref_orbit_drag and referee_follow_id.is_empty():
+			var ref_rel: Vector2 = event.relative
+			if ref_rel.length_squared() > 0.0:
+				ob_yaw -= ref_rel.x * AppSettings.mouse_sensitivity
+				ob_pitch = clampf(ob_pitch - ref_rel.y * AppSettings.mouse_sensitivity, deg_to_rad(-85.0), deg_to_rad(85.0))
+				ob_camera.rotation = Vector3(ob_pitch, ob_yaw, 0.0)
+		return
 
 	# Clicking anywhere in match immediately re-locks mouse to gimbal
 	if event is InputEventMouseButton and event.pressed:
@@ -656,6 +863,8 @@ func _step_camera_input(delta: float) -> void:
 			controlled_robot.apply_mouse_look(k_delta, AppSettings.mouse_sensitivity)
 
 	if is_ob_mode or not is_instance_valid(controlled_robot):
+		if is_referee_mode and not referee_follow_id.is_empty():
+			return
 		var ob_spd := 10.0 * delta
 		var basis := ob_camera.global_transform.basis
 		if Input.is_key_pressed(KEY_W): ob_camera.global_position -= basis.z * ob_spd

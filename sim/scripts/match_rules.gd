@@ -14,6 +14,8 @@ var end_reason: String = ""
 var elapsed_s: float = 0.0
 var duration_s: float = 420.0
 var last_periodic_min: int = 0
+var dart_control_mode: String = "auto" # "auto" | "referee" | "off"
+var radar_control_mode: String = "auto" # "auto" | "referee" | "off"
 
 func _make_default_team_state(team_name: String) -> Dictionary:
 	# Correlated Virtual Heavy tiers (Strong = fast + Lv.3-4 cap + reliable; Weak = slow + Lv.1-2 cap + fail-prone)
@@ -66,7 +68,7 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 		"radar_vuln_enabled": true,
 		"radar_mark_prog": 0.0, "radar_dbl_charges": 0, "radar_dbl_total_earned": 0,
 		"radar_dbl_active_s": 0.0,
-		"dart_enabled": true, "dart_accuracy": randf_range(0.68, 0.90),
+		"dart_enabled": true, "dart_accuracy": randf_range(0.32, 0.52),
 		"dart_ammo_rem": 4, "dart_cur_win": -1,
 		# Fully open times include the seven-second gate travel. Virtual commander
 		# schedules one opening after each grant at seconds 30 and 240.
@@ -151,6 +153,8 @@ func reset_match() -> void:
 	match_finished = false
 	winner_team = ""
 	end_reason = ""
+	dart_control_mode = "auto"
+	radar_control_mode = "auto"
 	team_state = {
 		"red": _make_default_team_state("red"),
 		"blue": _make_default_team_state("blue"),
@@ -355,7 +359,7 @@ func _step_radar_vuln_and_darts(delta: float) -> void:
 			if r.radar_progress >= 100.0:
 				marked = true
 		# A second with multiple marked opponents counts only once.
-		if ts.radar_on and ts.radar_vuln_enabled and marked:
+		if radar_control_mode == "auto" and ts.radar_on and ts.radar_vuln_enabled and marked:
 			if ts.radar_dbl_total_earned < 2:
 				ts.radar_mark_prog += delta
 				if ts.radar_mark_prog >= 60.0 - 0.000001:
@@ -366,7 +370,7 @@ func _step_radar_vuln_and_darts(delta: float) -> void:
 				ts.radar_dbl_charges -= 1
 				ts.radar_dbl_active_s = 30.0
 				econ_notice.emit("", "%s 方雷达标记易伤翻倍 30 秒" % team, true)
-		if ts.dart_enabled and ts.dart_ammo_rem > 0:
+		if dart_control_mode == "auto" and ts.dart_enabled and ts.dart_ammo_rem > 0:
 			_step_virtual_darts(team, delta)
 
 func _step_virtual_darts(team: String, delta: float) -> void:
@@ -468,6 +472,109 @@ func dart_hit(team: String, target: String) -> bool:
 
 func buffs_suspended(team: String) -> bool:
 	return team_state[team].get("jam_until", 0.0) > elapsed_s
+
+# === Authoritative Referee System Controls (Single-Player & LAN Host) ===
+func referee_set_modes(dart_mode: String, radar_mode: String) -> void:
+	if not is_authority():
+		return
+	if dart_mode in ["auto", "referee", "off"]:
+		dart_control_mode = dart_mode
+	if radar_mode in ["auto", "referee", "off"]:
+		radar_control_mode = radar_mode
+	var d_lbl := str({"auto": "自动模拟", "referee": "裁判手动", "off": "已关闭"}.get(dart_control_mode, dart_control_mode))
+	var r_lbl := str({"auto": "自动触发", "referee": "裁判手动", "off": "已关闭"}.get(radar_control_mode, radar_control_mode))
+	econ_notice.emit("", "裁判设定：飞镖 [%s] · 雷达易伤 [%s]" % [d_lbl, r_lbl], true)
+
+func referee_fire_dart(team: String, hit: bool, target: String = "auto") -> bool:
+	if not is_authority() or match_finished or not team in ["red", "blue"]:
+		return false
+	var ts: Dictionary = team_state[team]
+	var enemy := "blue" if team == "red" else "red"
+	var other: Dictionary = team_state[enemy]
+	var t_lbl := "红" if team == "red" else "蓝"
+	var rem := int(ts.get("dart_ammo_rem", 0))
+	if rem <= 0:
+		econ_notice.emit("", "%s 方飞镖已耗尽 (0/4)，可点击重装" % t_lbl, false)
+		return false
+	ts["dart_ammo_rem"] = rem - 1
+	var resolved := target
+	if resolved == "auto" or (resolved == "outpost" and (float(other.get("outpost_hp", 0.0)) <= 0.0 or str(other.get("outpost_owner", "")) != enemy)):
+		resolved = "outpost" if (float(other.get("outpost_hp", 0.0)) > 0.0 and str(other.get("outpost_owner", "")) == enemy) else "fixed"
+	if not hit:
+		econ_notice.emit("", "裁判判定：%s 方飞镖未命中脱靶 (余 %d/4)" % [t_lbl, int(ts["dart_ammo_rem"])], false)
+		return true
+	var ok := dart_hit(team, resolved)
+	if not ok and resolved != "fixed":
+		ok = dart_hit(team, "fixed")
+	return ok
+
+func referee_refill_darts(team: String, count: int = 4) -> void:
+	if not is_authority() or not team in ["red", "blue"]:
+		return
+	team_state[team]["dart_ammo_rem"] = clampi(count, 0, 8)
+	var t_lbl := "红" if team == "red" else "蓝"
+	econ_notice.emit("", "裁判重装：%s 方飞镖弹量恢复为 %d 发" % [t_lbl, int(team_state[team]["dart_ammo_rem"])], true)
+
+func referee_trigger_radar_vuln(team: String, duration_s_val: float = 30.0) -> bool:
+	if not is_authority() or match_finished or not team in ["red", "blue"]:
+		return false
+	var ts: Dictionary = team_state[team]
+	ts["radar_dbl_active_s"] = maxf(1.0, duration_s_val)
+	ts["radar_dbl_total_earned"] = mini(9, int(ts.get("radar_dbl_total_earned", 0)) + 1)
+	var t_lbl := "红" if team == "red" else "蓝"
+	var e_lbl := "蓝" if team == "red" else "红"
+	econ_notice.emit("", "裁判开启：%s 方雷达双倍易伤生效 %.0f 秒 (%s方全队易伤)" % [t_lbl, duration_s_val, e_lbl], true)
+	return true
+
+func referee_stop_radar_vuln(team: String) -> void:
+	if not is_authority() or not team in ["red", "blue"]:
+		return
+	team_state[team]["radar_dbl_active_s"] = 0.0
+	var t_lbl := "红" if team == "red" else "蓝"
+	econ_notice.emit("", "裁判结束：%s 方雷达双倍易伤已关闭" % t_lbl, true)
+
+func referee_open_rune(team: String, large: bool = false) -> bool:
+	if not is_authority() or match_finished or not team in ["red", "blue"]:
+		return false
+	var s: Dictionary = rune.teams[team]
+	s.window_type = "large" if large else "small"
+	s.chances = maxi(1, int(s.chances))
+	s.buff_type = ""
+	s.buff_until = 0.0
+	s.buff_remaining_s = 0.0
+	s.operator_until = 0.0
+	var ok := rune.start(team, "referee")
+	if ok:
+		var t_lbl := "红" if team == "red" else "蓝"
+		econ_notice.emit("", "裁判开启：%s 方%s能量机关已点亮 (20 秒)" % [t_lbl, "大" if large else "小"], true)
+	return ok
+
+func referee_toggle_base_armor(team: String) -> void:
+	if not is_authority() or not team in ["red", "blue"]:
+		return
+	var cur := bool(team_state[team].get("base_armor_open", false))
+	team_state[team]["base_armor_open"] = not cur
+	var t_lbl := "红" if team == "red" else "蓝"
+	econ_notice.emit("", "裁判设定：%s 方基地护甲已%s" % [t_lbl, "展开" if not cur else "闭合"], true)
+
+func execute_referee_command(cmd: String, payload: Dictionary = {}) -> void:
+	if not is_authority():
+		return
+	match cmd:
+		"set_modes":
+			referee_set_modes(str(payload.get("dart_mode", dart_control_mode)), str(payload.get("radar_mode", radar_control_mode)))
+		"dart_fire":
+			referee_fire_dart(str(payload.get("team", "red")), bool(payload.get("hit", true)), str(payload.get("target", "auto")))
+		"dart_refill":
+			referee_refill_darts(str(payload.get("team", "red")), int(payload.get("count", 4)))
+		"radar_start":
+			referee_trigger_radar_vuln(str(payload.get("team", "red")), float(payload.get("duration", 30.0)))
+		"radar_stop":
+			referee_stop_radar_vuln(str(payload.get("team", "red")))
+		"rune_open":
+			referee_open_rune(str(payload.get("team", "red")), bool(payload.get("large", false)))
+		"base_armor":
+			referee_toggle_base_armor(str(payload.get("team", "red")))
 
 func is_team_double_vulnerable(target_team: String) -> bool:
 	var opp := "blue" if target_team == "red" else "red"
@@ -1065,6 +1172,7 @@ const LAN_TEAM_FIELDS := [
 	"fortress_breach_progress", "fortress_reserve_used", "gold", "control",
 	"total_damage", "kills", "tech_core_level", "radar_dbl_active_s", "info_wave_fresh",
 	"outpost_ever_destroyed", "ammo_17mm_bought", "jam_until", "dart_blind_s",
+	"dart_ammo_rem", "dart_base_hits", "radar_dbl_charges", "radar_dbl_total_earned",
 ]
 
 func serialize_match_state(lan := false) -> Dictionary:
@@ -1085,6 +1193,8 @@ func serialize_match_state(lan := false) -> Dictionary:
 		"finished": match_finished,
 		"winner_team": winner_team,
 		"end_reason": end_reason,
+		"dart_mode": dart_control_mode,
+		"radar_mode": radar_control_mode,
 		"teams": teams,
 		"runes": rune.snapshot_teams(lan),
 		"rune_shaft": rune.shaft.duplicate(),
@@ -1111,6 +1221,8 @@ func apply_network_match_state(d: Dictionary) -> void:
 	match_finished = bool(d.get("finished", match_finished))
 	winner_team = str(d.get("winner_team", winner_team))
 	end_reason = str(d.get("end_reason", end_reason))
+	dart_control_mode = str(d.get("dart_mode", dart_control_mode))
+	radar_control_mode = str(d.get("radar_mode", radar_control_mode))
 	if d.has("teams"):
 		team_state = d["teams"]
 	if d.has("runes"):

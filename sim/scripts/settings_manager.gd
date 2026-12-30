@@ -11,6 +11,7 @@ var rl_hit_rate: float = 0.42
 var mouse_sensitivity: float = 0.0030
 var default_fpv: bool = true
 var fullscreen: bool = false
+var auto_darts: bool = false
 var rl_python_bin: String = ""
 var aim_python_bin: String = ""
 var aim_script_path: String = ""
@@ -59,6 +60,7 @@ func load_settings() -> void:
 	mouse_sensitivity = float(cfg.get_value("gameplay", "mouse_sensitivity", mouse_sensitivity))
 	default_fpv = bool(cfg.get_value("gameplay", "default_fpv", default_fpv))
 	fullscreen = bool(cfg.get_value("gameplay", "fullscreen", fullscreen))
+	auto_darts = bool(cfg.get_value("gameplay", "auto_darts", auto_darts))
 	apply_window_mode()
 	var saved_aim := str(cfg.get_value("paths", "aim_script_path", ""))
 	if saved_aim != "" and FileAccess.file_exists(saved_aim):
@@ -74,6 +76,7 @@ func save_settings() -> void:
 	cfg.set_value("gameplay", "mouse_sensitivity", mouse_sensitivity)
 	cfg.set_value("gameplay", "default_fpv", default_fpv)
 	cfg.set_value("gameplay", "fullscreen", fullscreen)
+	cfg.set_value("gameplay", "auto_darts", auto_darts)
 	cfg.set_value("paths", "aim_script_path", aim_script_path)
 	cfg.save(CONFIG_PATH)
 	apply_window_mode()
@@ -86,10 +89,19 @@ func apply_window_mode() -> void:
 	if DisplayServer.window_get_mode() != target_mode:
 		DisplayServer.window_set_mode(target_mode)
 
-func toggle_fullscreen() -> void:
-	fullscreen = not fullscreen
+func is_fullscreen() -> bool:
+	if DisplayServer.get_name() == "headless":
+		return fullscreen
+	var mode := DisplayServer.window_get_mode()
+	return fullscreen or mode == DisplayServer.WINDOW_MODE_FULLSCREEN or mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN
+
+func set_fullscreen(enabled: bool) -> void:
+	fullscreen = enabled
 	apply_window_mode()
 	save_settings()
+
+func toggle_fullscreen() -> void:
+	set_fullscreen(not is_fullscreen())
 
 func sync_background_bridges(enemy_color: String = "blue", allow_rl_host: bool = true) -> void:
 	var project_dir := ProjectSettings.globalize_path("res://").rstrip("/")
