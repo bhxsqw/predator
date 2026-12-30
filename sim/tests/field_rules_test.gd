@@ -100,6 +100,17 @@ func _ready() -> void:
 	MatchRules.destroy_post("blue")
 	MatchRules._step_territories(5.0)
 	check(MatchRules.controls_post("blue", "blue"), "Return to original side")
+	MatchRules.destroy_post("blue")
+	MatchRules._step_territories(4.0)
+	var red := spawn("red_attacker", "red")
+	var blue := spawn("blue_holder", "blue")
+	red.position = GameConfig.get_node_godot_pos("B_OUTPOST")
+	blue.position = red.position
+	MatchRules._step_territories(0.1)
+	check(MatchRules.territories.blue_outpost.contested and MatchRules.territories.blue_outpost.progress == 0.0, "Returning holder interrupts absence even during contest")
+	MatchRules.clear_robots()
+	MatchRules._step_territories(1.1)
+	check(MatchRules.team_state.blue.outpost_hp == 0, "Separate absences cannot add up")
 	MatchRules.team_state.blue.tech_core_level = 4
 	MatchRules.dart_hit("red", "random_fixed")
 	check(MatchRules.team_state.blue.base_hp == 9700 and MatchRules.buffs_suspended("blue"), "Dart bypasses defense")

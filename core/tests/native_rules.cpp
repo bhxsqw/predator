@@ -54,6 +54,13 @@ int main(){
   check("destroyed post with original defender 5.5s HP",e.team[1].outpost_hp,0);
   check("defenders do not own rebuilt enemy post",e.post_owner(1),1);
   e=sample();
+  e.team[1].outpost_hp=0;
+  for(int i=0;i<40;i++) e.tick_substep(0.1f);
+  e.rob[1].alive=e.rob[4].alive=true;
+  g_map.zone_bits[1]=g_map.zone_bits[4]=Z_BLUE_OUT;
+  e.tick_substep(0.1f);
+  check("defender returns during contest",e.team[1].out_cap_prog,0);
+  e=sample();
   auto &car=e.rob[1];
   car.alive=true;
   e.award_crossing(car,1);

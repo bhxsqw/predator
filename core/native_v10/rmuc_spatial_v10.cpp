@@ -2583,7 +2583,10 @@ struct MatchEnv {
           ts.fortress_breach_prog = ts.base_armor_open ? 0 : std::max(ts.fortress_breach_prog, r.breach_s);
         }
         auto advance = [dt](int& owner, bool& temporary, float& progress, const bool* in) {
-          if (in[0] && in[1]) return;
+          if (in[0] && in[1]) {
+            if (temporary) progress = 0;
+            return;
+          }
           if (temporary) progress = in[owner] ? 0.0f : progress + dt;
           else progress = std::max(0.0f, progress + (in[1 - owner] ? dt : -dt));
           if (progress >= 5.0f - 1e-4f) {

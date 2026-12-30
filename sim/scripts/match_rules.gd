@@ -919,6 +919,8 @@ func _step_territories(delta: float) -> void:
 		var owner: String = ter["owner"]
 		ter.contested = red_in and blue_in
 		if ter.contested:
+			if ter.temporary:
+				ter.progress = 0.0  # The temporary holder is present again.
 			continue
 		var owner_in := red_in if owner == "red" else blue_in
 		var opponent := "blue" if owner == "red" else "red"
