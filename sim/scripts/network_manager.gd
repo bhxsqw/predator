@@ -135,13 +135,15 @@ func server_request_fire(robot_id: String, spawn_pos: Vector3, vel: Vector3) -> 
 			if int(r.ammo) <= 0 and not use_fort:
 				return
 			var heat_cost := 0.0 if (r.archetype == "tunnel_sentry" and r.stance == "enh_attack") else 10.0
-			if float(r.heat) + heat_cost > float(r.heat_limit) + 100.0:
+			if r.overheat_active or r.permanent_gun_lock or r.fire_cd > 0.000001:
 				return
 			if use_fort:
 				MatchRules.consume_fortress_reserve_ammo(r.team, 1.0)
 			else:
 				r.ammo = maxi(0, int(r.ammo) - 1)
-			r.heat = float(r.heat) + heat_cost
+			r.add_shot_heat(heat_cost)
+			r.fire_cd = float(r.spec.fire_interval)
+			MatchRules.armor.record_shot(r.team)
 			r.time_since_combat = 0.0
 			if r.archetype != "tunnel_sentry" and r.has_method("grant_xp"):
 				r.grant_xp(1.0)

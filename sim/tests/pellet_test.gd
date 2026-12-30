@@ -49,7 +49,7 @@ func _ready() -> void:
 	controlled_robot.spawn_projectile(start, Vector3.FORWARD * 25.0, true)
 	for tick in 7:
 		await get_tree().physics_frame
-	check(hits == 1 and is_equal_approx(target.max_hp - target.hp, 10.0), "One live armor hit")
+	check(hits == 1 and is_equal_approx(target.max_hp - target.hp, 20.0), "One live armor hit")
 	var field := robots_root.get_node_or_null("SpentPellets") as Pellets
 	if not gpu:
 		check(not field, "Dedicated server created visual debris")

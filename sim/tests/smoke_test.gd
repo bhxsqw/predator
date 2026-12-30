@@ -53,15 +53,15 @@ func _run_tests() -> void:
 
 	# 4. Verify armor hit routing & damage math (including Sentry invuln & defense stance)
 	b_sen.invuln_timer = 0.0
-	b_sen.stance = "mobile" # +25% vuln -> 10 * 1.25 = 12.5 dmg
+	b_sen.stance = "mobile" # +25% vuln -> 20 * 1.25 = 25 dmg
 	var hp_before: float = b_sen.hp
-	MatchRules.apply_armor_hit("blue_sentry", "blue", "robot", 0, 10.0, "red_leg_1")
-	assert(absf((hp_before - b_sen.hp) - 12.5) < 0.01, "Expected 12.5 dmg in mobile stance, got %.2f" % (hp_before - b_sen.hp))
+	MatchRules.apply_armor_hit("blue_sentry", "blue", "robot", 0, 20.0, "red_leg_1")
+	assert(absf((hp_before - b_sen.hp) - 25.0) < 0.01, "Expected 25 dmg in mobile stance, got %.2f" % (hp_before - b_sen.hp))
 
-	b_sen.stance = "enh_defense" # 99% def -> 10 * 0.01 = 0.1 dmg
+	b_sen.stance = "enh_defense" # 99% def -> round(20 * 0.01) = 0 dmg
 	var hp_before_enh: float = b_sen.hp
-	MatchRules.apply_armor_hit("blue_sentry", "blue", "robot", 0, 10.0, "red_leg_1")
-	assert(absf((hp_before_enh - b_sen.hp) - 0.1) < 0.02, "Expected 0.1 dmg in enh_defense, got %.2f" % (hp_before_enh - b_sen.hp))
+	MatchRules.apply_armor_hit("blue_sentry", "blue", "robot", 0, 20.0, "red_leg_1")
+	assert(absf((hp_before_enh - b_sen.hp) - 0.0) < 0.02, "Expected 0 dmg in enh_defense, got %.2f" % (hp_before_enh - b_sen.hp))
 	print("[PASS] Armor hit routing & RMUC 2027 stance damage multipliers verified.")
 
 	# 4. Verify official RMUC 2027 Infantry 0-ammo start -> gold ammo buy at OWN_BASE -> 17mm firing & heat
@@ -114,7 +114,7 @@ func _run_tests() -> void:
 	await get_tree().process_frame
 	assert(b_plates[0].visible and b_plates[0].collision_layer == 4, "Opened Base must expose visible Layer-4 armor plates")
 	var base_hp0: float = float(MatchRules.team_state["blue"]["base_hp"])
-	MatchRules.apply_armor_hit("blue_base", "blue", "base", 0, 10.0, "red_leg_1")
+	MatchRules.apply_armor_hit("blue_base", "blue", "base", 0, 20.0, "red_leg_1")
 	assert(float(MatchRules.team_state["blue"]["base_hp"]) < base_hp0, "Hitting opened Base armor plate must reduce Base HP")
 	print("[PASS] Base shield unfolding & 3 large armor plates damage verified.")
 

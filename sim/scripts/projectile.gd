@@ -10,7 +10,7 @@ const SUBSTEPS := 3 # ~8 cm per swept segment at 25 m/s and 100 Hz.
 var velocity: Vector3 = Vector3.ZERO
 var team: String = "red"
 var shooter_id: String = ""
-var damage: float = 10.0
+var damage: float = 20.0
 var lifetime: float = 8.0 # Allow a high lob to return to the arena.
 var authoritative: bool = true
 var consumed: bool = false
@@ -191,6 +191,11 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 			var radius := Vector2(local_hit.x, local_hit.y).length()
 			MatchRules.apply_rune_blade_hit(target_team, plate_idx, shooter_id, radius)
 		return true
-	if authoritative and target_team != team:
-		MatchRules.apply_armor_hit(target_owner, target_team, target_type, plate_idx, damage, shooter_id)
+	if authoritative and target_team != team and target_team in ["red", "blue"]:
+		var speed := -v_dir.dot(plate.global_basis.z.normalized())
+		if MatchRules.armor.accept(plate.get_instance_id(), MatchRules.elapsed_s, speed):
+			var size := Vector2(plate.get_meta("plate_w", 0.135), plate.get_meta("plate_h", 0.110))
+			var xy := Vector2(local_hit.x, local_hit.y) + size * 0.5
+			var factor := MatchRules.armor.score(team, target_team, xy, size)
+			MatchRules.apply_armor_hit(target_owner, target_team, target_type, plate_idx, damage * factor, shooter_id)
 	return true

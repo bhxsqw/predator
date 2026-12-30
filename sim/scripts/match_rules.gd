@@ -132,6 +132,8 @@ var team_state := {
 
 # 4 Official Territories (5s continuous capture; Outpost rebuilds at 500 HP when flipped or held uncontested!)
 const Contacts = preload("res://scripts/field_contacts.gd")
+const Armor = preload("res://scripts/armor_referee.gd")
+var armor := Armor.new()
 var contacts := Contacts.new()
 var _breaches := {}
 var _territory_time := 0.0
@@ -208,6 +210,7 @@ func reset_match() -> void:
 	territories["blue_outpost"]["owner"] = "blue"
 	territories["red_base"]["owner"] = "red"
 	territories["blue_base"]["owner"] = "blue"
+	armor = Armor.new()
 	contacts = Contacts.new()
 	_breaches.clear()
 	_territory_time = 0.0
@@ -500,6 +503,7 @@ func _step_radar_and_info_wave(delta: float) -> void:
 		var acc: float = float(ts.get("info_wave_sample_accum", 0.0)) + delta
 		if acc >= 0.25:
 			acc -= 0.25
+			armor.auto_select(t_key, elapsed_s)
 			var cov: float = float(ts.get("radar_coverage", 0.90))
 			var nstd: float = float(ts.get("radar_noise_std", 0.40))
 			var prev_contacts: Array = ts.get("radar_own_half_contacts", [])
@@ -1008,6 +1012,8 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 			if robots.has(target_owner) and is_instance_valid(robots[target_owner]):
 				var tgt_r: Node = robots[target_owner]
 				var was_alive: bool = tgt_r.is_alive
+				var victim_lv := 1 if tgt_r.archetype == "tunnel_sentry" else int(tgt_r.level)
+				var shooter_lv := int(attacker.level) if is_instance_valid(attacker) else 1
 				var hp_before: float = tgt_r.hp
 				tgt_r.apply_damage(eff_raw_damage)
 				var actual_dmg: float = maxf(0.0, hp_before - tgt_r.hp)
@@ -1020,8 +1026,8 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 					if actual_dmg > 0.0:
 						attacker.grant_xp(actual_dmg * 4.0)
 					if was_alive and not tgt_r.is_alive:
-						var lv_diff: float = maxf(0.0, float(int(tgt_r.level) - int(attacker.level)))
-						attacker.grant_xp(50.0 * (1.0 + 0.2 * lv_diff))
+						var lv_diff := maxi(0, victim_lv - shooter_lv)
+						attacker.grant_xp(50.0 * victim_lv * (1.0 + 0.2 * lv_diff))
 		"outpost":
 			var site_t := "red" if target_owner.begins_with("red") else ("blue" if target_owner.begins_with("blue") else target_team)
 			var ohp0: float = float(team_state[site_t]["outpost_hp"])
@@ -1031,7 +1037,7 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 			if owning == atk_team:
 				return
 			var defense := maxf(get_tech_core_def_bonus(owning), get_rune_def_bonus(owning))
-			var out_dmg := eff_raw_damage * (1.0 - defense)
+			var out_dmg := roundf(eff_raw_damage * (1.0 - defense))
 			var ohp1: float = maxf(0.0, ohp0 - out_dmg)
 			team_state[site_t]["outpost_hp"] = ohp1
 			dealt_dmg = maxf(0.0, ohp0 - ohp1)
@@ -1047,12 +1053,12 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 			var bhp0: float = float(team_state[target_team]["base_hp"])
 			if bhp0 <= 0.0:
 				return
-			var next_hp := maxf(0.0, bhp0 - eff_raw_damage * dmg_mult)
+			var next_hp := maxf(0.0, bhp0 - roundf(eff_raw_damage * dmg_mult))
 			team_state[target_team]["base_hp"] = next_hp
 			team_state[target_team]["base_min_hp"] = minf(float(team_state[target_team].get("base_min_hp", BASE_MAX_HP)), next_hp)
 			dealt_dmg = maxf(0.0, bhp0 - next_hp)
 			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and dealt_dmg > 0.0:
-				attacker.grant_xp(dealt_dmg * 0.5)
+				attacker.grant_xp(ceilf(dealt_dmg * 0.5))
 			get_fortress_reserve_remaining(target_team)
 			if next_hp <= 0.0:
 				var win_t := "blue" if target_team == "red" else "red"

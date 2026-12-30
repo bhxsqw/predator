@@ -93,6 +93,7 @@ func _ready() -> void:
 				state.outpost_hp = 0.0
 			if stage == "destroyed":
 				state.base_hp = 0.0
+			MatchRules.elapsed_s += 0.1
 			var live: bool = stage in ["dart", "permanent"]
 			Targets.update_base(info, team, 0.15)
 			if stage in ["dart", "expired", "permanent"]:
@@ -121,7 +122,7 @@ func _ready() -> void:
 				check((robot._player_locked_target_id == "base:"+team) == live,label+" player lock")
 				check(robot._visible_base_plate(team,start) == (plate if live else null),label+" AI lock")
 				var before := float(state.base_hp)
-				shot._check_segment_hit(space,start,end,dir)
+				shot._check_segment_hit(space,start,end,dir * 25.0)
 				check((float(state.base_hp) < before) == live,label+" projectile")
 				check(not shot._validate_and_score_armor(plate,pt,normal),label+" back face")
 				if stage == "permanent":
@@ -134,7 +135,7 @@ func _ready() -> void:
 					add_child(wall)
 					await get_tree().physics_frame
 					before = float(state.base_hp)
-					shot._check_segment_hit(space,start,end,dir)
+					shot._check_segment_hit(space,start,end,dir * 25.0)
 					check(before == state.base_hp,label+" cover blocks damage")
 					check(robot._visible_base_plate(team,start) == null,label+" cover blocks AI")
 					robot._step_player_builtin_autoaim(0.01)

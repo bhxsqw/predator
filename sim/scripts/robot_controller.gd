@@ -40,7 +40,7 @@ var _heal_remainder := 0.0
 var remote_heal_uses: int = 0
 var ammo_delivery_s := 0.0
 var damage_received := 0.0
-var heat_damage_received := 0.0
+var other_damage_received := 0.0
 var supply_ammo_accum: float = 0.0
 var sentry_free_ammo_bank: float = 0.0
 var sentry_free_ammo_grants: int = 0
@@ -63,6 +63,7 @@ var enh_budgets: Dictionary = {"enh_mobile": 15.0, "enh_attack": 15.0, "enh_defe
 var normal_stance_used: Dictionary = {"mobile": 0.0, "attack": 0.0, "defense": 0.0}
 var _heat_tick_accum: float = 0.0
 var overheat_active: bool = false
+var permanent_gun_lock := false
 
 # Crossing buffs (RMUC 2027 Sec 5.6.4.5 Combo 50% defense)
 const TerrainCards = preload("res://scripts/terrain_cards.gd")
@@ -650,29 +651,25 @@ func get_effective_cooling_rate() -> float:
 	var rate := maxf(cooling_rate * zone_cool, cooling_rate + extra_fort_cool) * scale
 	return floorf(rate) if archetype == "tunnel_sentry" else rate
 
+func add_shot_heat(amount: float) -> void:
+	heat += amount
+	if heat >= heat_limit + 100.0:
+		permanent_gun_lock = true
+	if heat > heat_limit:
+		overheat_active = true
+
 func _step_heat_settlement(delta: float) -> void:
-	## Official RMUC 10 Hz Referee Settlement:
-	## Every 0.1s: FIRST settle overheat HP penalty (Q > Q0), THEN deduct cooling_per_s * 0.1!
-	overheat_active = (heat > heat_limit + 0.5)
+	# §5.1.3. The lock latches until zero, not just until heat falls below Q0.
+	if stance == "enh_attack" and archetype == "tunnel_sentry":
+		heat = 0.0
+	add_shot_heat(0.0)
 	_heat_tick_accum += delta
-	while _heat_tick_accum >= 0.1:
+	while _heat_tick_accum >= 0.1 - 0.000001:
 		_heat_tick_accum -= 0.1
-		if heat > heat_limit + 0.5 and MatchRules.is_authority():
-			var excess := heat - heat_limit
-			var dmg_oh := 0.0
-			if excess >= 100.0:
-				dmg_oh += ((excess - 100.0) / 250.0) * max_hp
-				heat = heat_limit + 100.0
-				excess = 100.0
-			dmg_oh += (excess / 250.0) * max_hp * 0.1
-			if dmg_oh > 0.0:
-				_apply_overheat_true_damage(dmg_oh)
-				if not is_alive:
-					overheat_active = false
-					return
-		var cool_step := get_effective_cooling_rate() * 0.1
-		heat = maxf(0.0, heat - cool_step)
-		overheat_active = (heat > heat_limit + 0.5)
+		heat = maxf(0.0, heat - get_effective_cooling_rate() * 0.1)
+	if heat <= 0.000001:
+		heat = 0.0
+		overheat_active = false
 
 func set_player_spin(pressed: bool) -> void:
 	_spin_held = pressed and control_mode == "player" and not player_input_blocked and is_alive and tunnel_fold_state == "normal"
@@ -2183,6 +2180,9 @@ func try_switch_stance(new_stance: String) -> void:
 	if new_stance.begins_with("enh_") and float(enh_budgets.get(new_stance, 0.0)) <= 0.1:
 		return
 	stance = new_stance
+	if stance == "enh_attack":
+		heat = 0.0
+		overheat_active = false
 	stance_cd = 5.0
 
 func _emit_player_fire_hint(msg: String) -> void:
@@ -2192,6 +2192,9 @@ func _emit_player_fire_hint(msg: String) -> void:
 
 func try_fire(spread_rad: float = 0.008) -> bool:
 	if not is_alive or fire_cd > 0.0 or MatchRules.match_finished:
+		return false
+	if overheat_active or permanent_gun_lock:
+		_emit_player_fire_hint("本局发射机构已锁定" if permanent_gun_lock else "射击超热，热量归零后恢复")
 		return false
 	if weakened and buyback_gun_lock_timer <= 0.0:
 		_emit_player_fire_hint("虚弱状态禁止开火，请回己方补给区/基地/友方前哨站解除")
@@ -2212,20 +2215,17 @@ func try_fire(spread_rad: float = 0.008) -> bool:
 		return false
 	# Enhanced attack = 0 heat infinite burst!
 	var heat_cost := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
-	# Official RMUC referee rule: players may overheat-fire (taking 10Hz HP penalty up to +100 excess); AI respects heat cap
-	if control_mode == "player":
-		if heat + heat_cost > heat_limit + 100.0:
-			return false
-	else:
-		if heat + heat_cost > heat_limit:
-			return false
+	if control_mode == "rl_ai" and heat + heat_cost > heat_limit:
+		return false
 
 	fire_cd = float(spec["fire_interval"])
 	if use_fortress_res:
 		MatchRules.consume_fortress_reserve_ammo(team, 1.0)
 	else:
 		ammo -= 1
-	heat += heat_cost
+	add_shot_heat(heat_cost)
+	if MatchRules.is_authority():
+		MatchRules.armor.record_shot(team)
 	time_since_combat = 0.0
 	if archetype != "tunnel_sentry":
 		grant_xp(1.0) # Official RMUC 2027: +1 XP per 17mm shot fired!
@@ -2270,16 +2270,6 @@ func spawn_projectile(spawn_pos: Vector3, vel: Vector3, is_auth: bool) -> void:
 
 func is_stance_decayed() -> bool:
 	return archetype == "tunnel_sentry" and normal_stance_used.has(stance) and float(normal_stance_used[stance]) > 180.0
-
-func _apply_overheat_true_damage(true_dmg: float) -> void:
-	## Official referee overheat HP deduction (bypasses armor defense multipliers; respects respawn invuln).
-	if not is_alive or invuln_timer > 0.0 or true_dmg <= 0.0:
-		return
-	heat_damage_received += minf(hp, true_dmg)
-	hp = maxf(0.0, hp - true_dmg)
-	if hp <= 0.0:
-		MatchRules.emit_signal("econ_notice", robot_id, "%s 枪口超热量扣血阵亡!" % robot_id, false)
-		apply_damage(9999.0)
 
 func get_effective_damage_mult() -> float:
 	## RMUC 2027 §5.6.4.1. Use the strongest defense bonus.
@@ -2342,8 +2332,12 @@ func sync_infantry_level(grant_hp_delta: bool = true) -> void:
 func grant_xp(raw_xp: float) -> void:
 	if archetype == "tunnel_sentry" or raw_xp <= 0.0:
 		return
-	var extra := MatchRules.take_rune_extra_xp(team, minf(raw_xp, maxf(0.0, 6000.0 - xp - raw_xp)))
-	xp = minf(6000.0, xp + raw_xp + extra)
+	var cap := MatchRules.get_infantry_level_cap(team)
+	if level >= cap:
+		return
+	var ceiling := float(GameConfig.INF_XP_THRESHOLDS[cap - 1])
+	var extra := MatchRules.take_rune_extra_xp(team, minf(raw_xp, maxf(0.0, ceiling - xp - raw_xp)))
+	xp = minf(ceiling, xp + raw_xp + extra)
 	sync_infantry_level(true)
 
 func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:
@@ -2518,12 +2512,12 @@ func take_damage(amount: float) -> void:
 func apply_damage(raw_dmg: float) -> void:
 	if not is_alive:
 		return
-	time_since_combat = 0.0
-	var actual := raw_dmg * get_effective_damage_mult()
+	var actual := roundf(raw_dmg * get_effective_damage_mult())
 	var prev_hp := hp
 	hp = maxf(0.0, hp - actual)
 	var hp_lost := maxf(0.0, prev_hp - hp)
 	if hp_lost > 0.0:
+		time_since_combat = 0.0
 		damage_received += hp_lost
 		recent_dmg_taken_2s += hp_lost
 		_hit_flinch_pitch = clampf(_hit_flinch_pitch + randf_range(-0.032, 0.032), -0.055, 0.055)
@@ -2582,7 +2576,7 @@ func _respawn_in_place(is_buyback: bool = false) -> void:
 	is_alive = true
 	heat = 0.0
 	damage_received = 0.0
-	heat_damage_received = 0.0
+	other_damage_received = 0.0
 	velocity = Vector3.ZERO
 	respawn_timer = 0.0
 	dead_elapsed = 0.0
@@ -2818,10 +2812,12 @@ func serialize_state() -> Dictionary:
 		state["heal_cd"] = remote_heal_cd
 	if remote_heal_uses > 0:
 		state["heals"] = remote_heal_uses
+	if overheat_active or permanent_gun_lock:
+		state["locked"] = 2 if permanent_gun_lock else 1
 	if damage_received > 0.0:
 		state["damage"] = damage_received
-	if heat_damage_received > 0.0:
-		state["heat_damage"] = heat_damage_received
+	if other_damage_received > 0.0:
+		state["other_damage"] = other_damage_received
 	if penalty.yellow_cards or penalty.next_card_s >= 0.0 or penalty.screen_s > 0.0:
 		state["penalty"] = penalty.snapshot()
 	if not is_alive:
@@ -2856,7 +2852,7 @@ func apply_network_state(d: Dictionary) -> void:
 	remote_heal_uses = int(d.get("heals", 0))
 	time_since_combat = float(d.get("peace", time_since_combat))
 	damage_received = float(d.get("damage", 0.0))
-	heat_damage_received = float(d.get("heat_damage", 0.0))
+	other_damage_received = float(d.get("other_damage", 0.0))
 	heat_limit = float(d.get("heat_limit", heat_limit))
 	cooling_rate = float(d.get("cooling", cooling_rate))
 	if was_alive != is_alive:
@@ -2869,11 +2865,13 @@ func apply_network_state(d: Dictionary) -> void:
 		velocity = Vector3.ZERO
 	if penalty.chassis_s > 0.0:
 		spin_top_enabled = false
+	heat = float(d.get("heat", heat))
+	stance = str(d.get("stance", stance))
+	permanent_gun_lock = d.get("locked", 0) == 2
+	overheat_active = d.get("locked", 0) != 0 and heat > 0.0
 	if control_mode == "player":
 		return
 	spin_top_enabled = is_alive and penalty.chassis_s <= 0.0 and bool(d.get("spin", false))
 	net_target_chassis_yaw = float(d.get("cy", 0.0))
 	net_target_gimbal_yaw = float(d.get("gy", 0.0))
 	net_target_gimbal_pitch = float(d.get("gp", 0.0))
-	heat = float(d.get("heat", heat))
-	stance = str(d.get("stance", stance))

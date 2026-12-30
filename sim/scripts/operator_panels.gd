@@ -177,8 +177,8 @@ func _draw_scores(player: Node, lineups: Dictionary) -> void:
 func _draw_damage(r: Node) -> void:
 	draw_rect(Rect2(0, 217, 378, 742), Color("08090be8"))
 	label(74, 253, "伤害面板", 22, WHITE, bold)
-	var total: float = r.damage_received + r.heat_damage_received
-	var sources := [["17mm 弹丸", r.damage_received], ["枪口过热", r.heat_damage_received]]
+	var total: float = r.damage_received + r.other_damage_received
+	var sources := [["17mm 弹丸", r.damage_received], ["其他伤害", r.other_damage_received]]
 	for i in sources.size():
 		var y := 310 + 41 * i
 		var amount: float = sources[i][1]
@@ -193,7 +193,7 @@ func _draw_damage(r: Node) -> void:
 	label(74, 650, "模块状态", 22, WHITE, bold)
 	var modules := [["底盘", r.is_alive], ["云台", r.is_alive and r.tunnel_fold_state == "normal"],
 		["17mm 电源", r.is_alive and not r.weakened and r.buyback_gun_lock_timer <= 0], ["弹舱", r.ammo > 0],
-		["热量", not r.overheat_active], ["图传", true]]
+		["热量", not r.overheat_active and not r.permanent_gun_lock], ["图传", not r.overheat_active]]
 	for i in modules.size():
 		var pt := Vector2(101 + 175 * (i % 2), 709 + 52 * (i / 2))
 		draw_rect(Rect2(pt - Vector2(77, 20), Vector2(154, 40)), ENABLED if modules[i][1] else ALERT, false, 1)

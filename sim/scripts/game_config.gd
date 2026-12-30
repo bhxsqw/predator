@@ -30,7 +30,7 @@ const ARCHETYPES := {
 		"cooling_rate": 30.0,
 		"fire_interval": 0.05,
 		"bullet_speed": 25.0,
-		"bullet_damage": 10.0, # Official RMUC 2027 17mm standard damage (10 HP/round)
+		"bullet_damage": 20.0, # RMUC 2027 Table 5-2, default armor
 		"armor_glyph": "sentry",
 		"initial_ammo": 300,
 	},
@@ -52,7 +52,7 @@ const ARCHETYPES := {
 		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)
 		"fire_interval": 0.05,
 		"bullet_speed": 25.0,
-		"bullet_damage": 10.0, # Official RMUC 2027 17mm standard damage (10 HP/round)
+		"bullet_damage": 20.0, # RMUC 2027 Table 5-2, default armor
 		"armor_glyph": "4",
 		"initial_ammo": 0, # Official RMUC 2027: Infantry starts with 0 ammo and must buy with team gold!
 	},
@@ -74,7 +74,7 @@ const ARCHETYPES := {
 		"cooling_rate": 5.0, # Official Lv.1 Burst Priority real slow cooling (5 -> 20 /s)
 		"fire_interval": 0.05,
 		"bullet_speed": 25.0,
-		"bullet_damage": 10.0, # Official RMUC 2027 17mm standard damage (10 HP/round)
+		"bullet_damage": 20.0, # RMUC 2027 Table 5-2, default armor
 		"armor_glyph": "3",
 		"initial_ammo": 0, # Official RMUC 2027: Infantry starts with 0 ammo and must buy with team gold!
 	},

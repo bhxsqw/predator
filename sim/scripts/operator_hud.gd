@@ -41,6 +41,8 @@ func _draw() -> void:
 	# Mask the observer camera while a LAN client is waiting for its own car.
 	if not is_instance_valid(player):
 		draw_rect(Rect2(Vector2.ZERO, size), Color("7e7e7e"))
+	elif player.first_person and player.is_alive and player.overheat_active:
+		draw_rect(Rect2(Vector2.ZERO, size), Color.BLACK)
 	begin_canvas()
 	var robots := MatchRules.get_all_robots() if is_instance_valid(player) else []
 	_draw_clock(is_instance_valid(player))
@@ -306,7 +308,9 @@ func _draw_vehicle(r: Node) -> void:
 		label(350, 873, "%s    机 %.0f    攻 %.0f    防 %.0f    备弹 %d" % [
 			mode, budgets.enh_mobile, budgets.enh_attack, budgets.enh_defense, r.sentry_free_ammo_bank], 15, ICE, bold, 390)
 	var notices := PackedStringArray()
-	if r.buyback_gun_lock_timer > 0:
+	if r.permanent_gun_lock:
+		notices.append("本局发射机构锁定")
+	elif r.buyback_gun_lock_timer > 0:
 		notices.append("禁火 %.1fs" % r.buyback_gun_lock_timer)
 	elif r.invuln_timer > 0:
 		notices.append("无敌 %ds" % ceili(r.invuln_timer))
@@ -326,7 +330,7 @@ func _draw_vehicle(r: Node) -> void:
 func _draw_modules(r: Node) -> void:
 	var active := "green" if r.is_alive else "red"
 	var folded: bool = r.tunnel_fold_state != "normal"
-	var blocked: bool = folded or r.weakened or r.buyback_gun_lock_timer > 0.0 or r.overheat_active
+	var blocked: bool = folded or r.weakened or r.buyback_gun_lock_timer > 0.0 or r.overheat_active or r.permanent_gun_lock
 	var aim := "自瞄锁定" if _locked(r) else ("自瞄搜索" if r.auto_aim_active else "自瞄")
 	var link := "green" if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else "yellow"
 	var items := [
