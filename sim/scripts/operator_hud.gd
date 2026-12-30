@@ -5,7 +5,7 @@ const SLOTS := [1, 2, 3, 4, 6, 7]
 const MAP := Rect2(1460, 772.5, 400, 215)
 const LOWER_OFFSET := Vector2(0, 0.5)
 const DRIVE_KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]
-var _input_keys := [KEY_SHIFT, KEY_CTRL] + DRIVE_KEYS + [KEY_SPACE, KEY_R, KEY_Q, KEY_E, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6,
+var _input_keys := [KEY_SHIFT, KEY_CTRL] + DRIVE_KEYS + [KEY_SPACE, KEY_R, KEY_X, KEY_Q, KEY_E, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6,
 	KEY_V, KEY_TAB, KEY_H, KEY_O, KEY_I, KEY_QUOTELEFT, KEY_F, KEY_Y, KEY_N, KEY_F1, KEY_F8, KEY_M, KEY_P, KEY_F12]
 
 var system_messages: Array = []
@@ -314,7 +314,8 @@ func _draw_vehicle(r: Node) -> void:
 			mode, budgets.enh_mobile, budgets.enh_attack, budgets.enh_defense, r.sentry_free_ammo_bank], 15, ICE, bold, 390)
 	elif r.cad_rig.leg:
 		var pose := "收腿上阶" if r.climbing_step() else ("站高" if r.stand_high else "低姿")
-		label(276, 873, "R  " + pose, 16, GOLD if r.stand_high or r.climbing_step() else ICE, bold)
+		var heading := "回正中" if r.leg_returning else ("180° 反向　X 回正" if r.leg_reversed else "0° 正向")
+		label(327, 873, "R  " + pose + "　" + heading, 16, GOLD if r.leg_reversed or r.leg_returning else ICE, bold, 336)
 	var notices := PackedStringArray()
 	if r.permanent_gun_lock:
 		notices.append("本局发射机构锁定")
@@ -482,7 +483,9 @@ func refresh_inputs() -> void:
 			continue
 		if Input.is_key_pressed(key):
 			keys.append(OS.get_keycode_string(key))
-	if player.spec.can_jump and not player.spin_top_enabled and Input.is_key_pressed(KEY_SPACE):
+	if player.cad_rig.leg and player.leg_returning:
+		keys.append("X")
+	if player.spec.can_jump and not player.spin_top_enabled and not player.leg_reversed and not player.leg_returning and Input.is_key_pressed(KEY_SPACE):
 		keys.append("Space")
 	_control = "   ".join(keys)
 	if not player._wait_mouse_release:

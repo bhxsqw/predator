@@ -116,6 +116,12 @@ func _check_vehicle(car, i: int) -> void:
 		print(car.robot_id, " folded ", snappedf(top * 1000, 0.01), " mm")
 	else:
 		check(absf(body.position.y - 0.19267128) < 0.00001, "Hip above the lower stop")
+		var rear_lamp := false
+		for point in body.mesh.surface_get_arrays(body.get_meta("accent_surface_idx"))[Mesh.ARRAY_VERTEX]:
+			if point.y > 0.06 and absf(point.x) < 0.08:
+				check(point.z > 0.18, "Rear lamp must face chassis +Z")
+				rear_lamp = true
+		check(rear_lamp, "Rear light bar missing")
 		_check_linkage(car, body)
 		for lean in [-0.13, 0.13, 0.0]:
 			car.chassis_visual.rotation.x = lean

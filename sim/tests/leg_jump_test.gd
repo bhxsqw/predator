@@ -3,6 +3,7 @@ extends Node3D
 
 const Robot = preload("res://scripts/robot_controller.gd")
 const Terrain = preload("res://scripts/arena_terrain.gd")
+const Controls = preload("res://scripts/operator_controls.gd")
 var failures := 0
 
 func _check(ok: bool, message: String) -> void:
@@ -20,11 +21,63 @@ func _key(code: Key, pressed: bool) -> void:
 func _ready() -> void:
 	MatchRules.set_physics_process(false)
 	Terrain.new().build(self)
+	await _check_heading()
 	await _jump(KEY_NONE)
 	await _jump(KEY_S)
 	await _jump(KEY_D)
 	print("Leg jump checks complete, failures=", failures)
 	get_tree().quit(1 if failures else 0)
+
+func _check_heading() -> void:
+	var car := Robot.new()
+	car.archetype = "leg_infantry"
+	car.gimbal_yaw = PI * 0.5
+	car.position = GameConfig.rm_to_godot(8.55, 7.0, 0.03)
+	add_child(car)
+	var hz := Engine.physics_ticks_per_second
+	for i in roundi(0.3 * hz):
+		await get_tree().physics_frame
+	# Same final sight heading for both turns. Only the flick should switch ends.
+	for i in hz * 2:
+		car.apply_mouse_look(Vector2(PI / hz, 0), 1.0)
+		await get_tree().physics_frame
+		_check(not car.leg_reversed and absf(angle_difference(car.chassis_visual.rotation.y, car.gimbal_yaw)) < 0.2, "Lost slow follow")
+	for i in roundi(0.2 * hz):
+		await get_tree().physics_frame
+	car.apply_mouse_look(Vector2(PI, 0), 1.0)
+	var aim := car.gimbal_yaw
+	await get_tree().physics_frame
+	_check(car.leg_reversed and cos(car.chassis_visual.rotation.y - aim) < -0.99, "Flick did not select the rear")
+	car.toggle_stand()
+	_key(KEY_W, true)
+	for i in hz:
+		await get_tree().physics_frame
+	_check(car.is_on_wall() and not car.climbing_step() and car.stand_high, "Backed up a step")
+	_key(KEY_SPACE, true)
+	await get_tree().physics_frame
+	_check(car.is_on_floor() and car.jump_cd == 0.0, "Jumped with the tail forward")
+	_key(KEY_W, false)
+	var controls := Controls.new()
+	var x := InputEventKey.new()
+	x.keycode = KEY_X
+	x.pressed = true
+	controls.handle_key(x, car)
+	_check(car.leg_returning and not car.leg_reversed, "X did not request FRONT")
+	for i in roundi(0.5 * hz):
+		await get_tree().physics_frame
+	_check(not car.leg_returning and absf(angle_difference(car.chassis_visual.rotation.y, aim)) < 0.01, "X return failed")
+	_check(car.gimbal_yaw == aim and car.jump_cd == 0.0, "X turned the sight or replayed a blocked jump")
+	_key(KEY_SPACE, false)
+	controls.handle_key(x, car)
+	await get_tree().physics_frame
+	_check(not car.leg_reversed and not car.leg_returning, "X toggled a forward car")
+	_key(KEY_S, true)
+	_key(KEY_SPACE, true)
+	await get_tree().physics_frame
+	_check(car.jump_cd == 0.0, "Jumped while reversing in FRONT")
+	_key(KEY_SPACE, false)
+	_key(KEY_S, false)
+	car.queue_free()
 
 func _jump(air_key: Key) -> void:
 	var car := Robot.new()

@@ -21,6 +21,10 @@ const LEG_RISE_GRAVITY := 28.0
 const LEG_FALL_GRAVITY := 46.0
 const LEG_IMPACT_TIME := 0.09
 const LEG_IMPACT_SPEED_LOSS := 0.14
+const LEG_SWITCH_ANGLE := deg_to_rad(140.0)
+const LEG_FRONT_TOLERANCE := deg_to_rad(15.0)
+const LEG_YAW_SPEED := 11.0
+const LEG_YAW_ACCEL := 110.0
 
 @export var robot_id: String = "red_infantry_1"
 @export var team: String = "red"
@@ -96,6 +100,10 @@ var player_input_blocked := false
 var _spin_held := false
 var _wait_mouse_release := false
 var leg_spin_down_timer: float = 0.0
+var leg_reversed := false
+var leg_returning := false
+var _leg_yaw_rate := 0.0
+var _space_held := false
 var _leg_was_spinning: bool = false
 var _wheel_was_spinning: bool = false
 var _wheel_spin_exit_timer: float = 0.0
@@ -527,12 +535,10 @@ func _update_visual_physics_fx(delta: float) -> void:
 	_prev_horiz_vel = horiz_vel
 
 	if is_instance_valid(chassis_visual):
-		# 0. Realistic Chassis Heading Alignment (fixes wheel-leg sideways jumping & adds chassis-follow-gimbal!)
+		# The operator's wheel-leg heading is controlled in the physics loop.
 		if not spin_top_enabled and control_mode != "remote" and penalty.chassis_s <= 0.0:
 			if archetype == "leg_infantry":
-				# Non-holonomic 2-wheel balancing robot: wheels MUST stay perpendicular to travel/jump direction!
-				# Picks closer of forward or reverse heading so it drives & jumps straight-on without 180 deg flips.
-				if horiz_vel.length_squared() > 0.03:
+				if control_mode == "rl_ai" and horiz_vel.length_squared() > 0.03:
 					var travel_yaw := atan2(-horiz_vel.x, -horiz_vel.z)
 					var cur_y := chassis_visual.rotation.y
 					var tgt_y := travel_yaw if absf(angle_difference(cur_y, travel_yaw)) <= PI * 0.5 else wrapf(travel_yaw + PI, -PI, PI)
@@ -722,6 +728,47 @@ func set_player_spin(pressed: bool) -> void:
 	_spin_held = pressed and control_mode == "player" and not player_input_blocked and is_alive and tunnel_fold_state == "normal"
 	_update_player_spin()
 
+func face_leg_forward() -> void:
+	if not cad_rig.leg or not is_alive or control_mode != "player" or player_input_blocked:
+		return
+	if leg_reversed and not spin_top_enabled and penalty.chassis_s <= 0.0:
+		leg_reversed = false
+		leg_returning = true
+		_jump_buffer_timer = 0.0
+
+func _follow_leg_heading(delta: float) -> void:
+	# The CAD rear lamp is on +Z. The front is -Z even when the drive is
+	# reversing. Follow the sight at rest too, independently of WASD.
+	if spin_top_enabled or leg_spin_down_timer > 1.14 or penalty.chassis_s > 0.0 \
+			or not is_on_floor() or climbing_step():
+		_leg_yaw_rate = 0.0
+		return
+	var heading := chassis_visual.rotation.y
+	var error := angle_difference(heading, gimbal_yaw + (PI if leg_reversed else 0.0))
+	# Match follow_adjust(FRONT, BACK). Only a turn that outruns the chassis
+	# can build this much lag. X holds FRONT through the entire return.
+	if not leg_returning and absf(error) > LEG_SWITCH_ANGLE:
+		leg_reversed = not leg_reversed
+		error = angle_difference(heading, gimbal_yaw + (PI if leg_reversed else 0.0))
+	var rate_limit := minf(LEG_YAW_SPEED, sqrt(2.0 * LEG_YAW_ACCEL * absf(error)))
+	var rate := clampf(error * 32.0, -rate_limit, rate_limit)
+	_leg_yaw_rate = move_toward(_leg_yaw_rate, rate, LEG_YAW_ACCEL * delta)
+	var turn := _leg_yaw_rate * delta
+	if absf(error) <= 0.0001 or (signf(turn) == signf(error) and absf(turn) >= absf(error)):
+		turn = error
+		_leg_yaw_rate = 0.0
+	_spin_chassis(turn)
+	if absf(error - turn) < LEG_FRONT_TOLERANCE:
+		leg_returning = false
+
+func _leg_front_ready(direction: Vector3) -> bool:
+	if leg_reversed or leg_returning or absf(angle_difference(chassis_visual.rotation.y, gimbal_yaw)) > LEG_FRONT_TOLERANCE:
+		return false
+	var front := Vector3.FORWARD.rotated(Vector3.UP, chassis_visual.rotation.y)
+	var motion := Vector3(velocity.x, 0, velocity.z)
+	return (direction.is_zero_approx() or direction.dot(front) > 0.7) \
+		and (motion.length_squared() < 0.01 or motion.normalized().dot(front) > 0.7)
+
 func _update_player_spin() -> void:
 	spin_top_enabled = _spin_held and tunnel_fold_state == "normal" and penalty.chassis_s <= 0.0
 	if archetype != "leg_infantry":
@@ -791,9 +838,9 @@ func _drive_player(delta: float) -> void:
 		if Input.is_key_pressed(KEY_D): move_in.x += 1.0
 
 	var want_move := move_in.length_squared() > 0.001
-	var want_jump := not player_input_blocked and not spin_top_enabled and Input.is_key_pressed(KEY_SPACE)
-	if want_jump:
-		_jump_buffer_timer = 0.12
+	var space_down := Input.is_key_pressed(KEY_SPACE)
+	var want_jump := space_down and not _space_held and not player_input_blocked
+	_space_held = space_down
 	_sync_wheel_spin_exit_state()
 
 	var speed := _effective_speed()
@@ -820,9 +867,15 @@ func _drive_player(delta: float) -> void:
 	velocity.z = drive.y
 
 	var standing_on_robot := _is_standing_on_robot()
-	var leg_jump_locked := leg_spin_locked or (archetype == "leg_infantry" and leg_spin_down_timer > 0.0) or _landing_jump_lock > 0.0 or standing_on_robot
+	var leg_jump_locked := leg_spin_locked or leg_spin_down_timer > 0.0 or _landing_jump_lock > 0.0 or standing_on_robot
+	if cad_rig.leg:
+		if not _leg_front_ready(move_dir) or penalty.chassis_s > 0.0 or spin_top_enabled:
+			_jump_buffer_timer = 0.0
+			leg_jump_locked = true
+		elif want_jump:
+			_jump_buffer_timer = 0.12
 	var can_takeoff := (is_on_floor() and get_floor_normal().y >= 0.90) or _coyote_timer > 0.0
-	if not leg_jump_locked and bool(spec["can_jump"]) and (want_jump or _jump_buffer_timer > 0.0) and can_takeoff and jump_cd <= 0.0:
+	if not leg_jump_locked and bool(spec["can_jump"]) and _jump_buffer_timer > 0.0 and can_takeoff and jump_cd <= 0.0:
 		_begin_jump(float(spec["jump_velocity"]), 0.65)
 		_jump_buffer_timer = 0.0
 		_coyote_timer = 0.0
@@ -844,6 +897,8 @@ func _drive_player(delta: float) -> void:
 
 func _step_player(delta: float) -> void:
 	_update_player_spin()
+	if cad_rig.leg:
+		_follow_leg_heading(delta)
 	if climbing_step():
 		_pull_up(delta)
 	else:
@@ -1396,7 +1451,7 @@ func _update_stand(delta: float) -> void:
 func _try_pull_up(forward: Vector3) -> void:
 	# The physical hull has already struck a riser. Confirm a flat tread
 	# behind the contact and enough room for the whole car to clear the lip.
-	if get_floor_normal().y < 0.95 or penalty.chassis_s > 0.0:
+	if not _leg_front_ready(forward) or get_floor_normal().y < 0.95 or penalty.chassis_s > 0.0:
 		return
 	var space := get_world_3d().direct_space_state
 	for i in get_slide_collision_count():
@@ -2766,6 +2821,10 @@ func _step_powered_off(delta: float) -> void:
 func _set_dead_collision(dead: bool) -> void:
 	_wall_normals.clear()
 	_rune_shot_pending = false
+	_leg_yaw_rate = 0.0
+	leg_returning = false
+	_jump_buffer_timer = 0.0
+	_space_held = Input.is_key_pressed(KEY_SPACE)
 	_leg_push_speed = 0.0
 	_leg_impact = 0.0
 	_jump_start_y = NAN

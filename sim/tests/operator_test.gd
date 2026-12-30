@@ -152,6 +152,14 @@ func _ready() -> void:
 			break
 		await get_tree().physics_frame
 	await _test_trigger_modes()
+	controlled_robot.gimbal_yaw += PI
+	await get_tree().physics_frame
+	_check(controlled_robot.leg_reversed, "Fast aim turn did not select the rear")
+	_key(KEY_X)
+	_check(controlled_robot.leg_returning and not controlled_robot.leg_reversed, "X did not force front follow")
+	for i in 50:
+		await get_tree().physics_frame
+	_check(not controlled_robot.leg_returning, "X did not finish returning")
 	_key(KEY_SHIFT)
 	_check(controlled_robot.spin_top_enabled, "Grounded leg infantry cannot spin")
 	var yaw_start: float = controlled_robot._chassis_visual_physics_rotation.y
@@ -190,6 +198,10 @@ func _ready() -> void:
 	await _frame("blue")
 	_check_view(false)
 	_check(controlled_robot == MatchRules.robots.blue_tunnel_1, "Blue infantry selection ignored")
+	var x_key := InputEventKey.new()
+	x_key.keycode = KEY_X
+	x_key.pressed = true
+	_check(not controls.handle_key(x_key, controlled_robot), "Wheeled infantry claimed the leg-only X command")
 	_check(not hud_node.help_panel.visible, "New match kept old help state")
 	_key(KEY_Q)
 	_check(not controlled_robot.spin_top_enabled, "Legacy Q toggle is still active")
