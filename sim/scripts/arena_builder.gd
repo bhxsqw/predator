@@ -9,8 +9,6 @@ const OUTPOST_ROTATION_SPEED := 0.8 * PI # Official RMUC / Daedalus 0.8*PI rad/s
 
 var outposts: Dictionary = {}
 var bases: Dictionary = {}
-var zone_rings: Dictionary = {}
-var rune_pads: Dictionary = {}
 var rune_rotor: Node3D = null
 var node_debug_root: Node3D
 var show_node_debug := false
@@ -43,28 +41,6 @@ func _process(delta: float) -> void:
 
 	for team in bases:
 		Targets.update_base(bases[team], team, delta)
-
-	# Live 3D Territory & Fortress Zone Rings (reflect ownership & flash amber when contested/capturing!)
-	for z_key in zone_rings.keys():
-		var zinfo: Dictionary = zone_rings[z_key]
-		var ring_mi: MeshInstance3D = zinfo.get("mesh")
-		var rmat: StandardMaterial3D = zinfo.get("mat")
-		if not is_instance_valid(ring_mi) or rmat == null:
-			continue
-		var tid: String = str(zinfo.get("tid", ""))
-		var ter: Dictionary = MatchRules.territories.get(tid, {})
-		var owner: String = str(ter.get("owner", "red"))
-		var contested: bool = bool(ter.get("contested", false))
-		var cap_prog: float = float(ter.get("progress", 0.0))
-		var base_col := _zone_color(owner)
-		var energy := 0.06
-		if contested or cap_prog > 0.1:
-			var pulse := 0.5 + 0.5 * sin(_pulse_t * 7.5)
-			base_col = base_col.lerp(Color(1.0, 0.76, 0.22), 0.65 + 0.35 * pulse)
-			energy = 0.38 + 0.45 * pulse
-		rmat.albedo_color = base_col
-		rmat.emission = base_col
-		rmat.emission_energy_multiplier = energy
 
 	if is_instance_valid(rune_rotor):
 		var any_large := false
@@ -116,17 +92,6 @@ func _process(delta: float) -> void:
 					bm.emission = off_c
 					bm.emission_energy_multiplier = 0.0
 
-			if rune_pads.has(tk):
-				var pmat: StandardMaterial3D = rune_pads[tk].get("mat")
-				if pmat != null:
-					if buff_rem > 0.0:
-						pmat.emission_energy_multiplier = 0.95
-					elif lit_count > 0 or str(rs.get("activating_robot", "")) != "":
-						pmat.emission_energy_multiplier = 0.76 + 0.55 * (0.5 + 0.5 * sin(_pulse_t * 12.0))
-					elif open_now:
-						pmat.emission_energy_multiplier = 0.24 + 0.3 * (0.5 + 0.5 * sin(_pulse_t * 4.5))
-					else:
-						pmat.emission_energy_multiplier = 0.06
 		# Official RMUC speed curves: Small Rune = 1.047 rad/s (10 RPM), Large Rune = 0.785*sin(1.884*t) + 1.305 rad/s!
 		var omega := (0.785 * sin(1.884 * _pulse_t) + 1.305) if any_large else 1.047
 		MatchRules.rune_rotor_omega = omega
@@ -160,8 +125,6 @@ func build_arena() -> void:
 		MatchRules.outposts[team] = outposts[team]
 		bases[team] = Targets.build_base(geo, team, DisplayServer.get_name() != "headless")
 		MatchRules.bases[team] = bases[team]
-	if DisplayServer.get_name() != "headless":
-		_build_territory_zone_rings(geo)
 	_build_central_highland_solid_core(geo)
 	_build_tunnel_cliff_guardrails(geo)
 	_build_tech_core_nav_exclusion(geo)
@@ -187,73 +150,6 @@ func build_arena() -> void:
 	nav_region.navigation_mesh = nav_mesh
 	nav_region.bake_navigation_mesh(false)
 	_build_wheel_leg_jump_links(nav_region)
-
-func _zone_color(team: String) -> Color:
-	return Color("ba3c36") if team == "red" else Color("356cb4")
-
-func _build_territory_zone_rings(parent: Node3D) -> void:
-	## Territory status indicators follow the CAD plinths and fortress crowns.
-	zone_rings.clear()
-	var defs := [
-		{"key": "r_out", "node": "R_OUTPOST", "tid": "red_outpost", "rad": 0.298, "dy": 0.158},
-		{"key": "b_out", "node": "B_OUTPOST", "tid": "blue_outpost", "rad": 0.298, "dy": 0.158},
-		{"key": "r_fort", "node": "R_FORTRESS", "tid": "red_base", "rad": 0.61, "dy": 0.008},
-		{"key": "b_fort", "node": "B_FORTRESS", "tid": "blue_base", "rad": 0.61, "dy": 0.008},
-	]
-	for d in defs:
-		var torus := TorusMesh.new()
-		var rad := float(d["rad"])
-		torus.inner_radius = rad - 0.015
-		torus.outer_radius = rad + 0.015
-		torus.rings = 24
-		torus.ring_segments = 8
-		var is_red := str(d["tid"]).begins_with("red_")
-		var rmat := _make_emissive_mat(_zone_color("red" if is_red else "blue"), 0.06)
-		rmat.roughness = 0.75
-		var mi := MeshInstance3D.new()
-		mi.name = "ZoneRing_" + str(d["key"])
-		mi.mesh = torus
-		mi.material_override = rmat
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.position = GameConfig.get_node_godot_pos(str(d["node"])) + Vector3(0.0, float(d["dy"]), 0.0)
-		if str(d["key"]).ends_with("_out"):
-			mi.rotation.x = deg_to_rad(1.5 if is_red else -1.5)
-		mi.scale.y = 0.22
-		parent.add_child(mi)
-		zone_rings[str(d["key"])] = {"mesh": mi, "mat": rmat, "tid": str(d["tid"])}
-
-	# Official RMUC 2027 Energy Mechanism Activation Pads (Red & Blue deck positions facing the central 5-blade rotor!)
-	rune_pads.clear()
-	for tk in ["red", "blue"]:
-		var pad_pos: Vector3 = MatchRules.get_rune_pad_godot_pos(tk) + Vector3(0.0, 0.012, 0.0)
-		var pmat := _make_emissive_mat(_zone_color(tk), 0.06)
-		pmat.roughness = 0.75
-		var pring := TorusMesh.new()
-		pring.inner_radius = 0.632
-		pring.outer_radius = 0.668
-		pring.rings = 28
-		pring.ring_segments = 8
-		var pmi := MeshInstance3D.new()
-		pmi.name = "RunePad_" + tk
-		pmi.mesh = pring
-		pmi.material_override = pmat
-		pmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		pmi.position = pad_pos
-		pmi.scale.y = 0.18
-		parent.add_child(pmi)
-		# Inner directional crosshair chevron pointing directly toward central Energy Mechanism (14.0, 7.5)
-		var center_g := GameConfig.rm_to_godot(14.0, 7.5, GameConfig.Field.DECK_HEIGHT)
-		var dir_v := Vector3(center_g.x - pad_pos.x, 0.0, center_g.z - pad_pos.z).normalized()
-		var bar := MeshInstance3D.new()
-		var bmesh := BoxMesh.new()
-		bmesh.size = Vector3(0.08, 0.012, 0.56)
-		bar.mesh = bmesh
-		bar.material_override = pmat
-		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		bar.position = pad_pos + dir_v * 0.22
-		bar.rotation.y = atan2(dir_v.x, dir_v.z)
-		parent.add_child(bar)
-		rune_pads[tk] = {"mesh": pmi, "mat": pmat}
 
 func _build_node_debug_overlay() -> void:
 	node_debug_root = Node3D.new()
