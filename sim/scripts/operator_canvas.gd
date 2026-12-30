@@ -74,7 +74,7 @@ func meter(key: String, x: float, y: float, w: float, h: float, fraction: float,
 	dst.size.x *= fill
 	draw_texture_rect_region(sheet, dst, src, tint)
 
-# Clip the client's heat texture to a clockwise sector, starting at twelve.
+# Screen Y points down. Sweep from twelve towards nine without flipping the art.
 func heat_sector(key: String, fraction: float) -> void:
 	if fraction <= 0.001:
 		return
@@ -82,11 +82,11 @@ func heat_sector(key: String, fraction: float) -> void:
 		art(key, CENTER.x, CENTER.y, 256, 256)
 		return
 	var points := PackedVector2Array([Vector2.ZERO, Vector2.UP])
-	for corner in [Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1), Vector2(-1, -1)]:
+	for corner in [Vector2(-1, -1), Vector2(-1, 1), Vector2(1, 1), Vector2(1, -1)]:
 		if (points.size() - 2) * 0.25 + 0.125 >= fraction:
 			break
 		points.append(corner)
-	var end := Vector2.UP.rotated(TAU * fraction)
+	var end := Vector2.UP.rotated(-TAU * fraction)
 	points.append(end / maxf(absf(end.x), absf(end.y)))
 	var src: Rect2 = Regions.REGIONS[key]
 	var uv := PackedVector2Array()

@@ -213,6 +213,8 @@ var nav_agent: NavigationAgent3D
 var hp_label_3d: Label3D
 var spec: Dictionary = {}
 var chassis_half_size: Vector2
+var _wall_normals: Array[Vector2] = []
+var _wall_probe := KinematicCollision3D.new()
 var penalty := preload("res://scripts/assembly_penalty.gd").new()
 
 func _ready() -> void:
@@ -1422,9 +1424,29 @@ func _drive_chassis() -> void:
 		velocity.x = 0.0
 		velocity.z = 0.0
 		spin_top_enabled = false
+	# Reject motor input into existing contacts before moving. Otherwise the
+	# solver alternates between advancing and pushing the chassis back out.
+	var snap := floor_snap_length
+	var following_rise := false
+	_clip_wall_velocity()
+	if not _wall_normals.is_empty() and is_on_floor() and velocity.y == 0.0:
+		# Track the PVC crossfall instead of snapping down a full ledge beside
+		# the wall. Allow 0.05 mm/tick of rise at 100 Hz for slow diagonal
+		# slides. Let the solver handle steeper climbs and changes of slope.
+		var floor_n := get_floor_normal()
+		velocity.y = minf(0.005, -velocity.dot(floor_n) / floor_n.y)
+		following_rise = velocity.y > 0.0
+		floor_snap_length = safe_margin
 	move_and_slide()
+	if following_rise:
+		# Positive velocity disables automatic floor snap, even for tiny rises.
+		apply_floor_snap()
+		velocity.y = 0.0
+	floor_snap_length = snap
 	_enforce_above_walkable_floor()
-	_resolve_realistic_collisions()
+	_resolve_robot_collisions()
+	_update_wall_contacts()
+	_clip_wall_velocity()
 	if not is_nan(_jump_start_y):
 		if is_on_floor() or velocity.y <= 0.0:
 			_jump_start_y = NAN
@@ -1436,6 +1458,50 @@ func _drive_chassis() -> void:
 			var push := clampf(rise / MESH_BUILDER.CadRig.LEG_TRAVEL, 0.0, 1.0)
 			stand_lift = minf(stand_lift, 1.0 - push)
 			leg_lift = (push + stand_lift) * smoothstep(0.0, 2.0, velocity.y)
+
+func _update_wall_contacts() -> void:
+	if is_on_wall():
+		# At rest, a corner may alternate between the two faces in the report.
+		if get_position_delta().length_squared() > 1e-8:
+			_wall_normals.clear()
+		for i in get_slide_collision_count():
+			_add_wall_contacts(get_slide_collision(i))
+	elif not _wall_normals.is_empty():
+		# Parallel travel sometimes reports only the floor. Recheck the box
+		# at rest to distinguish that case from driving past the wall's end.
+		_wall_normals.clear()
+		if test_move(global_transform, Vector3.ZERO, _wall_probe, safe_margin + 0.002, true, 16):
+			_add_wall_contacts(_wall_probe)
+
+func _add_wall_contacts(hit: KinematicCollision3D) -> void:
+	var floor_y := cos(floor_max_angle)
+	for j in hit.get_collision_count():
+		var n := hit.get_normal(j)
+		if absf(n.y) >= floor_y:
+			continue
+		var wall := Vector2(n.x, n.z).normalized()
+		if wall not in _wall_normals and hit.get_collider(j) is StaticBody3D:
+			_wall_normals.append(wall)
+
+func _clip_wall_velocity() -> void:
+	if _wall_normals.is_empty():
+		return
+	var drive := Vector2(velocity.x, velocity.z)
+	var slide := drive
+	var most_inward := 0.0
+	for wall in _wall_normals:
+		var vn := drive.dot(wall)
+		if vn < most_inward:
+			most_inward = vn
+			slide = drive - wall * vn
+	# In a corner the closest tangent may point through the second face.
+	# In that case the closest legal horizontal velocity is zero.
+	for wall in _wall_normals:
+		if slide.dot(wall) < -0.00001:
+			slide = Vector2.ZERO
+			break
+	velocity.x = slide.x
+	velocity.z = slide.y
 
 func _enforce_above_walkable_floor() -> void:
 	## Anti-floor-clipping guard for hollow ConcavePolygonShape3D raised decks (0.20m Trapezoid/Highway, 0.30m Highland):
@@ -1465,8 +1531,7 @@ func _enforce_above_walkable_floor() -> void:
 			global_position.y = hit_y + 0.015
 			velocity.y = maxf(0.0, velocity.y)
 
-func _resolve_realistic_collisions() -> void:
-	## Realistic bumper restitution & robot-to-robot elastic bump + strict anti-riding off robot roofs!
+func _resolve_robot_collisions() -> void:
 	for i in range(get_slide_collision_count()):
 		var col := get_slide_collision(i)
 		if col == null:
@@ -1495,12 +1560,6 @@ func _resolve_realistic_collisions() -> void:
 					if MatchRules.is_authority():
 						collider.velocity.x -= away.x * (impulse * 0.5)
 						collider.velocity.z -= away.z * (impulse * 0.5)
-		elif absf(n.y) < 0.25:
-			# Subtle wall/obstacle bumper deflection (prevents dead sticking without rubbery bounce)
-			var vn := velocity.x * n.x + velocity.z * n.z
-			if vn < -0.35:
-				velocity.x -= 1.12 * vn * n.x
-				velocity.z -= 1.12 * vn * n.z
 
 func _update_tunnel_fold(delta: float) -> void:
 	## Both Guigui roles use the same 0.28 s fold and release transition.
@@ -2645,12 +2704,13 @@ func _step_powered_off(delta: float) -> void:
 		barrel_visual.position.z = lerpf(barrel_visual.position.z, 0.0, minf(1.0, delta * 12.0))
 
 func _set_dead_collision(dead: bool) -> void:
+	_wall_normals.clear()
 	_rune_shot_pending = false
 	_jump_start_y = NAN
 	_reset_stand()
-	# A powered-off robot remains a solid obstacle. Only its armor hitboxes
-	# leave the damage layer, so bullets cannot score on a dead chassis.
-	collision_layer = 2
+	# A powered-off chassis still blocks traffic until a red card ejects it.
+	# Armor stops registering hits in either case.
+	collision_layer = 0 if dead and penalty.ejected else 2
 	for p in armor_plates:
 		if is_instance_valid(p):
 			p.collision_layer = 0 if dead else 4
