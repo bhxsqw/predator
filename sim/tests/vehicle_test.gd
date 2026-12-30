@@ -60,8 +60,30 @@ func _ready() -> void:
 		red[1].visible = true
 		_pose(red[1], 1.0)
 		await _shot("fold", Vector3(5.23, 0.58, 7.92), Vector3(4.1, 0.12, 7.5), 30)
+	_check_spin_and_approach(red[1])
 	print("Vehicle test ", "FAILED" if failed else "PASSED")
 	get_tree().quit(1 if failed else 0)
+
+func _check_spin_and_approach(car) -> void:
+	# Spin for 60 simulated seconds, then fold without rescaling the joints.
+	for tick in 6000:
+		car._spin_chassis(0.0594)
+		car.cad_rig.update_drive(car.chassis_visual, Vector3.ZERO, true, 0.01)
+	_pose(car, 0.2)
+	for part in [car.chassis_visual, car.cad_rig.yaw] + car.cad_rig.wheels:
+		var basis: Basis = part.basis
+		check((basis.transposed() * basis).is_equal_approx(Basis.IDENTITY), "Spin drift on " + part.name)
+	# Slowing down at the portal must not undo the fold before entering.
+	var mouth: Vector2 = GameConfig.Field.PORTALS[2].p
+	car.position = GameConfig.rm_to_godot(mouth.x + 0.78, mouth.y)
+	car.velocity = Vector3.LEFT * 2.0
+	car._update_tunnel_fold(0.01)
+	check(car.tunnel_fold_state == "folding", "Late fold")
+	car.velocity = Vector3.LEFT * 0.5
+	for tick in 30:
+		car.position += car.velocity * 0.01
+		car._update_tunnel_fold(0.01)
+	check(car.tunnel_fold_state == "crawling", "Fold reversed while slowing down")
 
 func _pose(car, amount: float) -> void:
 	car.cad_rig.update_gimbal(car.chassis_visual, car.gimbal_yaw_node, car.gimbal_pitch_node, amount, 0.1)

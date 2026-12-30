@@ -7,8 +7,8 @@ extends CharacterBody3D
 const PROJECTILE_SCRIPT = preload("res://scripts/projectile.gd")
 const MESH_BUILDER = preload("res://scripts/robot_mesh_builder.gd")
 const CALLSIGN_LAYER := 4 # Independent of layer 2 tracers and hit effects.
-const FPV_MOUNT := Vector3(0.0, 0.098, -0.120)
-const FPV_FOLDED_MOUNT := Vector3(0.0, 0.018, -0.235)
+# Extra manual depression allows the driver to inspect the front deck.
+const MANUAL_MIN_PITCH := deg_to_rad(-44.0)
 
 @export var robot_id: String = "red_infantry_1"
 @export var team: String = "red"
@@ -182,6 +182,7 @@ var aim_cam_anchor: Node3D
 var cam_fpv: Camera3D
 var cam_tpv: Camera3D
 var _previous_player_position := Vector3.ZERO
+var _previous_fold := 0.0
 var _chassis_visual_previous_position := Vector3.ZERO
 var _chassis_visual_previous_rotation := Vector3.ZERO
 var _chassis_visual_physics_position := Vector3.ZERO
@@ -264,14 +265,17 @@ func _build_visual_and_cameras() -> void:
 	aim_cam_anchor.position = Vector3(0.0, 0.045, 0.0)
 	gimbal_pitch_node.add_child(aim_cam_anchor)
 
-	# First-Person Operator Camera (positioned cleanly above the short official 17mm barrel & speed monitor!)
+	# Ride the physical pitch carriage, including Guigui's RollFold parent.
+	# The dedicated server has only the logical sight, no imported meshes.
 	cam_fpv = Camera3D.new()
-	cam_fpv.position = FPV_MOUNT
-	cam_fpv.fov = 72.0
+	cam_fpv.name = "OperatorCamera"
+	cam_fpv.position = MESH_BUILDER.CadRig.LEG_VIDEO if cad_rig.leg else MESH_BUILDER.CadRig.GUI_VIDEO
+	cam_fpv.fov = 78.0 if cad_rig.leg else 80.0
 	cam_fpv.cull_mask &= ~CALLSIGN_LAYER
-	cam_fpv.near = 0.08
+	cam_fpv.near = 0.012
 	cam_fpv.current = false
-	gimbal_pitch_node.add_child(cam_fpv)
+	var carrier := cad_rig.pitch if cad_rig.pitch else gimbal_pitch_node
+	carrier.add_child(cam_fpv)
 
 	# Third-Person Chase Camera (mounted under gimbal_pitch_node so vertical mouse look works in TPV too!)
 	cam_tpv = Camera3D.new()
@@ -330,6 +334,7 @@ func set_active_camera(enabled: bool) -> void:
 		return
 	set_process(enabled and first_person)
 	_previous_player_position = global_position
+	_previous_fold = tunnel_fold_alpha
 	if not enabled:
 		cam_fpv.current = false
 		cam_tpv.current = false
@@ -351,34 +356,40 @@ func get_aim_camera_image() -> Image:
 	return aim_viewport.get_texture().get_image()
 
 func _process(_delta: float) -> void:
-	# Smooth only the operator view between 100 Hz movement steps. Muzzle,
-	# collision shapes and the separate aiming sensor stay at the physics pose.
-	var mount := FPV_MOUNT.lerp(FPV_FOLDED_MOUNT, smoothstep(0.0, 0.75, tunnel_fold_alpha))
+	_render_player_pose(clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0))
+
+func _render_player_pose(alpha: float) -> void:
+	# Apply one shared interpolation to the body, barrel and video camera.
+	# The movement residual must be discarded on teleport and respawn.
 	var offset := _previous_player_position - global_position
-	# Snap to the new position on respawn or a large network correction.
-	if is_alive and control_mode == "player" and offset.length_squared() < 0.01:
-		offset *= 1.0 - clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
-		mount += gimbal_pitch_node.global_basis.inverse() * offset
-	cam_fpv.position = mount
-	if not is_instance_valid(chassis_visual):
-		return
-	# The chassis is a child of the physics body. Apply the same residual
-	# movement used by the camera, then interpolate suspension and heading so
-	# looking down never exposes 100 Hz position steps at a high refresh rate.
-	var alpha := clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
-	var local_root_offset := global_transform.basis.inverse() * offset
-	chassis_visual.position = _chassis_visual_physics_position + local_root_offset + \
-		(_chassis_visual_previous_position - _chassis_visual_physics_position) * (1.0 - alpha)
+	if not is_alive or control_mode != "player" or offset.length_squared() >= 0.01:
+		offset = Vector3.ZERO
+	chassis_visual.position = _chassis_visual_previous_position.lerp(_chassis_visual_physics_position, alpha) \
+		+ global_basis.inverse() * offset * (1.0 - alpha)
 	chassis_visual.rotation = Vector3(
 		lerp_angle(_chassis_visual_previous_rotation.x, _chassis_visual_physics_rotation.x, alpha),
 		lerp_angle(_chassis_visual_previous_rotation.y, _chassis_visual_physics_rotation.y, alpha),
 		lerp_angle(_chassis_visual_previous_rotation.z, _chassis_visual_physics_rotation.z, alpha))
+	var fold := lerpf(_previous_fold, tunnel_fold_alpha, alpha)
+	var elevation := _sight_pitch(fold) if is_alive else gimbal_pitch_node.rotation.x
+	cad_rig.pose_head(chassis_visual, gimbal_yaw_node, elevation, fold)
+	if not cad_rig.pitch:
+		cam_fpv.rotation.z = MESH_BUILDER.CadRig.fold_roll(fold)
+
+func _sight_pitch(fold: float) -> float:
+	return clampf(gimbal_pitch * (1.0 - fold), MANUAL_MIN_PITCH, deg_to_rad(44.0))
 
 func _sync_gimbal_rotation() -> void:
 	gimbal_yaw_node.rotation.y = gimbal_yaw
-	gimbal_pitch_node.rotation.x = clampf(gimbal_pitch * (1.0 - tunnel_fold_alpha), deg_to_rad(-28.0), deg_to_rad(44.0))
+	gimbal_pitch_node.rotation.x = _sight_pitch(tunnel_fold_alpha)
+
+func _spin_chassis(angle: float) -> void:
+	# Rebuild the YXZ rotation from a bounded heading. Accumulating basis
+	# products in a long spin introduces scale into the gimbal transform.
+	chassis_visual.rotation.y = wrapf(chassis_visual.rotation.y + angle, -PI, PI)
 
 func _physics_process(delta: float) -> void:
+	_previous_fold = tunnel_fold_alpha
 	if is_instance_valid(chassis_visual):
 		_chassis_visual_previous_position = _chassis_visual_physics_position
 		_chassis_visual_previous_rotation = _chassis_visual_physics_rotation
@@ -473,12 +484,14 @@ func _update_visual_physics_fx(delta: float) -> void:
 					var turn_rate := 20.0 if not is_on_floor() else 14.5
 					chassis_visual.rotation.y = lerp_angle(cur_y, tgt_y, minf(1.0, delta * turn_rate))
 			else:
-				# 4-wheel mecanum/swerve: follow travel direction inside tunnels, else classic RM chassis-follow-gimbal!
+				# Park the folding head across the deck, away from the front
+				# roller. The omni base can strafe along the sight direction.
 				var tgt_y := gimbal_yaw
-				if tunnel_fold_state != "normal" and horiz_vel.length_squared() > 0.04:
-					var t_yaw := atan2(-horiz_vel.x, -horiz_vel.z)
-					tgt_y = t_yaw if absf(angle_difference(chassis_visual.rotation.y, t_yaw)) <= PI * 0.5 else wrapf(t_yaw + PI, -PI, PI)
-				chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, tgt_y, minf(1.0, delta * 7.5))
+				var turn_rate := 7.5
+				if tunnel_fold_alpha > 0.0:
+					tgt_y -= MESH_BUILDER.CadRig.PARK_HEADING * smoothstep(0.0, 0.55, tunnel_fold_alpha)
+					turn_rate = 17.0
+				chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, tgt_y, minf(1.0, delta * turn_rate))
 
 		var c_basis := chassis_visual.global_transform.basis
 		var c_fwd := Vector3(-c_basis.z.x, 0.0, -c_basis.z.z).normalized()
@@ -716,7 +729,7 @@ func _step_player(delta: float) -> void:
 	_check_tunnel_buff_crossing()
 
 	if spin_top_enabled:
-		chassis_visual.rotate_y(float(spec["spin_speed"]) * delta)
+		_spin_chassis(float(spec["spin_speed"]) * delta)
 
 	# Auto-Aim takeover when holding RMB (external SZU bridge if present, else built-in 3D ballistic tracker!)
 	var left := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
@@ -821,7 +834,7 @@ func _step_rl_ai(delta: float) -> void:
 	if leg_holding_spin:
 		velocity.x = 0.0
 		velocity.z = 0.0
-		chassis_visual.rotate_y(float(spec["spin_speed"]) * 0.85 * delta)
+		_spin_chassis(float(spec["spin_speed"]) * 0.85 * delta)
 	elif _ai_vault_timer > 0.0:
 		_ai_vault_timer = maxf(0.0, _ai_vault_timer - delta)
 		desired_dir = _ai_vault_dir
@@ -1007,7 +1020,7 @@ func _step_rl_ai(delta: float) -> void:
 		spin_top_enabled = want_spin
 		_sync_wheel_spin_exit_state()
 		if want_spin:
-			chassis_visual.rotate_y(float(spec["spin_speed"]) * 0.78 * delta)
+			_spin_chassis(float(spec["spin_speed"]) * 0.78 * delta)
 
 	# 250 Hz Isomorphic Real Auto-Aim for EVERY AI robot (locked while Weakened, buyback 3s invuln, folding in tunnel, or fire_intent == interact!)
 	if not weakened and buyback_gun_lock_timer <= 0.0 and tunnel_fold_state == "normal" and rl_fire_intent != "interact":
@@ -2119,11 +2132,11 @@ func apply_mouse_look(rel: Vector2, sensitivity: float = 0.0028) -> void:
 	if auto_aim_active and (ext_aim_valid or _player_builtin_aim_locked):
 		return
 	gimbal_yaw -= rel.x * sensitivity
-	gimbal_pitch = clampf(gimbal_pitch - rel.y * sensitivity, deg_to_rad(-28.0), deg_to_rad(32.0))
+	gimbal_pitch = clampf(gimbal_pitch - rel.y * sensitivity, MANUAL_MIN_PITCH, deg_to_rad(32.0))
 	# Apply mouse input before the next draw, including frames between ticks.
 	if is_alive:
 		_sync_gimbal_rotation()
-		cad_rig.update_gimbal(chassis_visual, gimbal_yaw_node, gimbal_pitch_node, tunnel_fold_alpha, 0.0)
+		cad_rig.pose_head(chassis_visual, gimbal_yaw_node, gimbal_pitch_node.rotation.x, tunnel_fold_alpha)
 
 func try_switch_stance(new_stance: String) -> void:
 	if archetype != "tunnel_sentry" or weakened or stance_cd > 0.0:
