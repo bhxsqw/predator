@@ -1,18 +1,12 @@
 extends RefCounted
-## Clean, Lightweight 1:1 Official RoboMaster Armor & Open-Source GLB Vehicle Builder.
-##
-## Open-source mechanical meshes (indexed lightweight smooth-normal GLBs):
-##   - Chassis / Mecanum Wheels / Gimbal Yaw & Pitch / Official 17mm Speed Monitor / Light Indicator: robomaster-oss/rmoss_gz_resources
-##   - Livox MID-360 3D LiDAR & Industrial Vision Camera: SMBU-PolarBear-Robotics-Team/pb2025_robot_description
-##   - 5-Bar Wheel-Leg Balancing Chassis: 34fdsf232sa/MC02-Infantry-RL
-##
-## Official RM Small Armor Geometry (strictly calibrated for SZU ONNX + IPPE PnP + V-APF):
-##   - Lightbar center-to-center width : 126.0 mm (calibrated to 135mm IPPE)
-##   - Lightbar active height          :  56.0 mm
-##   - Lightbar width                  :  11.0 mm
-##   - Outer matte armor housing       : 142.0 mm x 125.0 mm x 22.0 mm
-##   - Number sticker face             : 110.0 mm x 125.0 mm centered between lightbars
-##   - Installation tilt               :  15.0 deg upward relative to level chassis
+## Shared vehicle scenes, low-cost shadow hulls and gameplay armor targets.
+## The imported cars already include housings, tires, stickers and light bars.
+
+const CadRig := preload("res://scripts/robot_cad_rig.gd")
+const MODEL_PATHS := {
+	"serial_leg_26": "res://assets/models/serial_leg_26/serial_leg_26.glb",
+	"guigui_11": "res://assets/models/guigui_11/guigui_11.glb",
+}
 
 const SMALL_LIGHTBAR_SPAN_M := 0.126
 const LARGE_LIGHTBAR_SPAN_M := 0.216
@@ -20,84 +14,32 @@ const LIGHTBAR_HEIGHT_M := 0.056
 const LIGHTBAR_WIDTH_M := 0.011
 const ARMOR_HOUSING_H_M := 0.125
 const ARMOR_TILT_DEG := 15.0
-
-const MODEL_PATHS := {
-	"chassis": "res://assets/models/rm_chassis.glb",
-	"gimbal_yaw": "res://assets/models/rm_gimbal_yaw.glb",
-	"gimbal_pitch": "res://assets/models/rm_gimbal_pitch.glb",
-	"mid360": "res://assets/models/rm_mid360.glb",
-	"leg_chassis": "res://assets/models/rm_leg_chassis.glb",
-	"leg_left": "res://assets/models/rm_leg_left.glb",
-	"leg_right": "res://assets/models/rm_leg_right.glb",
+const PLATE_YAW := [PI, PI * 0.5, 0.0, -PI * 0.5]
+# Midpoints between the CAD light guides in ground coordinates. Guigui's
+# armor is deliberately off-center. Keep front/right/back/left network IDs.
+const PLATE_CENTERS := {
+	"serial_leg_26": [
+		Vector3(0, 0.25513, -0.24295), Vector3(0.26690, 0.28715, 0),
+		Vector3(0, 0.25413, 0.24295), Vector3(-0.26690, 0.28715, 0),
+	],
+	"guigui_11": [
+		Vector3(0.044, 0.11254, -0.27619), Vector3(0.28169, 0.11163, -0.020),
+		Vector3(0.044, 0.11254, 0.27619), Vector3(-0.28169, 0.11158, -0.020),
+	],
 }
 
 static var _armor_mesh_cache: Dictionary = {}
 static var _armor_mat_cache: Dictionary = {}
 static var _glb_scene_cache: Dictionary = {}
 static var _loading_models: Dictionary = {}
-static var _wheel_mesh_cache: Dictionary = {}
 static var _chassis_shadow_cache: Dictionary = {}
 static var _muzzle_flash_mesh: ArrayMesh = null
 
-class MeshBatcher:
-	var buckets: Dictionary = {}
-
-	func _get_st(key: String, mat: Material, shadows: bool, is_accent: bool) -> SurfaceTool:
-		var k := key + ("_s" if shadows else "_ns") + ("_ac" if is_accent else "")
-		if not buckets.has(k):
-			var st := SurfaceTool.new()
-			st.begin(Mesh.PRIMITIVE_TRIANGLES)
-			buckets[k] = {"mat": mat, "st": st, "shadows": shadows, "is_accent": is_accent}
-		return buckets[k]["st"]
-
-	func add_box(key: String, mat: Material, size: Vector3, pos: Vector3, rot: Vector3 = Vector3.ZERO, shadows: bool = false, is_accent: bool = false) -> void:
-		var bm := BoxMesh.new()
-		bm.size = size
-		var xform := Transform3D(Basis.from_euler(rot), pos)
-		_get_st(key, mat, shadows, is_accent).append_from(bm, 0, xform)
-
-	func add_cyl(key: String, mat: Material, r_top: float, r_bot: float, height: float, pos: Vector3, rot: Vector3 = Vector3.ZERO, shadows: bool = false, segs: int = 14, is_accent: bool = false) -> void:
-		var cm := CylinderMesh.new()
-		cm.radial_segments = segs
-		cm.rings = 1
-		cm.top_radius = r_top
-		cm.bottom_radius = r_bot
-		cm.height = height
-		var xform := Transform3D(Basis.from_euler(rot), pos)
-		_get_st(key, mat, shadows, is_accent).append_from(cm, 0, xform)
-
-	func flush(parent: Node3D, accent_out: Array = []) -> void:
-		if DisplayServer.get_name() == "headless":
-			buckets.clear()
-			return
-		for k in buckets.keys():
-			var b: Dictionary = buckets[k]
-			var st: SurfaceTool = b["st"]
-			var mi := MeshInstance3D.new()
-			mi.mesh = st.commit()
-			mi.material_override = b["mat"]
-			if not bool(b["shadows"]):
-				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			parent.add_child(mi)
-			if bool(b["is_accent"]):
-				mi.set_meta("accent_on_mat", b["mat"])
-				accent_out.append(mi)
-		buckets.clear()
-
-	# Parts with the same transform and shadow flags can share a single instance.
-	func bake_mesh() -> ArrayMesh:
-		var mesh := ArrayMesh.new()
-		for bucket in buckets.values():
-			var st: SurfaceTool = bucket["st"]
-			st.set_material(bucket["mat"])
-			st.commit(mesh)
-		buckets.clear()
-		return mesh
 
 static func request_match_models() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
-	# Let the loader read the seven vehicle parts while the arena and lobby build.
+	# Let the loader read the two shared assemblies while the arena and lobby build.
 	for key in MODEL_PATHS:
 		if _glb_scene_cache.has(key) or _loading_models.has(key):
 			continue
@@ -121,34 +63,10 @@ static func _load_glb_scene(key: String) -> PackedScene:
 	_glb_scene_cache[key] = null
 	return null
 
-static func _instantiate_glb(
-	key: String,
-	parent: Node3D,
-	pos: Vector3,
-	mat_overrides: Dictionary,
-	accent_out: Array,
-	scale_vec: Vector3 = Vector3.ONE,
-	cast_shadows: bool = false
-) -> Node3D:
-	var scene := _load_glb_scene(key)
-	if scene == null:
-		return null
-	var inst := scene.instantiate()
-	if not (inst is Node3D):
-		inst.queue_free()
-		return null
-	var root_n := inst as Node3D
-	root_n.position = pos
-	root_n.scale = scale_vec
-	parent.add_child(root_n)
-	_apply_glb_materials(root_n, mat_overrides, accent_out, cast_shadows)
-	return root_n
-
-static func _apply_glb_materials(node: Node, mat_overrides: Dictionary, accent_out: Array, cast_shadows: bool) -> void:
+static func _apply_glb_materials(node: Node, mat_overrides: Dictionary, accent_out: Array) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
-		if not cast_shadows:
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var mesh := mi.mesh
 		if mesh != null:
 			for s_idx in range(mesh.get_surface_count()):
@@ -161,10 +79,8 @@ static func _apply_glb_materials(node: Node, mat_overrides: Dictionary, accent_o
 						mi.set_meta("accent_surface_idx", s_idx)
 						mi.set_meta("accent_on_mat", ov)
 						accent_out.append(mi)
-				elif mat_overrides.has("*"):
-					mi.set_surface_override_material(s_idx, mat_overrides["*"])
 	for ch in node.get_children():
-		_apply_glb_materials(ch, mat_overrides, accent_out, cast_shadows)
+		_apply_glb_materials(ch, mat_overrides, accent_out)
 
 static func _get_muzzle_flash_mesh() -> ArrayMesh:
 	if _muzzle_flash_mesh != null:
@@ -186,317 +102,114 @@ static func _get_muzzle_flash_mesh() -> ArrayMesh:
 	_muzzle_flash_mesh = st.commit()
 	return _muzzle_flash_mesh
 
-static func _build_clean_wheel(
-	parent: Node3D,
-	pos: Vector3,
-	wheel_r: float,
-	wheel_w: float,
-	is_mecanum: bool,
-	tire_mat: Material,
-	alloy_mat: Material,
-	gunmetal_mat: Material
-) -> Node3D:
-	# Only the transform rotates independently. Both teams use the same wheel materials.
-	var w_node: Node3D
-	if DisplayServer.get_name() == "headless":
-		w_node = Node3D.new()
-	else:
-		var key := Vector3(wheel_r, wheel_w, 1.0 if is_mecanum else 0.0)
-		if not _wheel_mesh_cache.has(key):
-			_wheel_mesh_cache[key] = _bake_wheel(wheel_r, wheel_w, is_mecanum, tire_mat, alloy_mat, gunmetal_mat)
-		var instance := MeshInstance3D.new()
-		instance.mesh = _wheel_mesh_cache[key]
-		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		w_node = instance
-	w_node.position = pos
-	w_node.set_meta("wheel_r", wheel_r)
-	parent.add_child(w_node)
-	return w_node
-
-static func _bake_wheel(
-	wheel_r: float, wheel_w: float, is_mecanum: bool,
-	tire_mat: Material, alloy_mat: Material, gunmetal_mat: Material
-) -> ArrayMesh:
-	var wb := MeshBatcher.new()
-	wb.add_cyl("tire", tire_mat, wheel_r, wheel_r, wheel_w, Vector3.ZERO, Vector3(0.0, 0.0, PI * 0.5), false, 18)
-	wb.add_cyl("alloy", alloy_mat, wheel_r * 0.62, wheel_r * 0.62, wheel_w + 0.004, Vector3.ZERO, Vector3(0.0, 0.0, PI * 0.5), false, 14)
-	wb.add_cyl("gunmetal", gunmetal_mat, wheel_r * 0.34, wheel_r * 0.34, wheel_w + 0.008, Vector3.ZERO, Vector3(0.0, 0.0, PI * 0.5), false, 12)
-	if is_mecanum:
-		for ri in range(8):
-			var a := float(ri) * TAU / 8.0
-			wb.add_box("gunmetal", gunmetal_mat, Vector3(wheel_w * 0.92, 0.010, 0.018), Vector3(0.0, sin(a) * (wheel_r - 0.002), cos(a) * (wheel_r - 0.002)), Vector3(a, deg_to_rad(35.0), 0.0), false)
-	else:
-		for si in range(4):
-			var a2 := float(si) * TAU / 4.0
-			wb.add_box("alloy", alloy_mat, Vector3(wheel_w + 0.006, 0.008, wheel_r * 0.54), Vector3(0.0, sin(a2) * wheel_r * 0.26, cos(a2) * wheel_r * 0.26), Vector3(a2, 0.0, 0.0), false)
-	return wb.bake_mesh()
-
-static func _add_chassis_shadow(chassis: Node3D, archetype: String, wheels: Array, plates: Array) -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	# One shadow surface per chassis. Leave open space beneath the wheel-leg
-	# body and use the same wheel and plate locations as the visible model.
-	if not _chassis_shadow_cache.has(archetype):
-		var leg := archetype == "leg_infantry"
-		var batch := MeshBatcher.new()
-		var deck := Vector3(0.27, 0.11, 0.29) if leg else Vector3(0.30, 0.08, 0.34)
-		var top := 0.32 if leg else 0.148
-		batch.add_box("shadow", null, deck, Vector3(0.0, top - deck.y * 0.5, 0.0))
-		for wheel in wheels:
-			var center: Vector3 = wheel.position
-			var radius: float = wheel.get_meta("wheel_r")
-			if leg:
-				center = wheel.get_parent().transform * center
-				batch.add_box("shadow", null, Vector3(0.028, 0.19, 0.04), Vector3(center.x, 0.17, center.z))
-			batch.add_cyl("shadow", null, radius, radius, 0.038 if leg else 0.044,
-				center, Vector3(0.0, 0.0, PI * 0.5), false, 10)
+static func _add_shadow(chassis: Node3D, key: String, plates: Array) -> void:
+	# One shared shadow draw instead of all CAD surfaces in each cascade.
+	if not _chassis_shadow_cache.has(key):
+		var leg := key == "serial_leg_26"
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var hull := BoxMesh.new()
+		hull.size = Vector3(0.31, 0.135, 0.385) if leg else Vector3(0.38, 0.115, 0.38)
+		st.append_from(hull, 0, Transform3D(Basis.IDENTITY, Vector3(0, 0.264 if leg else 0.10, 0)))
+		var plate_box := BoxMesh.new()
+		plate_box.size = Vector3(0.142, ARMOR_HOUSING_H_M, 0.018)
 		for plate in plates:
-			var size := Vector3(plate.get_meta("plate_w"), ARMOR_HOUSING_H_M, 0.018)
-			batch.add_box("shadow", null, size, plate.position, plate.rotation)
-		_chassis_shadow_cache[archetype] = batch.bake_mesh()
+			st.append_from(plate_box, 0, plate.transform)
+		var tire := CylinderMesh.new()
+		tire.radial_segments = 10
+		tire.rings = 1
+		tire.top_radius = 0.06 if leg else 0.07594
+		tire.bottom_radius = tire.top_radius
+		tire.height = 0.026 if leg else 0.045
+		for x in [-1.0, 1.0]:
+			if leg:
+				st.append_from(tire, 0, Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(x * CadRig.LEG_WHEEL_X, 0.06, 0)))
+			else:
+				for z in [-1.0, 1.0]:
+					var pos := Vector3(x * 0.2116, 0.07594, z * 0.2116)
+					var axis := Vector3(x, 0, z).normalized()
+					st.append_from(tire, 0, Transform3D(Basis(Quaternion(Vector3.UP, axis)), pos))
+		_chassis_shadow_cache[key] = st.commit()
 	var shadow := MeshInstance3D.new()
-	shadow.mesh = _chassis_shadow_cache[archetype]
+	shadow.name = "ShadowHull"
+	shadow.mesh = _chassis_shadow_cache[key]
 	shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 	chassis.add_child(shadow)
 
-static func build_robot_visuals(
-	robot: Node3D,
-	archetype: String,
-	team: String,
-	spec: Dictionary
-) -> Dictionary:
-	var w := float(spec["chassis_width"])
-	var l := float(spec["chassis_length"])
-	var is_leg := archetype == "leg_infantry"
-	var is_sentry := archetype == "tunnel_sentry"
+static func _mark(glyph: String) -> StandardMaterial3D:
+	var key := "mark_" + glyph
+	if not _armor_mat_cache.has(key):
+		var mat := StandardMaterial3D.new()
+		mat.albedo_texture = load("res://assets/textures/armor_%s.png" % glyph)
+		mat.roughness = 0.88
+		_armor_mat_cache[key] = mat
+	return _armor_mat_cache[key]
 
-	# Clean, smooth, zero-noise PBR materials (authentic matte carbon + CNC satin aluminum + subtle team trim!)
-	var accent_col := Color("e6222c") if team == "red" else Color("1874f0")
-	var team_trim_col := Color("7a1f26") if team == "red" else Color("1d4478")
-	var carbon_mat := _get_cached_plain("clean_carbon", Color("1b1f26"), 0.52, 0.16)
-	var dark_mat := _get_cached_plain("clean_dark", Color("14171d"), 0.58, 0.18)
-	var gunmetal_mat := _get_cached_plain("clean_gunmetal", Color("2d3440"), 0.38, 0.42)
-	var alloy_mat := _get_cached_plain("clean_alloy", Color("adb6c2"), 0.28, 0.62)
-	var tire_mat := _get_cached_plain("clean_tire", Color("121418"), 0.88, 0.04)
-	var team_mat := _get_cached_plain("clean_team_" + team, team_trim_col, 0.40, 0.32)
-	var accent_mat := _get_cached_emissive("clean_accent_" + team, accent_col, 1.45)
-	var lidar_mat := _get_cached_emissive("clean_lidar_ring", Color("18d8f0"), 1.6)
-	var flash_col := Color(1.0, 0.72, 0.28) if team == "red" else Color(0.38, 0.88, 1.0)
-	var flash_mat := _get_cached_unshaded("mflash_" + team, flash_col)
-
-	var chassis_visual := Node3D.new()
-	chassis_visual.name = "ChassisVisual"
-	robot.add_child(chassis_visual)
-
-	var chassis_batch := MeshBatcher.new()
-	var leg_struts: Array = []
-	var wheel_nodes: Array = []
-	var accent_nodes: Array = []
-	var lidar_rotor: Node3D = null
-
-	# =========================================================================
-	# 1. Clean Open-Source Mechanical Chassis & Drivetrain (zero clipping, zero egg wheels!)
-	# =========================================================================
-	if is_leg:
-		# === WHEEL-LEG BALANCING INFANTRY (MC02 5-Bar Wheel-Leg CAD, scaled cleanly inside armor plates!) ===
-		_instantiate_glb(
-			"leg_chassis",
-			chassis_visual,
-			Vector3.ZERO,
-			{"leg_hull": carbon_mat},
-			accent_nodes,
-			Vector3(0.84, 1.0, 0.90),
-			false
-		)
-		var wheel_r := 0.066
-		for side_cfg in [
-			{"side": "left", "hip_x": -0.126, "wheel_x": -0.032, "leg_key": "leg_left"},
-			{"side": "right", "hip_x": 0.126, "wheel_x": 0.032, "leg_key": "leg_right"},
-		]:
-			var leg_group := Node3D.new()
-			leg_group.name = "Leg_" + str(side_cfg["side"])
-			leg_group.position = Vector3(float(side_cfg["hip_x"]), 0.303, 0.0)
-			chassis_visual.add_child(leg_group)
-
-			_instantiate_glb(
-				str(side_cfg["leg_key"]),
-				leg_group,
-				Vector3.ZERO,
-				{"leg_alloy": alloy_mat, "leg_gunmetal": gunmetal_mat},
-				accent_nodes,
-				Vector3(0.92, 1.0, 0.92),
-				false
-			)
-
-			var w_node := _build_clean_wheel(
-				leg_group,
-				Vector3(float(side_cfg["wheel_x"]), -0.237, -0.002),
-				wheel_r, 0.038, false, tire_mat, alloy_mat, gunmetal_mat
-			)
-			w_node.name = "Wheel_" + str(side_cfg["side"])
-			w_node.set_meta("counter_scale_y", true)
-			wheel_nodes.append(w_node)
-			leg_struts.append(leg_group)
-	else:
-		# === TUNNEL INFANTRY & AUTO SENTRY (RMUA19 Carbon Chassis + Lightweight Round Mecanum Wheels) ===
-		var ch_scale := Vector3(1.02, 0.96, 0.96) if is_sentry else Vector3(0.96, 0.92, 0.92)
-		_instantiate_glb(
-			"chassis",
-			chassis_visual,
-			Vector3.ZERO,
-			{
-				"hull_carbon": carbon_mat,
-				"metallic": alloy_mat,
-				"accent": accent_mat,
-			},
-			accent_nodes,
-			ch_scale,
-			false
-		)
-		if is_sentry:
-			chassis_batch.add_cyl("gunmetal", gunmetal_mat, 0.062, 0.066, 0.058, Vector3(0.0, 0.180, 0.126), Vector3.ZERO, false, 16)
-			chassis_batch.add_cyl("accent", accent_mat, 0.048, 0.048, 0.008, Vector3(0.0, 0.212, 0.126), Vector3.ZERO, false, 14, true)
-
-		var wheel_r := 0.064
-		var wx := 0.186 if is_sentry else 0.178
-		var wz := 0.168 if is_sentry else 0.160
-		for wpos in [
-			Vector3(-wx, wheel_r, -wz),
-			Vector3(wx, wheel_r, -wz),
-			Vector3(-wx, wheel_r, wz),
-			Vector3(wx, wheel_r, wz),
-		]:
-			var sw_wheel := _build_clean_wheel(
-				chassis_visual, wpos, wheel_r, 0.044, true, tire_mat, alloy_mat, gunmetal_mat
-			)
-			wheel_nodes.append(sw_wheel)
-
-	# =========================================================================
-	# 2. Four 1:1 Official RM Armor Modules (strict Daedalus geometry, zero wheel/hull clipping!)
-	# =========================================================================
-	var glyph := str(spec["armor_glyph"])
-	var armor_y := 0.120 if not is_leg else 0.205
-	var r_x := 0.246 if is_leg else maxf(w * 0.54, 0.238)
-	var r_z := 0.242 if is_leg else maxf(l * 0.54, 0.248)
-	var armor_configs := [
-		{"pos": Vector3(0.0, armor_y, -r_z), "yaw": PI, "idx": 0},
-		{"pos": Vector3(r_x, armor_y, 0.0), "yaw": PI * 0.5, "idx": 1},
-		{"pos": Vector3(0.0, armor_y, r_z), "yaw": 0.0, "idx": 2},
-		{"pos": Vector3(-r_x, armor_y, 0.0), "yaw": -PI * 0.5, "idx": 3},
-	]
-	var armor_plates: Array = []
-	for ac in armor_configs:
-		var b_pos: Vector3 = ac["pos"] * 0.78
-		b_pos.y = armor_y
-		chassis_batch.add_box("gunmetal", gunmetal_mat, Vector3(0.036, 0.020, 0.036), b_pos, Vector3.ZERO, false)
-
-		var plate := build_official_armor_plate(team, glyph, robot.robot_id, "robot", int(ac["idx"]), false)
-		plate.position = ac["pos"]
-		plate.rotation = Vector3(deg_to_rad(-ARMOR_TILT_DEG), float(ac["yaw"]), 0.0)
-		chassis_visual.add_child(plate)
-		armor_plates.append(plate)
-
-	chassis_batch.flush(chassis_visual, accent_nodes)
-	_add_chassis_shadow(chassis_visual, archetype, wheel_nodes, armor_plates)
-
-	# =========================================================================
-	# 3. Official RMUA19 Gimbal Yaw & Pitch + 17mm Referee Speed Monitor (Exact CAD!)
-	# =========================================================================
-	var gimbal_yaw_node := Node3D.new()
-	gimbal_yaw_node.name = "GimbalYaw"
-	# Flush-seated onto chassis top deck (ZERO floating gap!)
-	gimbal_yaw_node.position.y = (0.320 if is_leg else 0.148)
-	robot.add_child(gimbal_yaw_node)
-
-	_instantiate_glb(
-		"gimbal_yaw",
-		gimbal_yaw_node,
-		Vector3(0.0, -0.015, 0.0),
-		{"gimbal_yaw": gunmetal_mat},
-		accent_nodes,
-		Vector3(1.04, 0.96, 1.04) if is_sentry else Vector3.ONE,
-		false
-	)
-
-	if not is_leg:
-		# Compact Roll-Fold hinge collar on tunnel cars
-		var yaw_batch := MeshBatcher.new()
-		yaw_batch.add_cyl("alloy", alloy_mat, 0.020, 0.020, 0.072, Vector3(0.052, -0.015, 0.0), Vector3(PI * 0.5, 0.0, 0.0), false, 12)
-		yaw_batch.flush(gimbal_yaw_node, accent_nodes)
-
-	var gimbal_pitch_node := Node3D.new()
-	gimbal_pitch_node.name = "GimbalPitch"
-	gimbal_pitch_node.position.y = 0.095
-	gimbal_yaw_node.add_child(gimbal_pitch_node)
-
-	var barrel_visual := Node3D.new()
-	barrel_visual.name = "BarrelVisual"
-	gimbal_pitch_node.add_child(barrel_visual)
-
-	# Pure official RM gimbal_pitch + 17mm speed monitor (pose 0.07, 0, 0) + industrial vision camera!
-	_instantiate_glb(
-		"gimbal_pitch",
-		barrel_visual,
-		Vector3.ZERO,
-		{
-			"gimbal_pitch": team_mat,
-			"speed_monitor": dark_mat,
-			"vision_cam": gunmetal_mat,
-			"accent": accent_mat,
-		},
-		accent_nodes,
-		Vector3(1.05, 1.04, 1.05) if is_sentry else Vector3.ONE,
-		true
-	)
-
-	if is_sentry:
-		# Real Livox MID-360 3D LiDAR mounted cleanly upright atop Sentry turret (alloy base + dark optical dome!)
-		_instantiate_glb(
-			"mid360",
-			barrel_visual,
-			Vector3(0.0, 0.102, 0.016),
-			{"mid360_0": dark_mat, "mid360_1": alloy_mat, "mid360_2": alloy_mat, "mid360_3": dark_mat},
-			accent_nodes,
-			Vector3.ONE,
-			false
-		)
-		lidar_rotor = Node3D.new()
-		lidar_rotor.position = Vector3(0.0, 0.114, 0.016)
-		barrel_visual.add_child(lidar_rotor)
-		var lrb := MeshBatcher.new()
-		lrb.add_cyl("lidar_ring", lidar_mat, 0.035, 0.037, 0.008, Vector3.ZERO, Vector3.ZERO, false, 14, true)
-		lrb.flush(lidar_rotor, accent_nodes)
-
-	# Muzzle right at the front exit of the official 17mm speed monitor module!
-	var muzzle_node := Node3D.new()
-	muzzle_node.name = "Muzzle"
-	muzzle_node.position = Vector3(0.0, 0.0, -0.195)
-	gimbal_pitch_node.add_child(muzzle_node)
-
-	var muzzle_flash := MeshInstance3D.new()
-	muzzle_flash.name = "MuzzleFlash"
+static func build_robot_visuals(robot: Node3D, team: String, spec: Dictionary) -> Dictionary:
+	var key: String = spec["visual_model"]
+	var glyph: String = spec["armor_glyph"]
+	var chassis := Node3D.new()
+	chassis.name = "ChassisVisual"
+	robot.add_child(chassis)
+	var accents: Array = []
+	var model: Node3D
 	if DisplayServer.get_name() != "headless":
-		muzzle_flash.mesh = _get_muzzle_flash_mesh()
-		muzzle_flash.material_override = flash_mat
-	muzzle_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	muzzle_flash.position = Vector3(0.0, 0.0, -0.205)
-	muzzle_flash.visible = false
-	barrel_visual.add_child(muzzle_flash)
+		var scene := _load_glb_scene(key)
+		if scene:
+			model = scene.instantiate()
+			var color := Color("ff252f") if team == "red" else Color("1987ff")
+			var overrides := {"accent": _get_cached_unshaded("cad_led_" + team, color)}
+			if key == "guigui_11":
+				overrides["armor_mark"] = _mark(glyph)
+				# The LiDAR, cage and brackets are one removable subassembly.
+				# Remove it before entering the tree, leaving the shared scene intact.
+				if spec["robot_class"] != "sentry":
+					model.get_node("Chassis/BigYaw/Mid360").free()
+			_apply_glb_materials(model, overrides, accents)
+			chassis.add_child(model)
+		else:
+			push_error("Missing vehicle scene. Import " + MODEL_PATHS[key])
+	var rig := CadRig.new(model, key == "serial_leg_26")
+	var plates: Array = []
+	for i in PLATE_YAW.size():
+		var plate := build_official_armor_plate(team, glyph, robot.robot_id, "robot", i, false, false)
+		plate.rotation = Vector3(deg_to_rad(-ARMOR_TILT_DEG), PLATE_YAW[i], 0)
+		plate.position = PLATE_CENTERS[key][i] - plate.basis.z * 0.008
+		chassis.add_child(plate)
+		plates.append(plate)
+	if model:
+		_add_shadow(chassis, key, plates)
 
+	# Keep targeting, cameras and projectile launch usable on a headless host.
+	var sight := Node3D.new()
+	sight.name = "GimbalYaw"
+	robot.add_child(sight)
+	var elevation := Node3D.new()
+	elevation.name = "GimbalPitch"
+	sight.add_child(elevation)
+	rig.update_gimbal(chassis, sight, elevation, 0.0, 0.0)
+	var muzzle := Node3D.new()
+	muzzle.name = "Muzzle"
+	muzzle.position.z = -CadRig.LEG_MUZZLE if rig.leg else -CadRig.GUI_MUZZLE
+	elevation.add_child(muzzle)
+	var flash := MeshInstance3D.new()
+	flash.name = "MuzzleFlash"
+	flash.visible = false
+	flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if rig.barrel:
+		flash.mesh = _get_muzzle_flash_mesh()
+		var color := Color(1.0, 0.72, 0.28) if team == "red" else Color(0.38, 0.88, 1.0)
+		flash.material_override = _get_cached_unshaded("mflash_" + team, color)
+		flash.position.z = muzzle.position.z - 0.01
+		rig.barrel.add_child(flash)
+	else:
+		muzzle.add_child(flash)
 	return {
-		"chassis_visual": chassis_visual,
-		"leg_struts": leg_struts,
-		"wheel_nodes": wheel_nodes,
-		"armor_plates": armor_plates,
-		"accent_nodes": accent_nodes,
-		"gimbal_yaw_node": gimbal_yaw_node,
-		"gimbal_pitch_node": gimbal_pitch_node,
-		"barrel_visual": barrel_visual,
-		"muzzle_node": muzzle_node,
-		"muzzle_flash": muzzle_flash,
-		"lidar_rotor": lidar_rotor,
-		"accent_col": accent_col,
+		"chassis_visual": chassis, "rig": rig, "armor_plates": plates, "accent_nodes": accents,
+		"gimbal_yaw_node": sight, "gimbal_pitch_node": elevation,
+		"muzzle_node": muzzle, "muzzle_flash": flash,
 	}
+
 
 static func set_robot_powered(armor_plates: Array, accent_nodes: Array, team: String, powered: bool) -> void:
 	## Official RMUC Power-Off Visual State: turns off all 4 armor LEDs + speed monitor LEDs + LiDAR ring in place!
@@ -558,7 +271,8 @@ static func build_official_armor_plate(
 	owner_id: String,
 	target_type: String,
 	plate_idx: int,
-	is_large: bool = false
+	is_large: bool = false,
+	include_mesh: bool = true
 ) -> Area3D:
 	var span := LARGE_LIGHTBAR_SPAN_M if is_large else SMALL_LIGHTBAR_SPAN_M
 	var housing_w := span + 0.016
@@ -581,7 +295,8 @@ static func build_official_armor_plate(
 	bs.size = Vector3(housing_w, housing_h, 0.026)
 	cs.shape = bs
 	area.add_child(cs)
-	if DisplayServer.get_name() == "headless":
+	area.set_meta("glyph", glyph)
+	if not include_mesh or DisplayServer.get_name() == "headless":
 		return area
 
 	var meshes := _get_shared_armor_meshes(is_large)
@@ -597,7 +312,6 @@ static func build_official_armor_plate(
 	quad_mi.mesh = meshes["sticker"]
 	quad_mi.position = Vector3(0.0, 0.0, 0.0102)
 	quad_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	area.set_meta("glyph", glyph)
 	var s_key := "sticker_" + glyph
 	if not _armor_mat_cache.has(s_key):
 		var smat := StandardMaterial3D.new()
@@ -683,17 +397,6 @@ static func _get_cached_plain(key: String, col: Color, roughness: float, metalli
 		m.albedo_color = col
 		m.roughness = roughness
 		m.metallic = metallic
-		_armor_mat_cache[key] = m
-	return _armor_mat_cache[key]
-
-static func _get_cached_emissive(key: String, col: Color, energy: float) -> StandardMaterial3D:
-	if not _armor_mat_cache.has(key):
-		var m := StandardMaterial3D.new()
-		m.albedo_color = col
-		m.emission_enabled = true
-		m.emission = col
-		m.emission_energy_multiplier = energy
-		m.roughness = 0.24
 		_armor_mat_cache[key] = m
 	return _armor_mat_cache[key]
 
