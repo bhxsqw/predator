@@ -193,11 +193,12 @@ def course(src):
                 continue
             v[:, 0] = v[:, 0].clip(0., 28.)
             v[:, 2] = v[:, 2].clip(0., 15.)
-            if i in track and (i not in (58, 66) or color == "#C8C8B4"):
-                physical.add("Course", "#414141", v, t)
-            if i == 1:
-                # Decals directly above the procedural PVC, including the two supply boundaries.
+            if i == 1 or (i in (74, 76) and color == "#FFFFFF"):
+                # Fortress outlines sit just 0.1 mm above the CAD floor. Put them
+                # on the same two-slope print layer as the other PVC markings.
                 v[:, 1] = .0015 - abs(v[:, 2] - 7.5) * np.tan(np.deg2rad(1.5))
+            elif i in track and (i not in (58, 66) or color == "#C8C8B4"):
+                physical.add("Course", "#414141", v, t)
             if i in (10, 11, 12, 23, 25, 26, 37, 39, 40, 50, 54, 74, 76) and color == "#414141":
                 node = "DrivingSurface"
             elif i in track or i == 1:

@@ -3,6 +3,7 @@ extends RefCounted
 ## projection so a polygon straddling the pitch never bridges the two slopes.
 const F = preload("res://scripts/field_layout.gd")
 const SURFACE = preload("res://scripts/arena_surface.gdshader")
+static var _grain_map: ImageTexture
 var shapes: Array = []
 var blue := false
 var paint := "red"
@@ -14,21 +15,35 @@ var _render := DisplayServer.get_name() != "headless"
 func _init() -> void:
 	if not _render:
 		return
+	# One seamless texture shared by all finishes. Filter along the viewing
+	# direction without also blurring across the track at low camera angles.
+	if _grain_map == null:
+		var noise := FastNoiseLite.new()
+		noise.seed = 2027
+		noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		noise.frequency = 0.025
+		noise.fractal_octaves = 5
+		noise.fractal_gain = 0.70
+		var pixels := noise.get_seamless_image(512, 512)
+		pixels.generate_mipmaps()
+		_grain_map = ImageTexture.create_from_image(pixels)
 	# Albedo, sheet width in metres (zero for unjointed finishes), grain, sheen.
 	for spec in [
-		["pvc", "3a3b3e", 2.0, 0.64, 0.24], ["deck", "4f5053", 1.22, 0.61, 0.18],
-		["board", "626366", 0.0, 0.40, 0.12], ["edge", "6a6b6d", 0.0, 0.34, 0.20],
+		["pvc", "393c41", 2.0, 0.50, 0.39], ["deck", "6e6f70", 1.22, 0.86, 0.18],
+		["board", "78797b", 0.0, 0.63, 0.12], ["edge", "696b6e", 0.0, 0.62, 0.21],
 		["side", "393c41", 0.0, 0.24, 0.34], ["dark", "202227", 0.0, 0.20, 0.32],
 		["pit", "151619", 0.0, 0.18, 0.0], ["vent", "424f54", 0.0, 0.3, 0.35],
-		["white", "a9a9a6", 0.0, 0.52, 0.08], ["red", "ac3b33", 0.0, 0.50, 0.08],
-		["blue", "2e5fa2", 0.0, 0.50, 0.08]
+		["white", "bdbfbe", 0.0, 0.26, 0.08], ["red", "a83b3a", 0.0, 0.30, 0.08],
+		["blue", "364fa0", 0.0, 0.30, 0.08]
 	]:
 		var mat := ShaderMaterial.new()
 		mat.shader = SURFACE
+		mat.set_shader_parameter("grain_map", _grain_map)
 		mat.set_shader_parameter("tint", Color(spec[1]))
 		mat.set_shader_parameter("panel", spec[2])
 		mat.set_shader_parameter("grain", spec[3])
 		mat.set_shader_parameter("sheen", spec[4])
+		mat.set_shader_parameter("paving", spec[0] in ["deck", "board", "edge"])
 		_materials[spec[0]] = mat
 
 func finish(parent: Node3D) -> void:

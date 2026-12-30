@@ -26,6 +26,8 @@ func _ready() -> void:
 	print("Viewport ", get_viewport().size, " MSAA=", get_viewport().msaa_3d,
 		" VSync=", DisplayServer.window_get_vsync_mode(), " live=", AppSettings.enable_rl_bridge)
 	await _measure("lobby")
+	_check_field_contrast()
+	await _check_fortress_print()
 	menu.operator_tab.button_pressed = true
 	var start := Time.get_ticks_usec()
 	_on_start_singleplayer()
@@ -68,6 +70,65 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	get_tree().quit(1 if _failed else 0)
+
+func _check_field_contrast() -> void:
+	# Sample unpainted regions through the real lobby camera after tone mapping.
+	# Keep the single GPU readback outside the timed frames.
+	const F = preload("res://scripts/field_layout.gd")
+	var img := get_viewport().get_texture().get_image()
+	var camera := get_viewport().get_camera_3d()
+	var scale_px := Vector2(img.get_size()) / get_viewport().get_visible_rect().size
+	var surfaces := {
+		"pvc": Vector3(7.5, 9.4, 0.0), "trapezoid": Vector3(5.1, 12.25, 0.2),
+		"road": Vector3(4.63, 2.87, 0.2),
+		"highland": Vector3(12.0, 5.6, F.DECK_HEIGHT), "fort": Vector3(F.FORT.x, F.FORT.y, 0.15)
+	}
+	for blue in [false, true]:
+		var luma := {}
+		for key in surfaces:
+			var sample: Vector3 = surfaces[key]
+			var p := F.side(Vector2(sample.x, sample.y), blue)
+			var total := 0.0
+			for dx in [-0.12, 0.0, 0.12]:
+				for dy in [-0.12, 0.0, 0.12]:
+					var world := GameConfig.rm_to_godot(p.x + dx, p.y + dy, sample.z)
+					var px := Vector2i(camera.unproject_position(world) * scale_px)
+					total += img.get_pixelv(px).get_luminance()
+			luma[key] = total / 9.0
+		print("Field luma ", "blue" if blue else "red", " ", luma)
+		# Allow for the two renderers and camera sizes while protecting the
+		# contrast against the floor and leaving headroom for white markings.
+		for key in ["road", "trapezoid", "highland", "fort"]:
+			if luma[key] - luma.pvc < 0.17 or luma[key] > 0.85:
+				push_error("Field contrast out of range for %s %s" % ["blue" if blue else "red", key])
+				_failed = true
+
+func _check_fortress_print() -> void:
+	# The 40 mm outline used to vanish against the PVC at shallow angles.
+	var camera := Camera3D.new()
+	camera.near = 0.08
+	add_child(camera)
+	camera.make_current()
+	lobby_layer.hide()
+	for blue in [false, true]:
+		var p := GameConfig.Field.side(GameConfig.Field.FORT + Vector2(0, -1.17335), blue)
+		var mark := GameConfig.rm_to_godot(p.x, p.y, 0.0015)
+		for dx in [-0.6, 0.0, 0.6]:
+			camera.look_at_from_position(mark + Vector3(dx, 0.55, -1.65 if blue else 1.65), mark)
+			await RenderingServer.frame_post_draw
+			var img := get_viewport().get_texture().get_image()
+			var scale_px := Vector2(img.get_size()) / get_viewport().get_visible_rect().size
+			var visible_samples := 0
+			for i in range(-10, 11):
+				var px := camera.unproject_position(mark + Vector3(i * 0.05, 0, 0)) * scale_px
+				if img.get_pixelv(Vector2i(px)).get_luminance() > 0.55:
+					visible_samples += 1
+			if visible_samples < 19:
+				push_error("Fortress print missing at %s, offset %s" % [p, dx])
+				_failed = true
+	menu.preview.make_current()
+	lobby_layer.show()
+	camera.queue_free()
 
 func _drive(pressed: bool) -> void:
 	var forward := InputEventKey.new()

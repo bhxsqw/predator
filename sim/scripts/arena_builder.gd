@@ -9,17 +9,14 @@ const OUTPOST_ROTATION_SPEED := 0.8 * PI # Official RMUC / Daedalus 0.8*PI rad/s
 
 var outposts: Dictionary = {}
 var bases: Dictionary = {}
-var zone_rings: Dictionary = {}
 var rune_rotor: Node3D = null
 var node_debug_root: Node3D
 var show_node_debug := false
-var _pulse_t: float = 0.0
 
 func _ready() -> void:
 	build_arena()
 
 func _process(delta: float) -> void:
-	_pulse_t += delta
 	for site_team in outposts.keys():
 		var info: Dictionary = outposts[site_team]
 		var rotor: Node3D = info.get("rotor")
@@ -42,28 +39,6 @@ func _process(delta: float) -> void:
 
 	for team in bases:
 		Targets.update_base(bases[team], team, delta)
-
-	# Live 3D Territory & Fortress Zone Rings (reflect ownership & flash amber when contested/capturing!)
-	for z_key in zone_rings.keys():
-		var zinfo: Dictionary = zone_rings[z_key]
-		var ring_mi: MeshInstance3D = zinfo.get("mesh")
-		var rmat: StandardMaterial3D = zinfo.get("mat")
-		if not is_instance_valid(ring_mi) or rmat == null:
-			continue
-		var tid: String = str(zinfo.get("tid", ""))
-		var ter: Dictionary = MatchRules.territories.get(tid, {})
-		var owner: String = str(ter.get("owner", "red"))
-		var contested: bool = bool(ter.get("contested", false))
-		var cap_prog: float = float(ter.get("progress", 0.0))
-		var base_col := _zone_color(owner)
-		var energy := 0.06
-		if contested or cap_prog > 0.1:
-			var pulse := 0.5 + 0.5 * sin(_pulse_t * 7.5)
-			base_col = base_col.lerp(Color(1.0, 0.76, 0.22), 0.65 + 0.35 * pulse)
-			energy = 0.38 + 0.45 * pulse
-		rmat.albedo_color = base_col
-		rmat.emission = base_col
-		rmat.emission_energy_multiplier = energy
 
 	if is_instance_valid(rune_rotor) and DisplayServer.get_name() != "headless":
 		Centerpiece.update_lights(rune_rotor, MatchRules.rune_state, MatchRules.elapsed_s)
@@ -96,20 +71,17 @@ func build_arena() -> void:
 		MatchRules.outposts[team] = outposts[team]
 		bases[team] = Targets.build_base(geo, team, DisplayServer.get_name() != "headless")
 		MatchRules.bases[team] = bases[team]
-	if DisplayServer.get_name() != "headless":
-		_build_territory_zone_rings(geo)
 	_build_central_highland_solid_core(geo)
 	_build_tunnel_cliff_guardrails(geo)
-	_build_tech_core_nav_exclusion(geo)
 	if DisplayServer.get_name() != "headless":
 		_build_node_debug_overlay()
 
 	# Retain the 250 mm soffits and 200 mm steps through rasterization.
-	# agent_max_climb = 0.045 (< 50mm highland curb) + geometry_collision_mask = 1|16|32 ensures
-	# Layer-1 wheeled/tunnel NavMesh never steps off highland curbs or into Tech Core forbidden zone!
+	# Follow the CAD ramps up to both assembly pads. Only the central
+	# equipment and real steps block travel there.
 	var nav_mesh := NavigationMesh.new()
 	nav_mesh.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
-	nav_mesh.geometry_collision_mask = 1 | 16 | 32
+	nav_mesh.geometry_collision_mask = 1 | 16
 	nav_mesh.cell_size = 0.05
 	nav_mesh.cell_height = 0.025
 	nav_mesh.agent_radius = 0.25
@@ -123,40 +95,6 @@ func build_arena() -> void:
 	nav_region.navigation_mesh = nav_mesh
 	nav_region.bake_navigation_mesh(false)
 	_build_wheel_leg_jump_links(nav_region)
-
-func _zone_color(team: String) -> Color:
-	return Color("ba3c36") if team == "red" else Color("356cb4")
-
-func _build_territory_zone_rings(parent: Node3D) -> void:
-	## Territory status indicators follow the CAD plinths and fortress crowns.
-	zone_rings.clear()
-	var defs := [
-		{"key": "r_out", "node": "R_OUTPOST", "tid": "red_outpost", "rad": 0.298, "dy": 0.158},
-		{"key": "b_out", "node": "B_OUTPOST", "tid": "blue_outpost", "rad": 0.298, "dy": 0.158},
-		{"key": "r_fort", "node": "R_FORTRESS", "tid": "red_base", "rad": 0.61, "dy": 0.008},
-		{"key": "b_fort", "node": "B_FORTRESS", "tid": "blue_base", "rad": 0.61, "dy": 0.008},
-	]
-	for d in defs:
-		var torus := TorusMesh.new()
-		var rad := float(d["rad"])
-		torus.inner_radius = rad - 0.015
-		torus.outer_radius = rad + 0.015
-		torus.rings = 24
-		torus.ring_segments = 8
-		var is_red := str(d["tid"]).begins_with("red_")
-		var rmat := _make_emissive_mat(_zone_color("red" if is_red else "blue"), 0.06)
-		rmat.roughness = 0.75
-		var mi := MeshInstance3D.new()
-		mi.name = "ZoneRing_" + str(d["key"])
-		mi.mesh = torus
-		mi.material_override = rmat
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.position = GameConfig.get_node_godot_pos(str(d["node"])) + Vector3(0.0, float(d["dy"]), 0.0)
-		if str(d["key"]).ends_with("_out"):
-			mi.rotation.x = deg_to_rad(1.5 if is_red else -1.5)
-		mi.scale.y = 0.22
-		parent.add_child(mi)
-		zone_rings[str(d["key"])] = {"mesh": mi, "mat": rmat, "tid": str(d["tid"])}
 
 func _build_node_debug_overlay() -> void:
 	node_debug_root = Node3D.new()
@@ -311,32 +249,6 @@ func _build_tunnel_cliff_guardrails(parent: Node3D) -> void:
 			var cs := CollisionShape3D.new()
 			cs.shape = shape
 			body.add_child(cs)
-	parent.add_child(body)
-
-func _build_tech_core_nav_exclusion(parent: Node3D) -> void:
-	## Hard-block the restricted Heavy-only Tech Core Assembly Island (0.55m central platform) in BOTH NavMesh AND physics!
-	## Uses collision_layer=32 (all non-heavy robots include bit 32 in collision_mask; bullets & LOS on Layer 1 pass freely).
-	## Expanded +0.12m outward from (14.0, 7.5) and raised to z=1.85m so neither strafing nor wheel-leg jumping can enter!
-	var center := Vector2(14.0, 7.5)
-	var poly := [
-		Vector2(12.00, 7.16), Vector2(11.97, 8.75), Vector2(12.95, 9.72), Vector2(14.82, 9.14),
-		Vector2(16.00, 7.84), Vector2(16.03, 6.25), Vector2(15.05, 5.28), Vector2(13.18, 5.86),
-	]
-	var pts := PackedVector3Array()
-	for p: Vector2 in poly:
-		var dir := (p - center).normalized()
-		var p_pad := p + dir * 0.12
-		pts.append(GameConfig.rm_to_godot(p_pad.x, p_pad.y, 0.25))
-		pts.append(GameConfig.rm_to_godot(p_pad.x, p_pad.y, 1.85))
-	var shape := ConvexPolygonShape3D.new()
-	shape.points = pts
-	var body := StaticBody3D.new()
-	body.name = "TechCoreRestrictedNavBlocker"
-	body.collision_layer = 32
-	body.collision_mask = 0
-	var cs := CollisionShape3D.new()
-	cs.shape = shape
-	body.add_child(cs)
 	parent.add_child(body)
 
 func _make_emissive_mat(col: Color, energy: float = 2.0) -> StandardMaterial3D:

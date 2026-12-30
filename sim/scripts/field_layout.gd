@@ -6,6 +6,12 @@ const SIZE := Vector2(28.0, 15.0)
 const CROSS_FALL_DEG := 1.5 # midpoint of the specified 1°–2° range
 const BASE := Vector2(2.4145, 7.5)
 const FORT := Vector2(6.571, 7.5)
+# Outside of the red assembly marking in plan, clockwise (Figs. 4-29, 7-1).
+# The ramps and the centre plinth are outside the two restricted polygons.
+const ASSEMBLY := [
+	Vector2(12.0899, 7.6733), Vector2(12.0899, 8.0559), Vector2(13.1701, 8.9642),
+	Vector2(14.2771, 8.6539), Vector2(12.7459, 7.1228),
+]
 const OUTPOST := Vector2(10.9, 3.6354)
 const VANTAGE := Vector2(1.4, 12.157)
 const HALF_DECK := 7.740 / 2.0
@@ -34,6 +40,22 @@ static func ground(y: float) -> float:
 
 static func side(p: Vector2, blue: bool) -> Vector2:
 	return SIZE - p if blue else p
+
+static func touches_assembly(p: Vector2, half_size: Vector2, blue: bool) -> bool:
+	# The robot's physical box is axis aligned even when the visual chassis
+	# spins. Test both box axes and all polygon normals, including contact.
+	var q := side(p, blue)
+	if q.x + half_size.x < ASSEMBLY[0].x or q.x - half_size.x > ASSEMBLY[3].x:
+		return false
+	if q.y + half_size.y < ASSEMBLY[4].y or q.y - half_size.y > ASSEMBLY[2].y:
+		return false
+	var prev: Vector2 = ASSEMBLY.back()
+	for point: Vector2 in ASSEMBLY:
+		var edge := point - prev
+		if edge.cross(q - prev) > edge.orthogonal().abs().dot(half_size):
+			return false
+		prev = point
+	return true
 
 static func in_portal(p: Vector2) -> bool:
 	for portal in PORTALS:

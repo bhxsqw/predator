@@ -71,7 +71,7 @@ func _physics_process(delta: float) -> void:
 		for r in MatchRules.get_all_robots():
 			if is_instance_valid(r):
 				robots_data.append(r.serialize_state())
-		var m_data := MatchRules.serialize_match_state()
+		var m_data := MatchRules.serialize_match_state(true)
 		var frame := Snapshot.encode(robots_data, m_data)
 		if not frame.is_empty():
 			rpc("client_sync_snapshot", frame)
@@ -113,15 +113,11 @@ func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy:
 	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
 		var r: Node = MatchRules.robots[robot_id]
 		if r.peer_owner_id == multiplayer.get_remote_sender_id() and r.is_alive:
-			# Keep the remote interpolation targets in sync with the received pose.
-			r.net_target_pos = pos
-			r.net_target_chassis_yaw = cy
-			r.net_target_gimbal_yaw = gy
-			r.net_target_gimbal_pitch = gp
-			r.spin_top_enabled = spinning and r.tunnel_fold_state == "normal"
-			r.global_position = pos
-			if is_instance_valid(r.chassis_visual):
-				r.chassis_visual.rotation.y = cy
+			var can_drive: bool = r.penalty.chassis_s <= 0.0
+			r.spin_top_enabled = can_drive and spinning and r.tunnel_fold_state == "normal"
+			if can_drive:
+				r.global_position = pos
+				r.net_target_chassis_yaw = cy
 			r.gimbal_yaw = gy
 			r.gimbal_pitch = gp
 			r.stance = stance_str

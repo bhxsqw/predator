@@ -257,6 +257,20 @@ func _physics_process(delta: float) -> void:
 	_step_supply_and_outpost_heal(delta)
 	_step_territories(delta)
 	_step_fortress_breach(delta)
+	_step_assembly_penalties(delta)
+
+func _step_assembly_penalties(delta: float) -> void:
+	var roster := robots.values()
+	# Advance everyone first, so a two-second team penalty always starts
+	# on the same tick regardless of registration order.
+	for r in roster:
+		if is_instance_valid(r):
+			r.penalty.tick(delta)
+	for r in roster:
+		if is_instance_valid(r) and r.penalty.check_entry(r, delta):
+			r.penalty.issue_card(r, roster, elapsed_s)
+			var result := "红牌罚下" if r.penalty.ejected else "黄牌 %d/3" % r.penalty.yellow_cards
+			emit_signal("econ_notice", "", "%s 滞留对方装配区，%s" % [r.robot_id, result], false)
 
 func operator_rune_open(team: String) -> bool:
 	return match_running and rune_state[team].operator_until > elapsed_s
@@ -781,6 +795,8 @@ func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 func try_buyback(robot: Node) -> bool:
 	if not is_authority() or not is_instance_valid(robot):
 		return false
+	if robot.penalty.ejected:
+		return false
 	if robot.is_alive:
 		emit_signal("econ_notice", robot.robot_id, "车辆存活中，无需买活", false)
 		return false
@@ -1095,14 +1111,33 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 			team_state[atk_team]["total_damage"] = float(team_state[atk_team].get("total_damage", 0.0)) + dealt_dmg
 		emit_signal("hit_event", target_owner, attacker_id, dealt_dmg, target_type)
 
-func serialize_match_state() -> Dictionary:
-	return {
+# Reserve space for per-robot referee timers in LAN frames. The RL bridge
+# still receives all simulation inputs, including radar and information waves.
+const LAN_TEAM_FIELDS := [
+	"base_hp", "base_min_hp", "base_armor_open", "base_armor_temp_open_s",
+	"base_buff_disabled_s", "outpost_buff_disabled_s", "outpost_hp", "outpost_owner",
+	"fortress_breach_progress", "fortress_reserve_used", "gold", "control",
+	"total_damage", "kills", "tech_core_level", "radar_dbl_active_s", "info_wave_fresh",
+	"outpost_ever_destroyed", "ammo_17mm_bought",
+]
+
+func serialize_match_state(lan := false) -> Dictionary:
+	var teams := {}
+	if lan:
+		for team in team_state:
+			var state := {}
+			for key in LAN_TEAM_FIELDS:
+				state[key] = team_state[team][key]
+			teams[team] = state
+	else:
+		teams = team_state.duplicate(true)
+	var data := {
 		"elapsed_s": elapsed_s,
 		"running": match_running,
 		"finished": match_finished,
 		"winner_team": winner_team,
 		"end_reason": end_reason,
-		"teams": team_state.duplicate(true),
+		"teams": teams,
 		"runes": rune_state.duplicate(true),
 		"rune_shaft": rune.shaft.duplicate(),
 		"territories": {
@@ -1111,13 +1146,14 @@ func serialize_match_state() -> Dictionary:
 			"red_base": territories["red_base"]["owner"],
 			"blue_base": territories["blue_base"]["owner"],
 		},
-		"territory_details": {
-			"red_outpost": {"owner": territories["red_outpost"]["owner"], "progress": territories["red_outpost"]["progress"], "contested": territories["red_outpost"]["contested"]},
-			"blue_outpost": {"owner": territories["blue_outpost"]["owner"], "progress": territories["blue_outpost"]["progress"], "contested": territories["blue_outpost"]["contested"]},
-			"red_base": {"owner": territories["red_base"]["owner"], "progress": territories["red_base"]["progress"], "contested": territories["red_base"]["contested"]},
-			"blue_base": {"owner": territories["blue_base"]["owner"], "progress": territories["blue_base"]["progress"], "contested": territories["blue_base"]["contested"]},
-		},
 	}
+	if not lan:
+		var details := {}
+		for key in territories:
+			var t: Dictionary = territories[key]
+			details[key] = {"owner": t.owner, "progress": t.progress, "contested": t.contested}
+		data["territory_details"] = details
+	return data
 
 func apply_network_match_state(d: Dictionary) -> void:
 	elapsed_s = float(d.get("elapsed_s", elapsed_s))
