@@ -179,6 +179,8 @@ func _check_leg_jump(car, replica) -> void:
 	var up := 0.0
 	var airborne := false
 	var landed := false
+	var impact_down := 0.0
+	var impact_up := 0.0
 	for tick in 100:
 		var previous_y: float = car.position.y
 		await get_tree().physics_frame
@@ -199,7 +201,7 @@ func _check_leg_jump(car, replica) -> void:
 		car._render_player_pose(1.0)
 		check(replica.cad_rig.wheels[0].global_position.y >= replica.position.y + 0.059, "Remote tire below collision plane")
 		check(replica.position.y > start_y - 0.012, "Remote car below ground")
-		if tick == 15:
+		if tick == 19:
 			check(replica.leg_lift > 0.4, "Remote jump pose missing")
 		check(car.cam_fpv.global_basis.is_equal_approx(car.gimbal_pitch_node.global_basis), "Sight separated from the gun")
 		var sight: float = car.gimbal_pitch_node.rotation.x - command
@@ -213,15 +215,20 @@ func _check_leg_jump(car, replica) -> void:
 		elif car.is_on_floor():
 			landed = true
 			dip = maxf(dip, -car.chassis_visual.rotation.x)
+			impact_down = minf(impact_down, sight)
+			if impact_down < deg_to_rad(-2.5):
+				impact_up = maxf(impact_up, sight)
 	car.set_physics_process(false)
 	_check_low_legs(car)
 	_check_low_legs(replica)
 	check(landed and longest > 0.327 and car.is_on_floor(), "Expected a complete jump and landing")
 	check(up > deg_to_rad(2.0), "Jump sight did not dip then rise")
 	check(car.gimbal_pitch == command and absf(car.gimbal_pitch_node.rotation.x - command) < deg_to_rad(0.15), "Jump left a pitch offset")
-	check(dip > deg_to_rad(1.5) and dip < deg_to_rad(4.5), "Landing pitch outside the balancing range")
+	check(impact_up > deg_to_rad(2.0), "Sight did not follow compression and recovery")
+	check(dip > deg_to_rad(4.5) and dip < deg_to_rad(7.5), "Landing pitch outside the balancing range")
 	check(absf(car.chassis_visual.rotation.x) < deg_to_rad(0.15), "Landing pitch did not settle")
 	print("Takeoff sight %.2f to %.2f degrees" % [rad_to_deg(down), rad_to_deg(up)])
+	print("Landing sight %.2f to %.2f degrees" % [rad_to_deg(impact_down), rad_to_deg(impact_up)])
 	print("Landing pitch %.2f degrees, settled to %.2f" % [rad_to_deg(dip), rad_to_deg(car.chassis_visual.rotation.x)])
 	print("Vertical hip-to-axle span: 132.67 mm -> %.2f mm -> 132.67 mm" % (longest * 1000.0))
 

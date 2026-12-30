@@ -15,7 +15,7 @@ const MANUAL_MIN_PITCH := deg_to_rad(-44.0)
 # Player wheel-leg drive. Times are in seconds, accelerations in m/s².
 const LEG_DRIVE_ACCEL := 10.0
 const LEG_BRAKE_ACCEL := 14.0
-const LEG_IMPACT_SPEED_LOSS := 0.19
+const LEG_IMPACT_SPEED_LOSS := 0.30
 const LEG_SWITCH_ANGLE := deg_to_rad(140.0)
 const LEG_FRONT_TOLERANCE := deg_to_rad(15.0)
 const LEG_YAW_SPEED := 11.0
@@ -832,7 +832,7 @@ func _leg_drive_velocity(drive: Vector2, target: Vector2, delta: float) -> Vecto
 	var accel := LEG_BRAKE_ACCEL if target.is_zero_approx() or drive.dot(target) < 0.0 else LEG_DRIVE_ACCEL
 	if not target.is_zero_approx():
 		accel = minf(accel, drive.distance_to(target) * 11.5)
-	return drive.move_toward(target, accel * delta)
+	return drive.move_toward(target, accel * _legs.drive_authority() * delta)
 
 func _drive_player(delta: float) -> void:
 	var move_in := Vector2.ZERO
@@ -1567,7 +1567,6 @@ func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 			var dy := _legs.flight(delta, _gravity)
 			stand_lift = _legs.lift
 			_sync_leg_collider()
-			var against_lip := not _wall_normals.is_empty()
 			var start_y := global_position.y
 			velocity.y = dy / delta
 			_drive_chassis()
@@ -1578,12 +1577,14 @@ func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 				_legs.touch_down(blocked)
 				_apply_leg_impact(-_legs.body_speed)
 				_lip_drive = Vector3.ZERO
-			elif against_lip and dy > 0.0 and _lip_drive != Vector3.ZERO and _wall_normals.is_empty():
-				# Restore only the component clipped by a verified riser. There
-				# is no new steering or acceleration from input in flight.
+			elif dy > 0.0 and _lip_drive != Vector3.ZERO and _wall_normals.is_empty():
+				# A solver can clip the approach a tick before liftoff, leaving
+				# no persistent normal. Sweep the lip before restoring lost drive.
 				var forward := _lip_drive.normalized()
-				velocity += forward * maxf(0.0, _lip_drive.length() - velocity.dot(forward))
-				_lip_drive = Vector3.ZERO
+				var clipped := _lip_drive.length() - velocity.dot(forward)
+				if clipped > 0.0 and not test_move(global_transform, forward * 0.075, null, 0.001):
+					velocity += forward * clipped
+					_lip_drive = Vector3.ZERO
 		LegMotion.Phase.ABSORB:
 			_legs.absorb(delta)
 			if not is_on_floor():

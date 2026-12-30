@@ -4,14 +4,19 @@ extends RefCounted
 
 const Rig = preload("res://scripts/robot_cad_rig.gd")
 const TRAVEL := Rig.LEG_TRAVEL
+const LOAD_TIME := 0.040
+const HIGH_LOAD_TIME := 0.11
 const PUSH_TIME := 0.14
 const RETRACT_TIME := 0.10
 const STEP_RETRACT_TIME := 0.06
 const TUCK := (0.150 - Rig.LEG_MIN) / TRAVEL
 const BRACE := (0.230 - Rig.LEG_MIN) / TRAVEL
 const RELEASE_SPEED := 1.08 # m/s after extending the legs, not from the low stop.
+const DESCENT_SCALE := 2.25 # Shorten the drop after the apex of a powered jump only.
 const STEP_TRIGGER := deg_to_rad(-5.5)
-const SETTLE_RATE := 32.0
+const HARD_LANDING_SPEED := 2.6
+const REBOUND_TRAVEL := 0.009
+const REBOUND_TIME := 0.035
 
 enum Phase { IDLE, PUSH, FLIGHT, ABSORB }
 var phase := Phase.IDLE
@@ -22,7 +27,10 @@ var sight_offset := 0.0
 var loading_step := false
 var step_ahead := false
 var _elapsed := 0.0
-var _initial := 0.0
+var _start_lift := 0.0
+var _load_time := 0.0
+var _contact_travel := 0.0
+var _compression_time := 0.0
 var _pitch_rate := 0.0
 var _stabilized := 0.0
 var _impact := 0.0
@@ -31,21 +39,21 @@ func start(stand: float) -> void:
 	phase = Phase.PUSH
 	step_ahead = false
 	_elapsed = 0.0
-	_initial = stand
+	_start_lift = stand
+	_load_time = lerpf(LOAD_TIME, HIGH_LOAD_TIME, stand)
 	lift = stand
 	body_speed = 0.0
 
 func push(delta: float) -> void:
 	_elapsed += delta
-	# From high stance first make room for a powered stroke. At the lower
-	# mechanical stop it starts immediately. End with nonzero release speed.
-	var preload_time := _initial * 0.11
-	var base := _initial * 0.50
-	if _elapsed < preload_time:
-		lift = lerpf(_initial, base, smoothstep(0.0, preload_time, _elapsed))
+	# Load the nose while the tires still carry the body. A fully folded
+	# linkage can take torque but cannot compress past its mechanical stop.
+	var base := _start_lift * 0.50
+	if _elapsed < _load_time:
+		lift = lerpf(_start_lift, base, smoothstep(0.0, _load_time, _elapsed))
 		return
 	var duration := PUSH_TIME * sqrt(1.0 - base)
-	var u := clampf((_elapsed - preload_time) / duration, 0.0, 1.0)
+	var u := clampf((_elapsed - _load_time) / duration, 0.0, 1.0)
 	lift = lerpf(base, 1.0, smoothstep(0.0, 1.0, u)) + u * u * (u - 1.0) * RELEASE_SPEED * duration / TRAVEL
 	if is_equal_approx(u, 1.0):
 		lift = 1.0
@@ -62,33 +70,59 @@ func flight(delta: float, gravity: float) -> float:
 	if _elapsed <= retract_time:
 		lift = lerpf(1.0, TUCK, smoothstep(0.0, retract_time, _elapsed))
 	else:
-		lift = lerpf(TUCK, BRACE, smoothstep(0.12, 0.24, _elapsed))
-	var travel := body_speed * delta - 0.5 * gravity * delta * delta
-	body_speed -= gravity * delta
+		lift = lerpf(TUCK, BRACE, smoothstep(0.11, 0.20, _elapsed))
+	# Split the tick at the apex. Preserve takeoff speed and clearance,
+	# then accelerate the descent without a discontinuity in velocity.
+	var rise_time := clampf(body_speed / gravity, 0.0, delta)
+	var drop_time := delta - rise_time
+	var travel := (body_speed - 0.5 * gravity * rise_time) * rise_time
+	body_speed -= gravity * rise_time
+	travel += (body_speed - 0.5 * gravity * DESCENT_SCALE * drop_time) * drop_time
+	body_speed -= gravity * DESCENT_SCALE * drop_time
 	return travel + (old_lift - lift) * TRAVEL
 
 func touch_down(blocked_travel: float) -> void:
 	# The sweep may end partway through the tick. Consume the remaining
 	# descent in the linkage so the sight never snaps upward on contact.
 	lift = clampf(lift - blocked_travel / TRAVEL, 0.0, lift)
-	_initial = lift * TRAVEL
+	_contact_travel = lift * TRAVEL
+	# Start compression at the incoming body speed. A quarter of that
+	# speed remains for the lower stop to arrest.
+	_compression_time = clampf(1.6 * _contact_travel / maxf(-body_speed, 0.1), 0.01, 0.12)
 	_elapsed = 0.0
 	phase = Phase.ABSORB
 
 func impact(fall_speed: float) -> float:
-	_impact = clampf(fall_speed / 1.7, 0.0, 1.0)
+	_impact = clampf(fall_speed / HARD_LANDING_SPEED, 0.0, 1.0)
 	_pitch_rate -= 3.6 * _impact
 	return _impact
 
-func absorb(delta: float) -> void:
-	# Critically damped compression, with no suspension travel below the stop.
+func drive_authority() -> float:
+	# A wheel torque command cannot instantly reverse a loaded chassis.
+	if phase != Phase.ABSORB:
+		return 1.0
+	return 1.0 - 0.84 * _impact * (1.0 - smoothstep(0.0, 0.15, _elapsed))
+
+func absorb(delta: float) -> bool:
+	# The tires stay planted through compression and a single small rebound.
+	var compressing := _elapsed < _compression_time
 	_elapsed += delta
-	var extension := (_initial + (body_speed + SETTLE_RATE * _initial) * _elapsed) * exp(-SETTLE_RATE * _elapsed)
-	lift = maxf(0.0, extension / TRAVEL)
-	if lift < 0.005:
+	if _elapsed < _compression_time:
+		var u := _elapsed / _compression_time
+		lift = _contact_travel * (1.0 - u) * (1.0 - 0.6 * u) / TRAVEL
+		return false
+	if compressing:
+		# Keep one sample at the stop even when the contact splits a tick.
+		lift = 0.0
+		return true
+	var t := (_elapsed - _compression_time) / REBOUND_TIME
+	var rebound := minf(REBOUND_TRAVEL * _impact, _contact_travel)
+	lift = rebound * t * exp(1.0 - t) * (1.0 - smoothstep(3.0, 5.0, t)) / TRAVEL
+	if t >= 5.0:
 		lift = 0.0
 		body_speed = 0.0
 		phase = Phase.IDLE
+	return false
 
 func update_pitch(delta: float, drive_accel: float, pulling: bool, yaw_error: float) -> void:
 	var target := clampf(-0.009 * drive_accel, -0.08, 0.08)
@@ -97,13 +131,15 @@ func update_pitch(delta: float, drive_accel: float, pulling: bool, yaw_error: fl
 	elif pulling:
 		target = deg_to_rad(5.5)
 	elif phase == Phase.PUSH:
-		target = deg_to_rad(lerpf(-5.0, 4.0, smoothstep(0.30, 0.90, lift)))
-		if _elapsed < _initial * 0.11:
-			target = deg_to_rad(-5.0)
+		target = deg_to_rad(lerpf(-5.5, 4.0, smoothstep(0.30, 0.90, lift)))
+		if _elapsed < _load_time:
+			target = deg_to_rad(-5.5)
 	elif phase == Phase.FLIGHT:
 		target = deg_to_rad(lerpf(1.5, -1.5, smoothstep(0.02, 0.24, _elapsed)))
 	elif phase == Phase.ABSORB:
-		target = deg_to_rad(2.0) * _impact * smoothstep(0.0, 0.06, _elapsed) * (1.0 - smoothstep(0.07, 0.15, _elapsed))
+		var recovery := _elapsed - _compression_time
+		var kick := lerpf(-5.0, 3.0, smoothstep(-0.018, 0.018, recovery))
+		target = deg_to_rad(kick) * _impact * (1.0 - smoothstep(0.04, 0.12, recovery))
 	# A damped body response and finite pitch compensation leave a short
 	# disturbance in the sight. Never modify the driver's mouse setpoint.
 	var count := maxi(1, ceili(delta / 0.005))

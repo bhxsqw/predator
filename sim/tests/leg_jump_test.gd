@@ -114,7 +114,7 @@ func _jump(air_key: Key) -> void:
 	await get_tree().physics_frame
 	_key(KEY_SPACE, false)
 	_key(KEY_W, false)
-	_check(car.is_on_floor() and car.leg_lift > 0.0 and car.leg_lift < 0.1, "Missing grounded push")
+	_check(car.is_on_floor() and car.leg_lift == 0.0 and car._legs.pitch < 0.0, "Motor load should dip the nose at the low stop")
 	if air_key != KEY_NONE:
 		_key(air_key, true)
 	var peak := 0.0
@@ -122,39 +122,60 @@ func _jump(air_key: Key) -> void:
 	var extended := 0.0
 	var takeoff := 0.0
 	var landed := 0.0
+	var landing_speed := 0.0
 	for i in roundi(0.65 * hz):
 		var incoming := car.velocity
+		var body_speed := car.body_velocity().y
 		await get_tree().physics_frame
 		var elapsed := (i + 2.0) / hz
 		peak = maxf(peak, car.position.y - start.y)
 		body_peak = maxf(body_peak, car.position.y - start.y + car.leg_lift * Robot.LegMotion.TRAVEL)
 		if takeoff == 0.0 and car.is_on_floor():
 			extended = maxf(extended, car.leg_lift)
+			if elapsed <= 0.04:
+				_check(car.leg_lift < 0.001, "Launched before loading the linkage")
 			_check(absf(car.position.y - start.y) < 0.015, "Tires moved up during extension")
 			continue
 		if not car.is_on_floor():
 			if takeoff == 0.0:
 				takeoff = elapsed
 			_check(absf(car.velocity.x - speed) < 0.02 and absf(car.velocity.z) < 0.01, "Airborne drive changed momentum")
-			_check(absf(car.body_velocity().y) < 2.0, "Wheel retraction accelerated the gun")
+			_check(absf(car.body_velocity().y - car._legs.body_speed) < 0.25, "Wheel retraction accelerated the gun")
 			continue
 		landed = elapsed
-		_check(incoming.y < -1.4, "Descent too slow")
-		_check(car.velocity.x > 0.78 * incoming.x and car.velocity.x < 0.90 * incoming.x, "Unexpected speed loss at landing")
-		_check(car.leg_lift > 0.30 and car.leg_lift <= 0.51, "No compression travel at first contact")
+		landing_speed = -body_speed
+		_check(landing_speed > 2.1 and landing_speed < 2.9, "Unexpected body descent speed")
+		_check(car.velocity.x > 0.66 * incoming.x and car.velocity.x < 0.76 * incoming.x, "Unexpected speed loss at landing")
+		_check(car.leg_lift > 0.20 and car.leg_lift <= 0.51, "No compression travel at first contact")
 		break
-	if air_key != KEY_NONE:
-		_key(air_key, false)
 	var flight := landed - takeoff
-	_check(extended > 0.99 and takeoff >= 0.14 and takeoff < 0.18, "Extension did not finish on the floor")
+	_check(extended > 0.99 and takeoff >= 0.18 and takeoff <= 0.21, "Extension did not finish on the floor")
 	_check(peak > 0.22 and peak < 0.255 and body_peak > 0.24 and body_peak < 0.27, "Jump clearance changed")
-	_check(flight >= 0.26 and flight <= 0.33, "Unexpected flight time")
+	_check(flight >= 0.20 and flight <= 0.25, "Unexpected flight time")
 	var key_name := "coast" if air_key == KEY_NONE else OS.get_keycode_string(air_key)
-	print("%s, apex %.3f m, flight %.3f s, landing %.2f m/s" % [key_name, peak, flight, car.velocity.x])
+	var contact_speed := car.velocity.x
+	var compressed := 0.0
+	var rebound := 0.0
+	var settling := false
 	for i in roundi(0.3 * hz):
 		var extension := car.leg_lift
 		await get_tree().physics_frame
-		_check(car.is_on_floor() and car.leg_lift <= extension and car.stand_lift == car.leg_lift, "Legs bounced after impact")
+		_check(car.is_on_floor() and car.stand_lift == car.leg_lift, "Tires lifted during recovery")
+		if i + 1 == roundi(0.05 * hz):
+			_check(car.velocity.x >= 0.8 * contact_speed and absf(car.velocity.z) < 0.20, "Wheels regained full authority on contact")
+			if air_key != KEY_NONE:
+				_key(air_key, false)
+		if compressed == 0.0:
+			_check(car.leg_lift <= extension, "Rebound before reaching the stop")
+			if car.leg_lift == 0.0:
+				compressed = (i + 1.0) / hz
+		else:
+			rebound = maxf(rebound, car.leg_lift * Robot.LegMotion.TRAVEL)
+			if car.leg_lift < extension:
+				settling = true
+			_check(not settling or car.leg_lift <= extension, "Repeated suspension bounce")
+	_check(compressed >= 0.025 and compressed < 0.08 and rebound > 0.005 and rebound < 0.012, "Expected one short, damped return")
+	print("%s apex %.3f m, air %.3f s, impact %.2f m/s, compression %.3f s, return %.3f m" % [key_name, peak, flight, landing_speed, compressed, rebound])
 	_check(car.leg_lift == 0.0, "Legs did not return to low stance")
 	_check(car.velocity.length() < 0.01, "Chassis kept sliding after braking")
 	car.queue_free()
