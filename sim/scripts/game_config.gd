@@ -13,8 +13,9 @@ var node_by_id: Dictionary = {}
 # Vehicle archetype definitions (aligned with RMUC 2027 V1.0.0)
 const ARCHETYPES := {
 	"tunnel_sentry": {
-		"label": "隧道哨兵 (Auto Sentry)",
+		"label": "龟龟哨兵 (Auto Sentry)",
 		"chassis_config": "tunnel",
+		"visual_model": "guigui_11",
 		"robot_class": "sentry",
 		"max_hp": 400.0,
 		"base_speed": 2.15, # Balanced RMUC Sentry speed (~2.67 m/s mobile, ~2.97 m/s enh_mobile, ~1.33 m/s def/atk)
@@ -34,8 +35,9 @@ const ARCHETYPES := {
 		"initial_ammo": 300,
 	},
 	"tunnel_infantry": {
-		"label": "隧道步兵 (Tunnel Infantry)",
+		"label": "4号龟龟 (Tunnel Infantry)",
 		"chassis_config": "tunnel",
+		"visual_model": "guigui_11",
 		"robot_class": "infantry",
 		"max_hp": 150.0, # Official RMUC 2027 Lv.1 Power Priority (150 -> 400 HP)
 		"base_speed": 1.85, # Balanced realistic RMUC Infantry speed (1.85 -> 2.29 m/s)
@@ -55,8 +57,9 @@ const ARCHETYPES := {
 		"initial_ammo": 0, # Official RMUC 2027: Infantry starts with 0 ammo and must buy with team gold!
 	},
 	"leg_infantry": {
-		"label": "轮腿步兵 (Wheel-Leg Infantry)",
+		"label": "3号串联腿 (Wheel-Leg Infantry)",
 		"chassis_config": "leg",
+		"visual_model": "serial_leg_26",
 		"robot_class": "infantry",
 		"max_hp": 150.0, # Official RMUC 2027 Lv.1 Power Priority (150 -> 400 HP)
 		"base_speed": 2.05, # Balanced realistic RMUC Wheel-Leg speed (2.05 -> 2.54 m/s)

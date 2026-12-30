@@ -118,7 +118,6 @@ var _last_hp_label_text: String = ""
 # Realistic Tunnel Gimbal Roll-Fold state machine ("normal" -> "folding" -> "crawling" -> "unfolding")
 var tunnel_fold_state: String = "normal"
 var tunnel_fold_alpha: float = 0.0
-var _gimbal_base_y: float = 0.18
 var _landing_jump_lock: float = 0.0
 var _was_on_floor_prev: bool = true
 var _jump_buffer_timer: float = 0.0
@@ -166,14 +165,12 @@ const STANCE_CN := {
 	"enh_defense": "强防御",
 }
 var chassis_visual: Node3D
-var leg_struts: Array = []
-var wheel_nodes: Array = []
+var cad_rig: MESH_BUILDER.CadRig
 var gimbal_yaw_node: Node3D
 var gimbal_pitch_node: Node3D
 var barrel_visual: Node3D
 var muzzle_node: Node3D
 var muzzle_flash: MeshInstance3D
-var lidar_rotor: Node3D
 var aim_cam_anchor: Node3D
 var cam_fpv: Camera3D
 var cam_tpv: Camera3D
@@ -211,6 +208,8 @@ func _ready() -> void:
 	_build_visual_and_cameras()
 	if is_instance_valid(chassis_visual):
 		chassis_visual.rotation.y = gimbal_yaw
+		_sync_gimbal_rotation()
+		cad_rig.update_gimbal(chassis_visual, gimbal_yaw_node, gimbal_pitch_node, tunnel_fold_alpha, 0.0)
 		_chassis_visual_previous_position = chassis_visual.position
 		_chassis_visual_physics_position = chassis_visual.position
 		_chassis_visual_previous_rotation = chassis_visual.rotation
@@ -242,21 +241,16 @@ static func configure_chassis(body: CharacterBody3D, dimensions: Dictionary) -> 
 
 func _build_visual_and_cameras() -> void:
 	var h := float(spec["chassis_height"])
-	var built: Dictionary = MESH_BUILDER.build_robot_visuals(self, archetype, team, spec)
+	var built: Dictionary = MESH_BUILDER.build_robot_visuals(self, team, spec)
 	chassis_visual = built["chassis_visual"]
-	leg_struts = built["leg_struts"]
-	wheel_nodes = built.get("wheel_nodes", [])
+	cad_rig = built["rig"]
 	armor_plates = built["armor_plates"]
 	accent_nodes = built.get("accent_nodes", [])
 	gimbal_yaw_node = built["gimbal_yaw_node"]
 	gimbal_pitch_node = built["gimbal_pitch_node"]
-	barrel_visual = built.get("barrel_visual", null)
+	barrel_visual = cad_rig.barrel
 	muzzle_node = built["muzzle_node"]
 	muzzle_flash = built.get("muzzle_flash", null)
-	lidar_rotor = built.get("lidar_rotor", null)
-	_gimbal_base_y = gimbal_yaw_node.position.y
-	var accent_col: Color = built["accent_col"]
-
 	# Coaxial optical camera anchor at EXACT gimbal rotation center (0mm lever arm, +45mm exact vertical extrinsic)
 	aim_cam_anchor = Node3D.new()
 	aim_cam_anchor.name = "AimCamAnchor"
@@ -287,7 +281,7 @@ func _build_visual_and_cameras() -> void:
 	hp_label_3d = Label3D.new()
 	hp_label_3d.layers = 2
 	hp_label_3d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	hp_label_3d.position = Vector3(0.0, h + 0.30, 0.0)
+	hp_label_3d.position = Vector3(0.0, h + 0.36, 0.0)
 	hp_label_3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	hp_label_3d.font = _label_3d_font
 	hp_label_3d.font_size = 22
@@ -323,53 +317,6 @@ func ensure_aim_viewport() -> void:
 	aim_camera.cull_mask = 1 # Only see real world geometry (hide floating 3D HP text on layer 2!)
 	aim_viewport.add_child(aim_camera)
 
-func _build_armor_plate(glyph: String, plate_idx: int) -> Area3D:
-	var area := Area3D.new()
-	area.name = "Armor_%d" % plate_idx
-	area.set_meta("team", team)
-	area.set_meta("owner_id", robot_id)
-	area.set_meta("target_type", "robot")
-	area.set_meta("plate_idx", plate_idx)
-	area.collision_layer = 4 # Armor layer
-	area.collision_mask = 0
-
-	var w := 0.135 # Official RM small armor width (135mm)
-	var h := 0.110 # Plate height (lightbar = 55mm)
-	area.set_meta("plate_w", w)
-	area.set_meta("plate_h", h)
-	var cs := CollisionShape3D.new()
-	var bs := BoxShape3D.new()
-	bs.size = Vector3(w, h, 0.022)
-	cs.shape = bs
-	area.add_child(cs)
-
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(w, h, 0.014)
-	mi.mesh = bm
-	var mat := StandardMaterial3D.new()
-	var tex_path := "res://assets/textures/armor_%s.png" % glyph
-	if ResourceLoader.exists(tex_path):
-		mat.albedo_texture = load(tex_path)
-	else:
-		mat.albedo_color = Color(0.08, 0.09, 0.11)
-	mat.roughness = 0.75
-	mi.material_override = mat
-	area.add_child(mi)
-
-	var led_col := Color(1.0, 0.10, 0.10) if team == "red" else Color(0.10, 0.55, 1.0)
-	var led_mat := _make_emissive_mat(led_col, 4.8)
-	for side in [-1.0, 1.0]:
-		var bar := MeshInstance3D.new()
-		var bar_m := BoxMesh.new()
-		bar_m.size = Vector3(0.010, 0.055, 0.020)
-		bar.mesh = bar_m
-		bar.position = Vector3(side * (w * 0.5 - 0.008), 0.0, 0.004)
-		bar.material_override = led_mat
-		area.add_child(bar)
-
-	return area
-
 func set_active_camera(enabled: bool) -> void:
 	if not is_instance_valid(cam_fpv) or not is_instance_valid(cam_tpv):
 		return
@@ -398,20 +345,22 @@ func get_aim_camera_image() -> Image:
 func _process(_delta: float) -> void:
 	# Smooth only the operator view between 100 Hz movement steps. Muzzle,
 	# collision shapes and the separate aiming sensor stay at the physics pose.
-	var mount := FPV_MOUNT.lerp(FPV_FOLDED_MOUNT, tunnel_fold_alpha)
+	var alpha := clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
+	var mount := FPV_MOUNT.lerp(FPV_FOLDED_MOUNT, smoothstep(0.0, 0.75, tunnel_fold_alpha))
 	var offset := _previous_player_position - global_position
 	# Snap to the new position on respawn or a large network correction.
 	if is_alive and control_mode == "player" and offset.length_squared() < 0.01:
-		offset *= 1.0 - clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
+		offset *= 1.0 - alpha
 		mount += gimbal_pitch_node.global_basis.inverse() * offset
+	else:
+		offset = Vector3.ZERO
 	cam_fpv.position = mount
 	if not is_instance_valid(chassis_visual):
 		return
 	# The chassis is a child of the physics body. Apply the same residual
 	# movement used by the camera, then interpolate suspension and heading so
 	# looking down never exposes 100 Hz position steps at a high refresh rate.
-	var alpha := clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
-	var local_root_offset := global_transform.basis.inverse() * (offset * (1.0 - alpha))
+	var local_root_offset := global_transform.basis.inverse() * offset
 	chassis_visual.position = _chassis_visual_physics_position + local_root_offset + \
 		(_chassis_visual_previous_position - _chassis_visual_physics_position) * (1.0 - alpha)
 	chassis_visual.rotation = Vector3(
@@ -422,6 +371,11 @@ func _process(_delta: float) -> void:
 func _sync_gimbal_rotation() -> void:
 	gimbal_yaw_node.rotation.y = gimbal_yaw
 	gimbal_pitch_node.rotation.x = clampf(gimbal_pitch * (1.0 - tunnel_fold_alpha), deg_to_rad(-28.0), deg_to_rad(44.0))
+
+func _spin_chassis(angle: float) -> void:
+	# Rebuild the YXZ rotation from a bounded heading. Accumulating basis
+	# products in a long spin introduces scale into the gimbal transform.
+	chassis_visual.rotation.y = wrapf(chassis_visual.rotation.y + angle, -PI, PI)
 
 func _physics_process(delta: float) -> void:
 	if is_instance_valid(chassis_visual):
@@ -448,7 +402,7 @@ func _physics_process(delta: float) -> void:
 
 	if not is_alive:
 		_step_powered_off(delta)
-		_record_chassis_visual_pose()
+		_record_chassis_visual_pose(delta)
 		return
 
 	if _dead_droop_alpha > 0.0:
@@ -485,40 +439,19 @@ func _physics_process(delta: float) -> void:
 			_step_remote(delta)
 
 	_sync_gimbal_rotation()
-	if bool(spec["can_crawl_tunnel"]):
-		gimbal_yaw_node.rotation.z = deg_to_rad(80.0 * tunnel_fold_alpha)
-		gimbal_yaw_node.position.y = lerpf(_gimbal_base_y, _gimbal_base_y - 0.042, tunnel_fold_alpha)
-		# Keep the horizon level during the 80-degree tunnel roll.
-		cam_fpv.rotation.z = -gimbal_yaw_node.rotation.z
-
-	# Wheel-leg realistic suspension & jump telescoping animation (extends on takeoff, tucks at apex, spring-compresses on landing!)
-	if archetype == "leg_infantry":
-		var target_scale := 1.0
-		if not is_on_floor():
-			target_scale = 1.22 if velocity.y > 0.6 else (0.82 if velocity.y > -0.8 else 0.90)
-		elif _landing_jump_lock > 0.06:
-			target_scale = 0.74
-		else:
-			target_scale = clampf(1.0 + _susp_y * 3.8, 0.74, 1.15)
-		for strut in leg_struts:
-			strut.scale.y = lerpf(strut.scale.y, target_scale, minf(1.0, delta * 18.0))
-		# Counter-scale wheels so they stay 100% circular (never squish into ovals when legs compress!)
-		for wn in wheel_nodes:
-			if is_instance_valid(wn) and bool(wn.get_meta("counter_scale_y", false)):
-				var p_sc := maxf(0.4, (wn.get_parent() as Node3D).scale.y)
-				wn.scale.y = 1.0 / p_sc
-
 	_update_visual_physics_fx(delta)
-	_record_chassis_visual_pose()
+	_record_chassis_visual_pose(delta)
 
-func _record_chassis_visual_pose() -> void:
+func _record_chassis_visual_pose(delta: float) -> void:
 	if not is_instance_valid(chassis_visual):
 		return
 	_chassis_visual_physics_position = chassis_visual.position
 	_chassis_visual_physics_rotation = chassis_visual.rotation
+	cad_rig.update_gimbal(chassis_visual, gimbal_yaw_node, gimbal_pitch_node, tunnel_fold_alpha, delta)
+	cad_rig.update_drive(chassis_visual, velocity, is_on_floor(), delta)
 
 func _update_visual_physics_fx(delta: float) -> void:
-	## Zero-overhead visual physics dynamics: wheel roll, suspension pitch/roll, Sentry LiDAR spin, muzzle flash & barrel recoil!
+	## Body suspension, muzzle flash and recoil. The CAD rig owns all joint motion.
 	if DisplayServer.get_name() == "headless":
 		return
 	var horiz_vel := Vector3(velocity.x, 0.0, velocity.z)
@@ -578,21 +511,6 @@ func _update_visual_physics_fx(delta: float) -> void:
 		_susp_y = clampf(_susp_y, -0.052, 0.0)
 		if _dead_droop_alpha <= 0.001:
 			chassis_visual.position.y = _susp_y
-
-		# 2. Physical wheel rotation matching linear travel + spin-top tangential speed
-		var linear_fwd := horiz_vel.dot(c_fwd)
-		var spin_tangential := (float(spec["spin_speed"]) * 0.22) if spin_top_enabled else 0.0
-		for i in range(wheel_nodes.size()):
-			var wn: Node3D = wheel_nodes[i]
-			if is_instance_valid(wn):
-				var wr := maxf(0.04, float(wn.get_meta("wheel_r", 0.065)))
-				var side_sign := 1.0 if wn.position.x >= 0.0 else -1.0
-				var wheel_v := linear_fwd + side_sign * spin_tangential
-				wn.rotate_x(-(wheel_v / wr) * delta)
-
-	# 3. Sentry Livox MID-360 optical scanner spin
-	if is_instance_valid(lidar_rotor):
-		lidar_rotor.rotate_y(16.0 * delta)
 
 	# 4. Muzzle flash & barrel recoil recovery
 	if _muzzle_flash_timer > 0.0:
@@ -784,7 +702,7 @@ func _step_player(delta: float) -> void:
 	_check_tunnel_buff_crossing()
 
 	if spin_top_enabled:
-		chassis_visual.rotate_y(float(spec["spin_speed"]) * delta)
+		_spin_chassis(float(spec["spin_speed"]) * delta)
 
 	# Auto-Aim takeover when holding RMB (external SZU bridge if present, else built-in 3D ballistic tracker!)
 	auto_aim_active = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and (tunnel_fold_state == "normal") and (not weakened) and (buyback_gun_lock_timer <= 0.0)
@@ -884,7 +802,7 @@ func _step_rl_ai(delta: float) -> void:
 	if leg_holding_spin:
 		velocity.x = 0.0
 		velocity.z = 0.0
-		chassis_visual.rotate_y(float(spec["spin_speed"]) * 0.85 * delta)
+		_spin_chassis(float(spec["spin_speed"]) * 0.85 * delta)
 	elif _ai_vault_timer > 0.0:
 		_ai_vault_timer = maxf(0.0, _ai_vault_timer - delta)
 		desired_dir = _ai_vault_dir
@@ -1070,7 +988,7 @@ func _step_rl_ai(delta: float) -> void:
 		spin_top_enabled = want_spin
 		_sync_wheel_spin_exit_state()
 		if want_spin:
-			chassis_visual.rotate_y(float(spec["spin_speed"]) * 0.78 * delta)
+			_spin_chassis(float(spec["spin_speed"]) * 0.78 * delta)
 
 	# 250 Hz Isomorphic Real Auto-Aim for EVERY AI robot (locked while Weakened, buyback 3s invuln, folding in tunnel, or fire_intent == interact!)
 	if not weakened and buyback_gun_lock_timer <= 0.0 and tunnel_fold_state == "normal" and rl_fire_intent != "interact":
@@ -1360,16 +1278,28 @@ func _resolve_realistic_collisions() -> void:
 				velocity.z -= 1.12 * vn * n.z
 
 func _update_tunnel_fold(delta: float) -> void:
-	## Responsive RMUC tunnel-crawling gimbal roll-fold sequence for tunnel cars & sentry:
-	## Tight trigger right at tunnel entry -> quick 0.28s roll-fold (80 deg) -> crawl -> exit -> 0.28s raise.
+	## Both Guigui roles use the same 0.28 s fold and release transition.
 	if not bool(spec["can_crawl_tunnel"]):
 		tunnel_fold_state = "normal"
 		tunnel_fold_alpha = 0.0
 		return
 	var rm := GameConfig.godot_to_rm(global_position)
-	var in_portal_now: bool = GameConfig.Field.in_portal(Vector2(rm.x, rm.y)) and rm.z <= 0.32
-	var at_mouth: bool = GameConfig.Field.near_portal(Vector2(rm.x, rm.y), 0.34, 0.02) and rm.z <= 0.32
-	var in_zone := in_portal_now or at_mouth
+	var center := Vector2(rm.x, rm.y)
+	var motion := Vector2(velocity.x, -velocity.z)
+	# Keep looking through the entrance while folding slows the chassis.
+	# Otherwise that very slowdown reverses the transition every few ticks.
+	var lookahead := minf(motion.length() * 0.21, 0.58)
+	if tunnel_fold_state != "normal" and motion.length_squared() > 0.0025:
+		lookahead = 0.58
+	var ahead := center + motion.normalized() * lookahead
+	var in_zone := rm.z <= 0.32 and (GameConfig.Field.near_portal(center, 0.34, 0.02)
+		or GameConfig.Field.near_portal(ahead, 0.34, 0.02))
+	# A 225 mm hull plus two 12 mm recovery margins leaves no room
+	# for the slope of the PVC sheet in the two 250 mm portals.
+	if in_zone and GameConfig.Field.near_portal(center, 0.42, 0.02):
+		safe_margin = 0.002
+	else:
+		safe_margin = 0.012
 	var fold_rate := 1.0 / 0.28
 	match tunnel_fold_state:
 		"normal":
@@ -2138,6 +2068,7 @@ func apply_mouse_look(rel: Vector2, sensitivity: float = 0.0028) -> void:
 	# Apply mouse input before the next draw, including frames between ticks.
 	if is_alive:
 		_sync_gimbal_rotation()
+		cad_rig.update_gimbal(chassis_visual, gimbal_yaw_node, gimbal_pitch_node, tunnel_fold_alpha, 0.0)
 
 func try_switch_stance(new_stance: String) -> void:
 	if archetype != "tunnel_sentry" or weakened or stance_cd > 0.0:
@@ -2221,7 +2152,7 @@ func spawn_projectile(spawn_pos: Vector3, vel: Vector3, is_auth: bool) -> void:
 	get_tree().current_scene.add_child(p)
 	p.global_position = spawn_pos
 	if DisplayServer.get_name() != "headless":
-		_recoil_offset = 0.025
+		_recoil_offset = 0.004
 		if is_instance_valid(barrel_visual):
 			barrel_visual.position.z = _recoil_offset
 		if is_instance_valid(muzzle_flash):
@@ -2458,11 +2389,6 @@ func _step_powered_off(delta: float) -> void:
 		var sink_y := -0.042 if archetype == "leg_infantry" else -0.008
 		chassis_visual.position.y = lerpf(0.0, sink_y, _dead_droop_alpha)
 
-	if archetype == "leg_infantry":
-		for strut in leg_struts:
-			if is_instance_valid(strut):
-				strut.scale.y = lerpf(strut.scale.y, 0.78, minf(1.0, delta * 6.0))
-
 	if is_instance_valid(gimbal_pitch_node):
 		var droop_pitch := deg_to_rad(-22.0) * (1.0 - tunnel_fold_alpha)
 		gimbal_pitch = lerpf(gimbal_pitch, droop_pitch, minf(1.0, delta * 5.0))
@@ -2655,9 +2581,9 @@ func _friendly_callsign() -> String:
 	var side_cn := "红" if team == "red" else "蓝"
 	match archetype:
 		"leg_infantry":
-			return "%s3·轮腿" % side_cn
+			return "%s3·串联腿" % side_cn
 		"tunnel_infantry":
-			return "%s4·步兵" % side_cn
+			return "%s4·龟龟" % side_cn
 		"tunnel_sentry":
 			return "%s7·哨兵" % side_cn
 		_:
@@ -2731,18 +2657,3 @@ func apply_network_state(d: Dictionary) -> void:
 	buyback_gun_lock_timer = float(d.get("bb_lock", buyback_gun_lock_timer))
 	level = int(d.get("level", level))
 	stance = str(d.get("stance", stance))
-
-func _make_mat(col: Color, roughness: float = 0.7) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.roughness = roughness
-	return m
-
-func _make_emissive_mat(col: Color, energy: float = 2.0) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.emission_enabled = true
-	m.emission = col
-	m.emission_energy_multiplier = energy
-	m.roughness = 0.2
-	return m

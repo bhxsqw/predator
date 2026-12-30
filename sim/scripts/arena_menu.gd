@@ -7,7 +7,7 @@ const MUTED := Color("9cb3c7")
 const LINE := Color("33485c")
 const MINT := Color("4ef2c8")
 const SURFACE := Color("13202e")
-const ROLE_NAMES := ["轮腿步兵", "隧道步兵", "隧道哨兵", "自由观战"]
+const ROLE_NAMES := ["3 号 · 串联腿", "4 号 · 龟龟", "哨兵 · 龟龟", "自由观战"]
 const ROLE_ICONS := [
 	"M4 16h3l3-6h5l3 6h2 M7 16l4 3m6-3-4 3 M8 6h8l1 4H7z M12 6V3 M6 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M22 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
 	"M3 14l4-5h10l4 5v4H3z M9 9V6h6v3 M3 14h18 M6 18v2h3v-2 M15 18v2h3v-2 M10 11.5h4",

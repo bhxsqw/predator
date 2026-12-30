@@ -41,3 +41,9 @@
 - [龟龟 1.1](sim/assets/models/guigui_11/guigui_11.glb) 的图纸在 `E:\Robomaster\10_solidworks\龟龟1.1`。保持大、小 Yaw 独立，保留 Pitch、Roll 折叠、仓盖和车轮联动。
 - [串联腿 2026](sim/assets/models/serial_leg_26/serial_leg_26_requirements.md) 使用寒假整车预览底盘和上海交通大学交龙战队 RM2025 云台。保留双侧串联腿、连杆、气弹簧、双主轮、四角导轮、镂空颈架、定位模块和斜面后灯条。前后仓盖为固定外观件。前盖在平面内绕开主控安装板，形成“凹”字形，保留原板长槽和中央顶板开窗。后盖沿顶板折角避开灯条支脚。前后盖与原板上表面齐平，核对高度和边界，避免共面重叠、凸边和装饰槽。沿用原碳纹和纹向。车型说明列有原始路径、授权限制、节点与导入设置。
 - 这台串联腿车的 AM02 贴纸对照 [RoboMaster 2026 机器人制作规范手册 V2.0.0](https://bbs.robomaster.com/wiki/20204847/809871) 附录图 3，并使用[项目现有的 3 号字形](sim/assets/textures/armor_3.png)。
+
+### 车型接入对局
+
+- 红蓝双方按 [GameConfig.ARCHETYPES](sim/scripts/game_config.gd) 选择车型。3 号步兵使用串联腿，保留哑黑色 UWB 外壳和底座。4 号步兵和哨兵共用龟龟，分别使用 4 号和哨兵贴纸。只在创建 4 号实例时移除 `Chassis/BigYaw/Mid360` 整组雷达、保护罩和支架。共用 GLB 保留该节点，供哨兵使用。
+- 在 [robot_cad_rig.gd](sim/scripts/robot_cad_rig.gd) 驱动运动关节。过洞时的回转座下沉 22 毫米是为模拟器净高做的适配，不作为实车行程。更换图纸后复核装甲灯窗中心、瞄准点、枪口和折叠净高。
+- 在带显卡的 Godot 环境运行 `res://tests/vehicle_test.tscn`，用 `-- --capture` 保存红蓝车型、UWB 和折叠近景。核对两队六个位置的车型、灯色、贴纸、断电状态和关节，再用 `res://tests/render_test.tscn` 对比同画质下的帧率。
