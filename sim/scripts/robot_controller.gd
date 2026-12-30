@@ -2648,7 +2648,9 @@ func _set_dead_collision(dead: bool) -> void:
 	_rune_shot_pending = false
 	_jump_start_y = NAN
 	_reset_stand()
-	collision_layer = 0 if dead else 2
+	# A powered-off robot remains a solid obstacle. Only its armor hitboxes
+	# leave the damage layer, so bullets cannot score on a dead chassis.
+	collision_layer = 2
 	for p in armor_plates:
 		if is_instance_valid(p):
 			p.collision_layer = 0 if dead else 4
