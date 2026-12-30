@@ -6,8 +6,9 @@ extends CharacterBody3D
 
 const PROJECTILE_SCRIPT = preload("res://scripts/projectile.gd")
 const MESH_BUILDER = preload("res://scripts/robot_mesh_builder.gd")
-const FPV_MOUNT := Vector3(0.0, 0.098, -0.120)
-const FPV_FOLDED_MOUNT := Vector3(0.0, 0.018, -0.235)
+const CALLSIGN_LAYER := 4 # Independent of layer 2 tracers and hit effects.
+# Extra manual depression allows the driver to inspect the front deck.
+const MANUAL_MIN_PITCH := deg_to_rad(-44.0)
 
 @export var robot_id: String = "red_infantry_1"
 @export var team: String = "red"
@@ -35,6 +36,9 @@ var buyback_boost_timer: float = 0.0
 var buyback_gun_lock_timer: float = 0.0 # Official RMUC 2027 Table 5-7: 3s invuln after buyback cannot fire!
 var remote_heal_cd: float = 0.0
 var remote_heal_uses: int = 0
+var ammo_delivery_s := 0.0
+var damage_received := 0.0
+var heat_damage_received := 0.0
 var supply_ammo_accum: float = 0.0
 var sentry_free_ammo_bank: float = 0.0
 var sentry_free_ammo_grants: int = 0
@@ -69,6 +73,9 @@ var gimbal_pitch: float = 0.0
 var gimbal_yaw_rate: float = 0.0
 var gimbal_pitch_rate: float = 0.0
 var spin_top_enabled: bool = false
+var player_input_blocked := false
+var _spin_held := false
+var _wait_mouse_release := false
 var leg_spin_down_timer: float = 0.0
 var _leg_was_spinning: bool = false
 var _wheel_was_spinning: bool = false
@@ -175,6 +182,7 @@ var aim_cam_anchor: Node3D
 var cam_fpv: Camera3D
 var cam_tpv: Camera3D
 var _previous_player_position := Vector3.ZERO
+var _previous_fold := 0.0
 var _chassis_visual_previous_position := Vector3.ZERO
 var _chassis_visual_previous_rotation := Vector3.ZERO
 var _chassis_visual_physics_position := Vector3.ZERO
@@ -257,13 +265,17 @@ func _build_visual_and_cameras() -> void:
 	aim_cam_anchor.position = Vector3(0.0, 0.045, 0.0)
 	gimbal_pitch_node.add_child(aim_cam_anchor)
 
-	# First-Person Operator Camera (positioned cleanly above the short official 17mm barrel & speed monitor!)
+	# Ride the physical pitch carriage, including Guigui's RollFold parent.
+	# The dedicated server has only the logical sight, no imported meshes.
 	cam_fpv = Camera3D.new()
-	cam_fpv.position = FPV_MOUNT
-	cam_fpv.fov = 72.0
-	cam_fpv.near = 0.08
+	cam_fpv.name = "OperatorCamera"
+	cam_fpv.position = MESH_BUILDER.CadRig.LEG_VIDEO if cad_rig.leg else MESH_BUILDER.CadRig.GUI_VIDEO
+	cam_fpv.fov = 78.0 if cad_rig.leg else 80.0
+	cam_fpv.cull_mask &= ~CALLSIGN_LAYER
+	cam_fpv.near = 0.012
 	cam_fpv.current = false
-	gimbal_pitch_node.add_child(cam_fpv)
+	var carrier := cad_rig.pitch if cad_rig.pitch else gimbal_pitch_node
+	carrier.add_child(cam_fpv)
 
 	# Third-Person Chase Camera (mounted under gimbal_pitch_node so vertical mouse look works in TPV too!)
 	cam_tpv = Camera3D.new()
@@ -273,13 +285,13 @@ func _build_visual_and_cameras() -> void:
 	cam_tpv.current = false
 	gimbal_pitch_node.add_child(cam_tpv)
 
-	# Floating 3D Tactical Callsign Plate (layer 2 -> visible to player/OB cameras, invisible to AimCamera!)
+	# Chase and observer cameras show full callsigns. FPV uses the HUD roster.
 	if _label_3d_font == null:
 		_label_3d_font = SystemFont.new()
 		_label_3d_font.font_names = PackedStringArray(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC"])
 		_label_3d_font.font_weight = 700
 	hp_label_3d = Label3D.new()
-	hp_label_3d.layers = 2
+	hp_label_3d.layers = CALLSIGN_LAYER
 	hp_label_3d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	hp_label_3d.position = Vector3(0.0, h + 0.36, 0.0)
 	hp_label_3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -314,7 +326,7 @@ func ensure_aim_viewport() -> void:
 	aim_camera = Camera3D.new()
 	aim_camera.fov = 45.0 # Matches Daedalus 4:3 optical camera FOV
 	aim_camera.near = 0.45 # Clips own barrel/turret (<0.41m) cleanly with ZERO lever-arm extrinsic offset!
-	aim_camera.cull_mask = 1 # Only see real world geometry (hide floating 3D HP text on layer 2!)
+	aim_camera.cull_mask = 1 # World geometry only.
 	aim_viewport.add_child(aim_camera)
 
 func set_active_camera(enabled: bool) -> void:
@@ -322,6 +334,7 @@ func set_active_camera(enabled: bool) -> void:
 		return
 	set_process(enabled and first_person)
 	_previous_player_position = global_position
+	_previous_fold = tunnel_fold_alpha
 	if not enabled:
 		cam_fpv.current = false
 		cam_tpv.current = false
@@ -343,34 +356,32 @@ func get_aim_camera_image() -> Image:
 	return aim_viewport.get_texture().get_image()
 
 func _process(_delta: float) -> void:
-	# Smooth only the operator view between 100 Hz movement steps. Muzzle,
-	# collision shapes and the separate aiming sensor stay at the physics pose.
-	var alpha := clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
-	var mount := FPV_MOUNT.lerp(FPV_FOLDED_MOUNT, smoothstep(0.0, 0.75, tunnel_fold_alpha))
+	_render_player_pose(clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0))
+
+func _render_player_pose(alpha: float) -> void:
+	# Apply one shared interpolation to the body, barrel and video camera.
+	# The movement residual must be discarded on teleport and respawn.
 	var offset := _previous_player_position - global_position
-	# Snap to the new position on respawn or a large network correction.
-	if is_alive and control_mode == "player" and offset.length_squared() < 0.01:
-		offset *= 1.0 - alpha
-		mount += gimbal_pitch_node.global_basis.inverse() * offset
-	else:
+	if not is_alive or control_mode != "player" or offset.length_squared() >= 0.01:
 		offset = Vector3.ZERO
-	cam_fpv.position = mount
-	if not is_instance_valid(chassis_visual):
-		return
-	# The chassis is a child of the physics body. Apply the same residual
-	# movement used by the camera, then interpolate suspension and heading so
-	# looking down never exposes 100 Hz position steps at a high refresh rate.
-	var local_root_offset := global_transform.basis.inverse() * offset
-	chassis_visual.position = _chassis_visual_physics_position + local_root_offset + \
-		(_chassis_visual_previous_position - _chassis_visual_physics_position) * (1.0 - alpha)
+	chassis_visual.position = _chassis_visual_previous_position.lerp(_chassis_visual_physics_position, alpha) \
+		+ global_basis.inverse() * offset * (1.0 - alpha)
 	chassis_visual.rotation = Vector3(
 		lerp_angle(_chassis_visual_previous_rotation.x, _chassis_visual_physics_rotation.x, alpha),
 		lerp_angle(_chassis_visual_previous_rotation.y, _chassis_visual_physics_rotation.y, alpha),
 		lerp_angle(_chassis_visual_previous_rotation.z, _chassis_visual_physics_rotation.z, alpha))
+	var fold := lerpf(_previous_fold, tunnel_fold_alpha, alpha)
+	var elevation := _sight_pitch(fold) if is_alive else gimbal_pitch_node.rotation.x
+	cad_rig.pose_head(chassis_visual, gimbal_yaw_node, elevation, fold)
+	if not cad_rig.pitch:
+		cam_fpv.rotation.z = MESH_BUILDER.CadRig.fold_roll(fold)
+
+func _sight_pitch(fold: float) -> float:
+	return clampf(gimbal_pitch * (1.0 - fold), MANUAL_MIN_PITCH, deg_to_rad(44.0))
 
 func _sync_gimbal_rotation() -> void:
 	gimbal_yaw_node.rotation.y = gimbal_yaw
-	gimbal_pitch_node.rotation.x = clampf(gimbal_pitch * (1.0 - tunnel_fold_alpha), deg_to_rad(-28.0), deg_to_rad(44.0))
+	gimbal_pitch_node.rotation.x = _sight_pitch(tunnel_fold_alpha)
 
 func _spin_chassis(angle: float) -> void:
 	# Rebuild the YXZ rotation from a bounded heading. Accumulating basis
@@ -378,6 +389,7 @@ func _spin_chassis(angle: float) -> void:
 	chassis_visual.rotation.y = wrapf(chassis_visual.rotation.y + angle, -PI, PI)
 
 func _physics_process(delta: float) -> void:
+	_previous_fold = tunnel_fold_alpha
 	if is_instance_valid(chassis_visual):
 		_chassis_visual_previous_position = _chassis_visual_physics_position
 		_chassis_visual_previous_rotation = _chassis_visual_physics_rotation
@@ -472,12 +484,14 @@ func _update_visual_physics_fx(delta: float) -> void:
 					var turn_rate := 20.0 if not is_on_floor() else 14.5
 					chassis_visual.rotation.y = lerp_angle(cur_y, tgt_y, minf(1.0, delta * turn_rate))
 			else:
-				# 4-wheel mecanum/swerve: follow travel direction inside tunnels, else classic RM chassis-follow-gimbal!
+				# Park the folding head across the deck, away from the front
+				# roller. The omni base can strafe along the sight direction.
 				var tgt_y := gimbal_yaw
-				if tunnel_fold_state != "normal" and horiz_vel.length_squared() > 0.04:
-					var t_yaw := atan2(-horiz_vel.x, -horiz_vel.z)
-					tgt_y = t_yaw if absf(angle_difference(chassis_visual.rotation.y, t_yaw)) <= PI * 0.5 else wrapf(t_yaw + PI, -PI, PI)
-				chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, tgt_y, minf(1.0, delta * 7.5))
+				var turn_rate := 7.5
+				if tunnel_fold_alpha > 0.0:
+					tgt_y -= MESH_BUILDER.CadRig.PARK_HEADING * smoothstep(0.0, 0.55, tunnel_fold_alpha)
+					turn_rate = 17.0
+				chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, tgt_y, minf(1.0, delta * turn_rate))
 
 		var c_basis := chassis_visual.global_transform.basis
 		var c_fwd := Vector3(-c_basis.z.x, 0.0, -c_basis.z.z).normalized()
@@ -534,6 +548,11 @@ func _update_timers_and_heat(delta: float) -> void:
 		buyback_gun_lock_timer = maxf(0.0, buyback_gun_lock_timer - delta)
 	if remote_heal_cd > 0.0:
 		remote_heal_cd = maxf(0.0, remote_heal_cd - delta)
+	if ammo_delivery_s > 0 and MatchRules.is_authority() and MatchRules.match_running:
+		ammo_delivery_s = maxf(0, ammo_delivery_s - delta)
+		if ammo_delivery_s <= 0:
+			ammo += MatchRules.REMOTE_ROUNDS
+			MatchRules.econ_notice.emit(robot_id, "远程补给已到账  +100 发", true)
 	if stance_cd > 0.0:
 		stance_cd = maxf(0.0, stance_cd - delta)
 	if jump_cd > 0.0:
@@ -564,7 +583,7 @@ func _update_timers_and_heat(delta: float) -> void:
 		var at_sup := global_position.distance_to(sup_pos) <= 2.4
 		var accel := 4.0 if (MatchRules.get_base_hp(team) < 4000.0 or at_sup) else 1.0
 		respawn_timer = maxf(0.0, respawn_timer - delta * accel)
-		if MatchRules.is_authority() and respawn_timer <= 0.0:
+		if control_mode == "rl_ai" and MatchRules.is_authority() and respawn_timer <= 0.0:
 			respawn_now(false)
 		return
 
@@ -625,38 +644,46 @@ func _step_heat_settlement(delta: float) -> void:
 		heat = maxf(0.0, heat - cool_step)
 		overheat_active = (heat > heat_limit + 0.5)
 
+func set_player_spin(pressed: bool) -> void:
+	_spin_held = pressed and control_mode == "player" and not player_input_blocked and is_alive and tunnel_fold_state == "normal"
+	_update_player_spin()
+
+func _update_player_spin() -> void:
+	spin_top_enabled = _spin_held and tunnel_fold_state == "normal"
+	if archetype != "leg_infantry":
+		return
+	# Shift takes priority over locomotion on the ground. Re-engaging the
+	# motors cancels braking, but leaving spin still limits speed and jumps.
+	spin_top_enabled = spin_top_enabled and is_on_floor()
+	if spin_top_enabled:
+		_jump_buffer_timer = 0.0
+		leg_spin_down_timer = 0.0
+	elif _leg_was_spinning:
+		leg_spin_down_timer = 1.20
+	_leg_was_spinning = spin_top_enabled
+
+func block_player_input(blocked: bool) -> void:
+	player_input_blocked = blocked
+	if blocked:
+		set_player_spin(false)
+		_jump_buffer_timer = 0.0
+		auto_aim_active = false
+	# A click that closes a panel must not fire the gun on the following tick.
+	_wait_mouse_release = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+
 func _step_player(delta: float) -> void:
 	var move_in := Vector2.ZERO
-	if Input.is_key_pressed(KEY_W): move_in.y -= 1.0
-	if Input.is_key_pressed(KEY_S): move_in.y += 1.0
-	if Input.is_key_pressed(KEY_A): move_in.x -= 1.0
-	if Input.is_key_pressed(KEY_D): move_in.x += 1.0
+	if not player_input_blocked:
+		if Input.is_key_pressed(KEY_W): move_in.y -= 1.0
+		if Input.is_key_pressed(KEY_S): move_in.y += 1.0
+		if Input.is_key_pressed(KEY_A): move_in.x -= 1.0
+		if Input.is_key_pressed(KEY_D): move_in.x += 1.0
 
+	_update_player_spin()
 	var want_move := move_in.length_squared() > 0.001
-	var want_jump := Input.is_key_pressed(KEY_SPACE)
+	var want_jump := not player_input_blocked and not spin_top_enabled and Input.is_key_pressed(KEY_SPACE)
 	if want_jump:
 		_jump_buffer_timer = 0.12
-	# Official wheel-leg physics: 2-wheel-leg robots CANNOT translate or jump while spinning in place,
-	# and leaving spin triggers a 1.20s mechanical spin-down / re-stabilization lockout!
-	if archetype == "leg_infantry":
-		if leg_spin_down_timer > 0.0:
-			spin_top_enabled = false
-			_leg_was_spinning = false
-		elif spin_top_enabled:
-			if want_move or want_jump or not is_on_floor():
-				spin_top_enabled = false
-				if _leg_was_spinning:
-					_leg_was_spinning = false
-					leg_spin_down_timer = 1.20
-			else:
-				_leg_was_spinning = true
-		elif _leg_was_spinning:
-			_leg_was_spinning = false
-			leg_spin_down_timer = 1.20
-
-	if tunnel_fold_state != "normal":
-		spin_top_enabled = false
-
 	_sync_wheel_spin_exit_state()
 
 	var speed := _effective_speed()
@@ -705,7 +732,12 @@ func _step_player(delta: float) -> void:
 		_spin_chassis(float(spec["spin_speed"]) * delta)
 
 	# Auto-Aim takeover when holding RMB (external SZU bridge if present, else built-in 3D ballistic tracker!)
-	auto_aim_active = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and (tunnel_fold_state == "normal") and (not weakened) and (buyback_gun_lock_timer <= 0.0)
+	var left := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var right_button := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	if not left and not right_button:
+		_wait_mouse_release = false
+	var allow_mouse := not player_input_blocked and not _wait_mouse_release
+	auto_aim_active = allow_mouse and right_button and (tunnel_fold_state == "normal") and (not weakened) and (buyback_gun_lock_timer <= 0.0)
 	_player_builtin_aim_locked = false
 	if auto_aim_active and ext_aim_valid:
 		var wn := 22.0
@@ -725,7 +757,7 @@ func _step_player(delta: float) -> void:
 	elif auto_aim_active:
 		_step_player_builtin_autoaim(delta)
 		# Official RoboMaster operator UX: RMB = smooth auto-aim lock/track; LMB = fire (with anti-spin window gating!)
-		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		if allow_mouse and left:
 			if (not _player_builtin_aim_locked) or _player_aim_fire_window_ok:
 				try_fire(0.004)
 	else:
@@ -733,7 +765,7 @@ func _step_player(delta: float) -> void:
 		_player_aim_fire_window_ok = true
 		gimbal_yaw_rate = 0.0
 		gimbal_pitch_rate = 0.0
-		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		if allow_mouse and left:
 			try_fire()
 
 func _step_rl_ai(delta: float) -> void:
@@ -1343,24 +1375,22 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	var space := get_world_3d().direct_space_state
 	_player_rune_aim_active = false
 
-	# 0. Official RMUC Energy Mechanism (Small/Large Rune) Auto-Aim when Player Infantry stands on own Rune Activation Pad!
-	if archetype != "tunnel_sentry" and MatchRules.is_rune_window_open(team) and MatchRules.is_robot_on_rune_pad(self):
-		var rt: Dictionary = MatchRules.get_active_rune_target(team)
-		if bool(rt.get("valid", false)):
-			var r_pos: Vector3 = rt["pos"]
-			var r_vel: Vector3 = rt["vel"]
-			var r_dist: float = (r_pos - muzzle_pos).length()
-			var r_tof: float = clampf(r_dist / bullet_spd, 0.0, 0.60)
-			best_pt = r_pos + r_vel * r_tof - Vector3(velocity.x, 0.0, velocity.z) * (0.65 * r_tof)
-			best_id = "rune_blade:%d" % int(rt.get("blade_idx", 0))
-			best_fire_window = true
-			found = true
+	# A team request makes lit plates available to every friendly shooter.
+	if MatchRules.operator_rune_open(team):
+		var rt := _track_rune(delta)
+		if rt.valid:
+			_player_builtin_aim_locked = true
 			_player_rune_aim_active = true
+			_player_locked_target_id = "rune_blade:%d" % rt.blade_idx
+			_player_aim_fire_window_ok = rt.on_target
+			return rt.on_target
+		if MatchRules.rune_state[team].next_group > 0.0 and _player_locked_target_id.begins_with("rune_blade:"):
+			_player_builtin_aim_locked = true
+			_player_aim_fire_window_ok = false
+			return false
 
 	# 1. Scan all alive, non-invulnerable enemy robots (up to 5.5m, +-38 deg cone)
 	for other in MatchRules.get_all_robots():
-		if _player_rune_aim_active:
-			break
 		if not is_instance_valid(other) or not other.is_alive or other.team == team or other.invuln_timer > 0.0:
 			continue
 		var r_center: Vector3 = other.global_position
@@ -1609,33 +1639,74 @@ func _has_front_plate_in_window(target_robot: Node3D, min_facing_dot: float = 0.
 			return true
 	return false
 
+func _track_rune(delta: float) -> Dictionary:
+	var speed := float(spec.bullet_speed)
+	var origin := muzzle_node.global_position
+	var target := MatchRules.get_active_rune_target(team, origin, speed)
+	if not target.valid:
+		return target
+	var rotor := MatchRules.rune_rotor
+	var axis := rotor.global_basis.z.normalized()
+	var radius: Vector3 = target.pos - rotor.global_position
+	var offset: Vector3 = target.pos - origin
+	var flight := offset.length() / speed
+	# Refine flight time using the projectile's quadratic drag and chassis velocity.
+	# During flight the plate moves on an arc, with the shared shaft's actual phase.
+	const K := PROJECTILE_SCRIPT.DRAG_PER_M
+	for i in 3:
+		var distance := offset.length()
+		flight = (exp(K * distance) - 1.0) / (K * speed)
+		var drop := 0.5 * PROJECTILE_SCRIPT.GRAVITY * flight * flight * (1.0 - K * distance / 3.0)
+		offset = rotor.global_position + radius.rotated(axis, MatchRules.rune.travel(flight)) - origin
+		offset += Vector3.UP * drop - velocity * (distance / speed)
+	# Lead the damped gimbal by its response time. Gate shots against the actual
+	# intercept, never against the extra lead used to turn the motors.
+	const WN := 20.0
+	var lead := MatchRules.rune.travel(flight + 2.0 / WN - delta)
+	var tracking := offset + radius.rotated(axis, lead) - radius.rotated(axis, MatchRules.rune.travel(flight))
+	var yaw := atan2(-tracking.x, -tracking.z)
+	var pitch := atan2(tracking.y, Vector2(tracking.x, tracking.z).length())
+	_drive_gimbal_smooth(yaw, pitch, delta, WN, 1.0, 10.5, 8.5)
+	var limit := 0.085 - 0.025 * float(MatchRules.rune_state[team].large_wins)
+	var error := -gimbal_pitch_node.global_basis.z * offset.length() - offset
+	target.on_target = error.length() < limit
+	target.flight = flight
+	return target
+
+func _consider_ai_rune() -> void:
+	# AI-only teams can request the rune opportunistically. Never redirect navigation
+	# or spend the human operator's chances.
+	if not MatchRules.can_open_rune(self) or weakened or ammo < 20 or hp < max_hp * 0.55:
+		return
+	var rotor := MatchRules.rune_rotor
+	if not is_instance_valid(rotor) or _ai_closest_enemy_dist <= 3.5:
+		return
+	for ally in MatchRules.get_all_robots():
+		if is_instance_valid(ally) and ally.team == team and ally.control_mode != "rl_ai":
+			return
+	var normal := rotor.global_basis.z * (1.0 if team == "blue" else -1.0)
+	var toward_robot := (muzzle_node.global_position - rotor.global_position).normalized()
+	if normal.dot(toward_robot) * float(spec.bullet_speed) > MatchRules.Rune.MIN_NORMAL_SPEED and _has_los(rotor.global_position + normal * 0.33):
+		MatchRules.operator_action(self, "rune")
+
+func _step_ai_rune(delta: float) -> bool:
+	if not MatchRules.operator_rune_open(team) or MatchRules.rune_state[team].initiator != robot_id:
+		return false
+	if ammo < 1 or _ai_closest_enemy_dist <= 3.5:
+		return false
+	var target := _track_rune(delta)
+	if not target.valid:
+		return MatchRules.rune_state[team].next_group > 0.0
+	if target.on_target and rl_ai_fire_accum >= maxf(0.30, target.flight + 0.1) and heat + 10.0 <= heat_limit and try_fire(0.004):
+		rl_ai_fire_accum = 0.0
+	return true
+
 func _step_ai_isomorphic_autoaim(delta: float) -> void:
 	rl_ai_fire_accum = minf(1.0, rl_ai_fire_accum + delta)
 	if _ai_lock_hold_timer > 0.0:
 		_ai_lock_hold_timer = maxf(0.0, _ai_lock_hold_timer - delta)
 	if _ai_target_kind_hold_timer > 0.0:
 		_ai_target_kind_hold_timer = maxf(0.0, _ai_target_kind_hold_timer - delta)
-
-	# 1b. Official RMUC Energy Mechanism: RL AI Infantry standing on own Rune Activation Pad MUST actually shoot all 5 lit blades!
-	if archetype != "tunnel_sentry" and MatchRules.is_rune_window_open(team) and MatchRules.is_robot_on_rune_pad(self) and ammo >= 1 and _ai_closest_enemy_dist > 3.5:
-		var rt_ai: Dictionary = MatchRules.get_active_rune_target(team)
-		if bool(rt_ai.get("valid", false)):
-			var b_spd := maxf(10.0, float(spec["bullet_speed"]))
-			var r_pos: Vector3 = rt_ai["pos"]
-			var r_vel: Vector3 = rt_ai["vel"]
-			var r_dist := (r_pos - muzzle_node.global_position).length()
-			var r_tof := clampf(r_dist / b_spd, 0.0, 0.60)
-			var lead_pt := r_pos + r_vel * r_tof
-			var dv_r := lead_pt - muzzle_node.global_position
-			var horiz_r := Vector2(dv_r.x, dv_r.z).length()
-			var drop_r := 0.5 * 9.81 * pow(horiz_r / b_spd, 2.0)
-			var ryaw := atan2(-dv_r.x, -dv_r.z)
-			var rpitch := clampf(atan2(dv_r.y + drop_r, maxf(0.1, horiz_r)), deg_to_rad(-28.0), deg_to_rad(44.0))
-			_drive_gimbal_smooth(ryaw, rpitch, delta, 18.0, 1.0, 9.0, 7.5)
-			if absf(angle_difference(gimbal_yaw, ryaw)) < 0.055 and absf(gimbal_pitch - rpitch) < 0.055 and rl_ai_fire_accum >= 0.30 and (heat + 10.0 <= heat_limit):
-				if try_fire(0.004):
-					rl_ai_fire_accum = 0.0
-			return
 
 	# 1. Refresh physical LOS visibility for BOTH enemy robots and enemy Outpost/Base at 25 Hz (every 40ms)
 	_ai_scan_accum += delta
@@ -1710,6 +1781,10 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			var target := _visible_base_plate(enemy_team, muzzle_node.global_position)
 			if target != null and global_position.distance_to(target.global_position) <= 5.2:
 				_ai_has_base_los = true
+
+		_consider_ai_rune()
+	if _step_ai_rune(delta):
+		return
 
 	# 2. Role-aware RMUC 2027 Outpost/Robot/Base arbitration:
 	# - Sentry (free ammo + Attack 3x cooling) is the PRIMARY Outpost breaker!
@@ -2015,13 +2090,6 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 					plate_ok_fb = outpost_plate_ready
 				if plate_ok_fb and try_fire(spread_fb):
 					rl_ai_fire_accum = 0.0
-	elif MatchRules.is_robot_activating_rune(self):
-		# Visually elevate turret toward the central RMUC 2027 Energy Mechanism rotor (14.0, 7.5, 2.60) while activating!
-		var rune_pt := GameConfig.rm_to_godot(14.0, 7.5, 2.55)
-		var dv_r := rune_pt - muzzle_node.global_position
-		var ryaw := atan2(-dv_r.x, -dv_r.z)
-		var rpitch := clampf(atan2(dv_r.y, maxf(0.1, Vector2(dv_r.x, dv_r.z).length())), deg_to_rad(-28.0), deg_to_rad(44.0))
-		_drive_gimbal_smooth(ryaw, rpitch, delta, 14.0, 1.0, 6.0, 5.0)
 	else:
 		# Smoothly damp residual gimbal rate when no target is visible
 		gimbal_yaw_rate = lerpf(gimbal_yaw_rate, 0.0, minf(1.0, delta * 12.0))
@@ -2064,11 +2132,11 @@ func apply_mouse_look(rel: Vector2, sensitivity: float = 0.0028) -> void:
 	if auto_aim_active and (ext_aim_valid or _player_builtin_aim_locked):
 		return
 	gimbal_yaw -= rel.x * sensitivity
-	gimbal_pitch = clampf(gimbal_pitch - rel.y * sensitivity, deg_to_rad(-28.0), deg_to_rad(32.0))
+	gimbal_pitch = clampf(gimbal_pitch - rel.y * sensitivity, MANUAL_MIN_PITCH, deg_to_rad(32.0))
 	# Apply mouse input before the next draw, including frames between ticks.
 	if is_alive:
 		_sync_gimbal_rotation()
-		cad_rig.update_gimbal(chassis_visual, gimbal_yaw_node, gimbal_pitch_node, tunnel_fold_alpha, 0.0)
+		cad_rig.pose_head(chassis_visual, gimbal_yaw_node, gimbal_pitch_node.rotation.x, tunnel_fold_alpha)
 
 func try_switch_stance(new_stance: String) -> void:
 	if archetype != "tunnel_sentry" or weakened or stance_cd > 0.0:
@@ -2103,7 +2171,7 @@ func try_fire(spread_rad: float = 0.008) -> bool:
 		if archetype == "tunnel_sentry":
 			_emit_player_fire_hint("哨兵弹舱为空！请返回己方补给区领取免费允许发弹量")
 		else:
-			_emit_player_fire_hint("弹舱为空！请在己方补给区/基地/友方前哨站/制高点按 [B] 买弹")
+			_emit_player_fire_hint("弹舱为空！请在己方补给区/基地/友方前哨站/制高点按 [O] 补弹")
 		return false
 	# Enhanced attack = 0 heat infinite burst!
 	var heat_cost := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
@@ -2167,13 +2235,14 @@ func _apply_overheat_true_damage(true_dmg: float) -> void:
 	## Official referee overheat HP deduction (bypasses armor defense multipliers; respects respawn invuln).
 	if not is_alive or invuln_timer > 0.0 or true_dmg <= 0.0:
 		return
+	heat_damage_received += minf(hp, true_dmg)
 	hp = maxf(0.0, hp - true_dmg)
 	if hp <= 0.0:
 		MatchRules.emit_signal("econ_notice", robot_id, "%s 枪口超热量扣血阵亡!" % robot_id, false)
 		apply_damage(9999.0)
 
 func get_effective_damage_mult() -> float:
-	## Official RMUC 2027 V1.0.0 Sec 5.6.4 additive defense stacking capped strictly at 50% (except Sentry enh_defense=99%).
+	## RMUC 2027 §5.6.4.1. Use the strongest defense bonus.
 	if invuln_timer > 0.0:
 		return 0.0
 	var def_bonus := 0.0
@@ -2185,22 +2254,22 @@ func get_effective_damage_mult() -> float:
 			enh_def = true
 		else:
 			var decayed := is_stance_decayed()
-			def_bonus += float(st["def_bonus_decayed"] if decayed else st["def_bonus"])
+			def_bonus = maxf(def_bonus, float(st["def_bonus_decayed"] if decayed else st["def_bonus"]))
 		vuln = maxf(vuln, float(st["vuln"]))
 	if crossing_def_timer > 0.0:
 		var c_def := 0.50 if active_crossing_types.size() >= 2 else 0.25
-		def_bonus += c_def
+		def_bonus = maxf(def_bonus, c_def)
 	if MatchRules.is_at_central_highland_buff(self):
-		def_bonus += 0.25
-	def_bonus += MatchRules.get_rune_def_bonus(team)
+		def_bonus = maxf(def_bonus, 0.25)
+	def_bonus = maxf(def_bonus, MatchRules.get_rune_def_bonus(team))
 	if MatchRules.is_at_own_active_fortress(self):
-		def_bonus += 0.50
+		def_bonus = maxf(def_bonus, 0.50)
 	if MatchRules.is_at_own_base_buff(self):
-		def_bonus += 0.50
+		def_bonus = maxf(def_bonus, 0.50)
 	if MatchRules.is_at_own_vantage(self):
-		def_bonus += 0.50
+		def_bonus = maxf(def_bonus, 0.50)
 	# Official RMUC 2027 Tech Core Lv.3 / Lv.4 team defense bonus (25% / 50%)
-	def_bonus += MatchRules.get_tech_core_def_bonus(team)
+	def_bonus = maxf(def_bonus, MatchRules.get_tech_core_def_bonus(team))
 	def_bonus = 0.99 if enh_def else minf(0.50, def_bonus)
 	if MatchRules.is_breaching_enemy_fortress(self):
 		vuln = maxf(vuln, 1.00)
@@ -2233,7 +2302,8 @@ func sync_infantry_level(grant_hp_delta: bool = true) -> void:
 func grant_xp(raw_xp: float) -> void:
 	if archetype == "tunnel_sentry" or raw_xp <= 0.0:
 		return
-	xp = minf(6000.0, xp + raw_xp)
+	var extra := MatchRules.take_rune_extra_xp(team, minf(raw_xp, maxf(0.0, 6000.0 - xp - raw_xp)))
+	xp = minf(6000.0, xp + raw_xp + extra)
 	sync_infantry_level(true)
 
 func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:
@@ -2414,6 +2484,7 @@ func apply_damage(raw_dmg: float) -> void:
 	hp = maxf(0.0, hp - actual)
 	var hp_lost := maxf(0.0, prev_hp - hp)
 	if hp_lost > 0.0:
+		damage_received += hp_lost
 		recent_dmg_taken_2s += hp_lost
 		_hit_flinch_pitch = clampf(_hit_flinch_pitch + randf_range(-0.032, 0.032), -0.055, 0.055)
 		_hit_flinch_roll = clampf(_hit_flinch_roll + randf_range(-0.032, 0.032), -0.055, 0.055)
@@ -2428,6 +2499,7 @@ func apply_damage(raw_dmg: float) -> void:
 		velocity = Vector3.ZERO
 		auto_aim_active = false
 		ext_aim_valid = false
+		_spin_held = false
 		spin_top_enabled = false
 		leg_spin_down_timer = 0.0
 		_leg_was_spinning = false
@@ -2453,6 +2525,8 @@ func _respawn_in_place(is_buyback: bool = false) -> void:
 	## - Gold buyback: IN-PLACE at 100% HP, NO Weakened, 3s invuln, 4s 1.35x speed boost!
 	is_alive = true
 	heat = 0.0
+	damage_received = 0.0
+	heat_damage_received = 0.0
 	velocity = Vector3.ZERO
 	respawn_timer = 0.0
 	dead_elapsed = 0.0
@@ -2480,6 +2554,7 @@ func _respawn_in_place(is_buyback: bool = false) -> void:
 	_ai_wall_block_time = 0.0
 	_ai_unstuck_timer = 0.0
 	_ai_unstuck_dir = Vector3.ZERO
+	_spin_held = false
 	spin_top_enabled = false
 	leg_spin_down_timer = 0.0
 	_leg_was_spinning = false
@@ -2626,6 +2701,7 @@ func serialize_state() -> Dictionary:
 		"team": team,
 		"archetype": archetype,
 		"pos": [global_position.x, global_position.y, global_position.z],
+		"spin": spin_top_enabled,
 		"cy": chassis_visual.rotation.y if is_instance_valid(chassis_visual) else 0.0,
 		"gy": gimbal_yaw,
 		"gp": gimbal_pitch,
@@ -2633,6 +2709,15 @@ func serialize_state() -> Dictionary:
 		"max_hp": max_hp,
 		"heat": heat,
 		"ammo": ammo,
+		"delivery": ammo_delivery_s,
+		"heal_cd": remote_heal_cd,
+		"heals": remote_heal_uses,
+		"peace": time_since_combat,
+		"respawn": respawn_timer,
+		"damage": damage_received,
+		"heat_damage": heat_damage_received,
+		"heat_limit": heat_limit,
+		"cooling": cooling_rate,
 		"alive": is_alive,
 		"weakened": weakened,
 		"invuln": invuln_timer,
@@ -2644,12 +2729,15 @@ func serialize_state() -> Dictionary:
 func apply_network_state(d: Dictionary) -> void:
 	var p: Array = d.get("pos", [0.0, 0.0, 0.0])
 	net_target_pos = Vector3(float(p[0]), float(p[1]), float(p[2]))
+	spin_top_enabled = bool(d.get("spin", false))
 	net_target_chassis_yaw = float(d.get("cy", 0.0))
 	net_target_gimbal_yaw = float(d.get("gy", 0.0))
 	net_target_gimbal_pitch = float(d.get("gp", 0.0))
 	hp = float(d.get("hp", hp))
 	max_hp = float(d.get("max_hp", max_hp))
 	heat = float(d.get("heat", heat))
+	heat_limit = float(d.get("heat_limit", heat_limit))
+	cooling_rate = float(d.get("cooling", cooling_rate))
 	ammo = int(d.get("ammo", ammo))
 	is_alive = bool(d.get("alive", true))
 	weakened = bool(d.get("weakened", false))

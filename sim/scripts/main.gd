@@ -19,7 +19,6 @@ var menu := preload("res://scripts/arena_menu.gd").new()
 var lobby_layer: CanvasLayer
 var ip_edit: LineEdit
 var team_opt: OptionButton
-var arch_opt: OptionButton
 var status_lbl: Label
 
 var settings_layer: CanvasLayer
@@ -41,6 +40,8 @@ var ob_yaw: float = 0.0
 var ob_pitch: float = deg_to_rad(-40.0)
 var client_push_accum: float = 0.0
 var mouse_locked_in_match: bool = false
+var controls := preload("res://scripts/operator_controls.gd").new()
+var _focused := true
 
 func _ready() -> void:
 	ROBOT_SCRIPT.MESH_BUILDER.request_match_models()
@@ -49,6 +50,8 @@ func _ready() -> void:
 	_build_lobby_ui()
 	_build_settings_ui()
 	_refresh_lobby_status()
+	get_window().focus_exited.connect(_on_focus_lost)
+	get_window().focus_entered.connect(_on_focus_gained)
 
 	NetworkManager.peer_spawn_requested.connect(_on_peer_spawn_requested)
 	NetworkManager.snapshot_received.connect(_on_snapshot_received)
@@ -137,6 +140,9 @@ func _setup_subsystems() -> void:
 	hud_node.set_script(HUD_SCRIPT)
 	hud_node.visible = false
 	add_child(hud_node)
+	hud_node.operator.controls = controls
+	controls.panel_changed.connect(_panel_changed)
+	controls.request.connect(_request_econ_action)
 
 	rl_bridge = Node.new()
 	rl_bridge.name = "RLBridge"
@@ -169,11 +175,14 @@ func _open_settings() -> void:
 	lbl_sens.text = "鼠标灵敏度    %.4f" % AppSettings.mouse_sensitivity
 	edit_aim_script.text = AppSettings.aim_script_path
 	settings_layer.visible = true
+	controls.select_panel("")
+	_sync_player_input()
 	mouse_locked_in_match = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func _close_settings() -> void:
 	settings_layer.visible = false
+	_sync_player_input()
 	if not lobby_layer.visible:
 		mouse_locked_in_match = true
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -225,19 +234,15 @@ func _refresh_lobby_status() -> void:
 		return
 	var rl_txt := "开启" if AppSettings.enable_rl_bridge else "关闭"
 	var aim_txt := "开启" if AppSettings.enable_auto_aim else "关闭"
-	status_lbl.text = "视角: %s   ·   RL协同决策: %s   ·   外置自瞄: %s" % [
-		"第一人称" if AppSettings.default_fpv else "第三人称", rl_txt, aim_txt
-	]
+	menu.operator_tab.text = "第一人称操作" if AppSettings.default_fpv else "第三人称操作"
+	var mode := "自由观战" if menu.observer_tab.button_pressed else menu.operator_tab.text
+	status_lbl.text = "%s   ·   RL 协同决策 %s   ·   外置自瞄 %s" % [mode, rl_txt, aim_txt]
 
 func _selected_team() -> String:
 	return "red" if team_opt.selected == 0 else "blue"
 
 func _selected_archetype() -> String:
-	match arch_opt.selected:
-		0: return "leg_infantry"
-		1: return "tunnel_infantry"
-		2: return "tunnel_sentry"
-		_: return "ob"
+	return menu.selected_role()
 
 func _restart_current_match() -> void:
 	if lobby_layer.visible or NetworkManager.is_lan_active:
@@ -250,9 +255,7 @@ func _on_start_singleplayer() -> void:
 	_clear_robots()
 	MatchRules.reset_match()
 
-	# Full active 3v3 single-player match:
-	# - Your teammates (including your team's RL v8.0 Sentry + active tactical infantry) fight alongside you
-	# - Press Tab anytime to take over any teammate; the previous car seamlessly returns to AI!
+	# All six cars start under AI control. Only an operator takes a seat.
 	var r_leg := _spawn_robot("red_leg_1", "red", "leg_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, -1.1))
 	var r_tun := _spawn_robot("red_tunnel_1", "red", "tunnel_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, 1.1))
 	var r_sen := _spawn_robot("red_sentry", "red", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_SUPPLY") + Vector3(0.7, 0.15, -0.6))
@@ -268,10 +271,10 @@ func _on_start_singleplayer() -> void:
 	var enemy_col := "blue" if my_team == "red" else "red"
 
 	var sel := _selected_archetype()
+	local_test_idx = menu.selected_seat_index()
 	if sel == "ob":
 		_enter_match(null, true)
 	else:
-		local_test_idx = 0 if sel == "leg_infantry" else (1 if sel == "tunnel_infantry" else 2)
 		_select_local_robot(local_test_robots[local_test_idx])
 		_enter_match(controlled_robot, false)
 
@@ -383,10 +386,18 @@ func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
 				r.buyback_gun_lock_timer = float(rd.get("bb_lock", r.buyback_gun_lock_timer))
 				r.level = int(rd.get("level", r.level))
 				r.ammo = int(rd.get("ammo", r.ammo))
+				r.ammo_delivery_s = float(rd.get("delivery", 0.0))
+				r.remote_heal_cd = float(rd.get("heal_cd", 0.0))
+				r.remote_heal_uses = int(rd.get("heals", 0))
+				r.time_since_combat = float(rd.get("peace", r.time_since_combat))
+				r.damage_received = float(rd.get("damage", 0.0))
+				r.heat_damage_received = float(rd.get("heat_damage", 0.0))
+				r.heat_limit = float(rd.get("heat_limit", r.heat_limit))
+				r.cooling_rate = float(rd.get("cooling", r.cooling_rate))
+				r.respawn_timer = float(rd.get("respawn", 0.0))
 				if was_alive and not r.is_alive:
-					var lam_c := MatchRules.get_logistics_lambda(r.team)
-					var raw_rc := 10.0 + MatchRules.elapsed_s / 10.0 + 20.0 * float(r.buyback_count)
-					r.respawn_timer = clampf(roundf(raw_rc / maxf(0.5, lam_c)), 10.0, 90.0)
+					r.set_player_spin(false)
+					r.dead_elapsed = 0.0
 					r._set_dead_collision(true)
 				elif not was_alive and r.is_alive:
 					var rp: Array = rd.get("pos", [r.global_position.x, r.global_position.y, r.global_position.z])
@@ -421,6 +432,9 @@ func _spawn_robot(rid: String, team: String, archetype: String, mode: String, ow
 	return r
 
 func _clear_robots() -> void:
+	controls.reset_vehicle()
+	if is_instance_valid(controlled_robot) and controlled_robot.control_mode == "player":
+		controlled_robot.block_player_input(true)
 	controlled_robot = null
 	local_test_robots.clear()
 	local_test_idx = 0
@@ -432,14 +446,18 @@ func _clear_robots() -> void:
 		c.queue_free()
 
 func _select_local_robot(r: Node) -> void:
+	controls.reset_vehicle()
 	if is_instance_valid(controlled_robot) and controlled_robot != r:
+		controlled_robot.block_player_input(true)
 		controlled_robot.set_active_camera(false)
 		if local_test_robots.has(controlled_robot):
-			# Hand previous Red teammate right back to active RL/tactical AI!
+			# Return the previous teammate to AI control.
 			controlled_robot.control_mode = "rl_ai"
 	controlled_robot = r
 	if is_instance_valid(controlled_robot):
 		controlled_robot.control_mode = "player"
+		controlled_robot.set_player_spin(false)
+		_sync_player_input()
 		controlled_robot.first_person = AppSettings.default_fpv
 		controlled_robot.set_active_camera(not is_ob_mode)
 		hud_node.controlled_robot = controlled_robot
@@ -448,10 +466,9 @@ func _select_local_robot(r: Node) -> void:
 func _enter_match(robot: Node, ob: bool) -> void:
 	lobby_layer.visible = false
 	settings_layer.visible = false
-	hud_node.visible = true
 	is_ob_mode = ob
-	hud_node.is_ob_mode = ob
-	hud_node.controlled_robot = robot
+	_sync_player_input()
+	hud_node.begin_match(robot, ob, _selected_team())
 	ob_camera.current = ob or not is_instance_valid(robot)
 	if is_instance_valid(robot) and not ob:
 		robot.set_active_camera(true)
@@ -459,10 +476,36 @@ func _enter_match(robot: Node, ob: bool) -> void:
 	call_deferred("_capture_mouse_deferred")
 
 func _capture_mouse_deferred() -> void:
-	if not lobby_layer.visible and not settings_layer.visible:
+	if not lobby_layer.visible and not settings_layer.visible and not controls.uses_cursor() and _focused:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
+func _on_focus_lost() -> void:
+	_focused = false
+	controls.select_panel("")
+	_sync_player_input()
+
+func _on_focus_gained() -> void:
+	_focused = true
+	_panel_changed()
+
+func _panel_changed() -> void:
+	_sync_player_input()
+	if not lobby_layer.visible and not settings_layer.visible and _focused:
+		var capture := mouse_locked_in_match and not controls.uses_cursor()
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if capture else Input.MOUSE_MODE_VISIBLE
+	hud_node.operator.queue_redraw()
+
+func _sync_player_input() -> void:
+	if is_instance_valid(controlled_robot) and controlled_robot.control_mode == "player":
+		controlled_robot.block_player_input(is_ob_mode or settings_layer.visible or not _focused or not controls.panel.is_empty())
+		hud_node.operator.refresh_inputs()
+
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and (event.keycode == KEY_SHIFT or event.physical_keycode == KEY_SHIFT):
+		if not event.echo and not is_ob_mode and is_instance_valid(controlled_robot):
+			controlled_robot.set_player_spin(event.pressed)
+			hud_node.operator.refresh_inputs()
+		return
 	# Global Fullscreen shortcut (F11 or Alt+Enter) works everywhere!
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_F11 or (event.keycode == KEY_ENTER and event.alt_pressed):
@@ -471,7 +514,8 @@ func _input(event: InputEvent) -> void:
 				chk_fullscreen.button_pressed = AppSettings.fullscreen
 			get_viewport().set_input_as_handled()
 			return
-		if event.keycode == KEY_F2:
+		var settings_key: bool = event.keycode == KEY_P and not lobby_layer.visible and not edit_aim_script.has_focus()
+		if settings_key or event.keycode == KEY_F2:
 			if settings_layer.visible:
 				_close_settings()
 			else:
@@ -482,8 +526,27 @@ func _input(event: InputEvent) -> void:
 				_close_settings()
 			return
 
-	if lobby_layer.visible:
+	if lobby_layer.visible or settings_layer.visible or not _focused:
 		return
+
+	if not is_ob_mode and is_instance_valid(controlled_robot) and not MatchRules.match_finished:
+		if (event is InputEventKey and not event.echo) or event is InputEventMouseButton:
+			hud_node.operator.refresh_inputs()
+		if event is InputEventKey and controls.handle_key(event, controlled_robot):
+			hud_node.operator.queue_redraw()
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouse and not controls.panel.is_empty():
+			if controls.uses_cursor():
+				var view: Control = hud_node.operator
+				var local: Vector2 = view.get_global_transform_with_canvas().affine_inverse() * event.position
+				var rect: Rect2 = view.client_rect()
+				controls.cursor = (local - rect.position) * view.CLIENT_SIZE / rect.size
+				if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+					controls.click(controls.cursor, controlled_robot)
+				view.queue_redraw()
+			get_viewport().set_input_as_handled()
+			return
 
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
@@ -491,7 +554,8 @@ func _input(event: InputEvent) -> void:
 				mouse_locked_in_match = not mouse_locked_in_match
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if mouse_locked_in_match else Input.MOUSE_MODE_VISIBLE
 			KEY_H:
-				hud_node.toggle_help()
+				if is_ob_mode:
+					hud_node.toggle_help()
 			KEY_F4:
 				arena_node.toggle_node_debug()
 			KEY_F5:
@@ -507,12 +571,14 @@ func _input(event: InputEvent) -> void:
 					var opp_t2: String = "blue" if own_t2 == "red" else "red"
 					rl_bridge.cycle_team_tactical_mode(opp_t2)
 			KEY_F3:
+				controls.reset_vehicle()
 				if is_ob_mode and not is_instance_valid(controlled_robot):
 					if local_test_robots.is_empty():
 						return
 					_select_local_robot(local_test_robots[local_test_idx])
 				is_ob_mode = not is_ob_mode
 				hud_node.is_ob_mode = is_ob_mode
+				_sync_player_input()
 				if is_ob_mode:
 					if is_instance_valid(controlled_robot):
 						controlled_robot.set_active_camera(false)
@@ -524,21 +590,14 @@ func _input(event: InputEvent) -> void:
 					ob_camera.current = false
 					if not NetworkManager.is_lan_active and local_test_robots.has(controlled_robot):
 						controlled_robot.control_mode = "player"
+					controlled_robot.set_player_spin(false)
+					_sync_player_input()
 					controlled_robot.set_active_camera(true)
 			KEY_V:
 				if not is_ob_mode and is_instance_valid(controlled_robot):
 					controlled_robot.toggle_camera_view()
-			KEY_Q:
-				if not is_ob_mode and is_instance_valid(controlled_robot) and controlled_robot.is_alive and controlled_robot.tunnel_fold_state == "normal":
-					controlled_robot.spin_top_enabled = not controlled_robot.spin_top_enabled
-			KEY_B:
-				_request_econ_action("buy_ammo")
-			KEY_R:
-				_request_econ_action("buyback")
-			KEY_G:
-				_request_econ_action("remote_heal")
-			KEY_TAB:
-				if local_test_robots.size() > 1 and not NetworkManager.is_lan_active:
+			KEY_F8:
+				if not is_ob_mode and local_test_robots.size() > 1 and not NetworkManager.is_lan_active:
 					local_test_idx = (local_test_idx + 1) % local_test_robots.size()
 					_select_local_robot(local_test_robots[local_test_idx])
 			KEY_1: _try_stance("mobile")
@@ -547,9 +606,6 @@ func _input(event: InputEvent) -> void:
 			KEY_4: _try_stance("enh_mobile")
 			KEY_5: _try_stance("enh_attack")
 			KEY_6: _try_stance("enh_defense")
-
-	if settings_layer.visible:
-		return
 
 	# Clicking anywhere in match immediately re-locks mouse to gimbal
 	if event is InputEventMouseButton and event.pressed:
@@ -569,24 +625,30 @@ func _input(event: InputEvent) -> void:
 				controlled_robot.apply_mouse_look(rel, AppSettings.mouse_sensitivity)
 
 func _try_stance(st: String) -> void:
-	if not is_ob_mode and is_instance_valid(controlled_robot):
+	if not is_ob_mode and is_instance_valid(controlled_robot) and controlled_robot.archetype == "tunnel_sentry":
 		controlled_robot.try_switch_stance(st)
 
-func _request_econ_action(action: String) -> void:
+func _request_econ_action(action: String, amount: int) -> void:
 	if is_ob_mode or not is_instance_valid(controlled_robot):
 		return
 	if NetworkManager.is_lan_active and not MatchRules.is_authority():
-		NetworkManager.rpc_id(1, "server_request_econ_action", controlled_robot.robot_id, action)
+		NetworkManager.rpc_id(1, "server_request_econ_action", controlled_robot.robot_id, action, amount)
 		return
-	match action:
-		"buy_ammo": MatchRules.try_buy_ammo(controlled_robot, 100)
-		"buyback": MatchRules.try_buyback(controlled_robot)
-		"remote_heal": MatchRules.try_remote_heal(controlled_robot)
+	MatchRules.operator_action(controlled_robot, action, amount)
 
 func _physics_process(delta: float) -> void:
-	if lobby_layer.visible or settings_layer.visible:
+	if lobby_layer.visible:
 		return
+	if not is_ob_mode and is_instance_valid(controlled_robot):
+		controls.tick(controlled_robot, delta)
+	if _focused and not settings_layer.visible and controls.panel.is_empty():
+		_step_camera_input(delta)
+	# A LAN observer may still own a vehicle. Keep reporting its stopped
+	# pose after switching to the free camera so peers release the spin too.
+	if is_instance_valid(controlled_robot) and NetworkManager.is_lan_active and not MatchRules.is_authority():
+		_send_player_pose(delta)
 
+func _step_camera_input(delta: float) -> void:
 	# Optional keyboard arrow backup for gimbal control
 	var key_look := Vector2.ZERO
 	if Input.is_key_pressed(KEY_LEFT): key_look.x -= 1.0
@@ -611,19 +673,14 @@ func _physics_process(delta: float) -> void:
 		if Input.is_key_pressed(KEY_D): ob_camera.global_position += basis.x * ob_spd
 		if Input.is_key_pressed(KEY_E): ob_camera.global_position.y += ob_spd
 		if Input.is_key_pressed(KEY_C): ob_camera.global_position.y -= ob_spd
-	elif NetworkManager.is_lan_active and not MatchRules.is_authority():
-		if not controlled_robot.is_alive:
-			return
-		client_push_accum += delta
-		if client_push_accum >= 1.0 / 30.0:
-			client_push_accum = 0.0
-			var cy: float = controlled_robot.chassis_visual.rotation.y if is_instance_valid(controlled_robot.chassis_visual) else 0.0
-			NetworkManager.rpc_id(
-				1, "server_push_player_transform",
-				controlled_robot.robot_id,
-				controlled_robot.global_position,
-				cy,
-				controlled_robot.gimbal_yaw,
-				controlled_robot.gimbal_pitch,
-				controlled_robot.stance
-			)
+
+func _send_player_pose(delta: float) -> void:
+	if not controlled_robot.is_alive:
+		return
+	client_push_accum += delta
+	if client_push_accum >= 1.0 / 30.0:
+		client_push_accum = 0.0
+		var cy: float = controlled_robot.chassis_visual.rotation.y if is_instance_valid(controlled_robot.chassis_visual) else 0.0
+		NetworkManager.rpc_id(1, "server_push_player_transform", controlled_robot.robot_id,
+			controlled_robot.global_position, cy, controlled_robot.gimbal_yaw, controlled_robot.gimbal_pitch,
+			controlled_robot.stance, controlled_robot.spin_top_enabled)

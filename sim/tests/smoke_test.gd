@@ -89,21 +89,21 @@ func _run_tests() -> void:
 	assert(b_sen.is_alive and b_sen.visible and plate0.collision_layer == 4, "Revived robot must restore armor & power")
 	print("[PASS] In-place power-off on death & respawn verified.")
 
-	# 5b. Verify Small/Large Rune requires standing on Rune Pad + hitting 5 lit blades (no free timer buff!)
+	# Request from spawn, then shoot without a position or height restriction.
 	MatchRules.elapsed_s = 10.0
-	MatchRules._step_energy_mechanism(0.1)
-	assert(MatchRules.is_rune_window_open("red"), "Small Rune window should be open at 10s")
-	var pad_r: Vector3 = MatchRules.get_rune_pad_godot_pos("red")
-	r_leg.global_position = pad_r + Vector3(0.0, 0.05, 0.0)
-	r_leg.velocity = Vector3.ZERO
-	MatchRules._step_energy_mechanism(6.0)
-	assert(MatchRules.get_rune_def_bonus("red") == 0.0, "Standing on Rune pad alone must NOT grant buff without shooting 5 blades")
-	for _k in range(5):
-		var rt: Dictionary = MatchRules.get_active_rune_target("red")
-		assert(bool(rt.get("valid", false)), "Active Rune blade target must be valid")
-		assert(MatchRules.apply_rune_blade_hit("red", int(rt["blade_idx"]), r_leg.robot_id), "Hitting active Rune blade from pad must register")
-	assert(MatchRules.get_rune_def_bonus("red") > 0.20, "Completing 5/5 Rune blades must grant Rune defense buff")
-	print("[PASS] Small/Large Rune 5-blade shooting & pad-gating verified.")
+	MatchRules._step_energy_mechanism()
+	assert(MatchRules.can_open_rune(r_leg))
+	assert(MatchRules.get_rune_def_bonus("red") == 0.0)
+	MatchRules.operator_action(r_leg, "rune")
+	assert(MatchRules.operator_rune_open("red"))
+	for _k in 5:
+		var rt := MatchRules.get_active_rune_target("red")
+		assert(rt.valid, "Missing small rune plate")
+		assert(MatchRules.apply_rune_blade_hit("red", rt.blade_idx, r_leg.robot_id, 0.0))
+		MatchRules.elapsed_s += 0.2
+		MatchRules._step_energy_mechanism()
+	assert(MatchRules.get_rune_def_bonus("red") == 0.25)
+	print("[PASS] Remote small rune activation and 5 independent shots.")
 
 	# 5c. Verify Base armor shield really unfolds and exposes 3 targetable armor plates on Layer 4!
 	var b_plates: Array = MatchRules.bases["blue"]["plates"]

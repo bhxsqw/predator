@@ -7,14 +7,10 @@ const MUTED := Color("9cb3c7")
 const LINE := Color("33485c")
 const MINT := Color("4ef2c8")
 const SURFACE := Color("13202e")
-const ROLE_NAMES := ["3 号 · 串联腿", "4 号 · 龟龟", "哨兵 · 龟龟", "自由观战"]
-const ROLE_ICONS := [
-	"M4 16h3l3-6h5l3 6h2 M7 16l4 3m6-3-4 3 M8 6h8l1 4H7z M12 6V3 M6 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M22 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
-	"M3 14l4-5h10l4 5v4H3z M9 9V6h6v3 M3 14h18 M6 18v2h3v-2 M15 18v2h3v-2 M10 11.5h4",
-	"M4 14l3-4h10l3 4v4H4z M9 10V7h6v3 M12 7V4 M4 14h16 M7 18v2 M17 18v2 M5 4Q2 6 3 9 M19 4q3 2 2 5",
-	"M2 12Q12-2 22 12 12 26 2 12z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0"
-]
+const Portraits = preload("res://scripts/robot_portraits.gd")
 const ICONS := {
+	"pilot": "M12 2v5m0 10v5M2 12h5m10 0h5M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M11 12h2",
+	"watch": "M2 12Q12-2 22 12 12 26 2 12z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
 	"screen": "M3 4h18v13H3z M12 17v3 M8 20h8",
 	"lan": "M9 3h6v5H9z M12 8v4 M5 16v-4h14v4 M2 16h6v5H2z M16 16h6v5h-6z",
 	"full": "M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5",
@@ -25,6 +21,8 @@ const ICONS := {
 	"plan": "M3 5h18v14H3z M12 5v14 M3 9h4v6H3 M21 9h-4v6h4",
 	"close": "M5 5l14 14 M19 5L5 19",
 }
+var operator_tab: Button
+var observer_tab: Button
 var lan_tab: Button
 var plan_button: Button
 var preview: Camera3D
@@ -131,7 +129,7 @@ func _style_button(btn: Button, mode: String) -> void:
 	var edge := Color.TRANSPARENT if primary or quiet or tab else LINE
 	var pad := 4 if quiet else 12
 	if tab and btn.text in ["本地练习", "局域网"]:
-		pad = 32
+		pad = 7
 	btn.add_theme_stylebox_override("normal", _box(base, edge, 7, pad))
 	btn.add_theme_stylebox_override("hover", _box(hover, edge, 7, pad))
 	btn.add_theme_stylebox_override("pressed", _box(active, MINT if not primary else active, 7, pad))
@@ -219,53 +217,70 @@ func build_lobby(host: Node) -> void:
 	var panel := _column(_root, 0)
 	_dock(panel, Vector2(0, 0.5), Vector2(62, -288))
 	panel.size.x = 396
-	_label(panel, "对战大厅", 42, PAPER, _bold)
-	_space(panel, 24)
-	var modes := _row(panel, 8)
+	var header := _row(panel, 4)
+	header.alignment = BoxContainer.ALIGNMENT_CENTER
+	_label(header, "对战大厅", 36, PAPER, _bold).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var group := ButtonGroup.new()
-	var local_tab := _tab(modes, group, "本地练习", "screen")
+	var local_tab := _tab(header, group, "本地练习", "screen")
 	local_tab.button_pressed = true
-	lan_tab = _tab(modes, group, "局域网", "lan")
-	_space(panel, 27)
-	_local = _column(panel, 12)
-	_label(_local, "选择席位", 16, MUTED)
-	_create_roles(host)
-	_space(_local, 4)
-	var start := _button(_local, "开始练习", "arrow", "primary", 58)
+	lan_tab = _tab(header, group, "局域网", "lan")
+	for tab in [local_tab, lan_tab]:
+		tab.size_flags_horizontal = Control.SIZE_SHRINK_END
+		tab.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_space(panel, 24)
+
+	var modes := _row(panel, 10)
+	var views := ButtonGroup.new()
+	operator_tab = _tab(modes, views, "第一人称操作", "pilot")
+	observer_tab = _tab(modes, views, "自由观战", "watch")
+	operator_tab.button_pressed = true
+	for tab in [operator_tab, observer_tab]:
+		_style_button(tab, "")
+		tab.custom_minimum_size.y = 58
+		tab.add_theme_font_override("font", _bold)
+		tab.add_theme_font_size_override("font_size", 18)
+	_space(panel, 26)
+
+	var roles := _column(panel, 12)
+	var lineup := _row(roles)
+	_label(lineup, "选择兵种", 17, MUTED).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	host.team_opt = _option(lineup, ["红方", "蓝方"])
+	host.team_opt.custom_minimum_size = Vector2(122, 38)
+	host.team_opt.size_flags_horizontal = Control.SIZE_SHRINK_END
+	host.team_opt.item_selected.connect(_team_color.bind(host))
+	_create_roles(roles)
+	_team_color(0, host)
+	var controls := _column(panel, 12)
+	controls.hide()
+	_label(controls, "自由镜头", 17, MUTED)
+	for action in [["移动镜头", "W A S D"], ["升高 / 降低", "E / C"], ["转动视角", "鼠标"]]:
+		var row := _row(controls)
+		_label(row, action[0], 17).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_label(row, action[1], 17, MINT, _bold)
+	_space(panel, 24)
+
+	_local = _column(panel, 14)
+	var start := _button(_local, "进入对战", "arrow", "primary", 58)
 	start.icon_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	start.pressed.connect(host._on_start_singleplayer)
-	var hint := _label(_local, "本地练习固定为红方，按 Tab 切换车辆。", 15, MUTED)
-	_seats[3].toggled.connect(func(observing: bool) -> void:
-		hint.text = "使用 WASD 移动，E / C 升降视角。" if observing else "本地练习固定为红方，按 Tab 切换车辆。"
-		start.text = "开始观战" if observing else "开始练习"
+	var hint := _label(_local, "O 补弹　按住 Shift 小陀螺　F12 帮助", 15, MUTED)
+	observer_tab.toggled.connect(func(observing: bool) -> void:
+		roles.visible = not observing
+		controls.visible = observing
+		hint.text = "F3 接管车辆　 P 打开设置" if observing else "O 补弹　按住 Shift 小陀螺　F12 帮助"
+		start.text = "开始观战" if observing else "进入对战"
+		host._refresh_lobby_status()
 	)
 	_network = _column(panel, 12)
 	_network.hide()
-	var captions := _row(_network, 12)
-	for caption in ["选择席位", "选择阵营"]:
-		_label(captions, caption, 16, MUTED).size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var opts := _row(_network, 12)
-	host.arch_opt = _option(opts, ROLE_NAMES)
-	host.team_opt = _option(opts, ["红方", "蓝方"])
-	host.arch_opt.item_selected.connect(func(i: int) -> void:
-		_seats[i].button_pressed = true
-	)
-	host.team_opt.item_selected.connect(func(_i: int) -> void: _team_color(host))
-	_team_color(host)
-	_space(_network, 0)
-	_button(_network, "创建房间", "lan", "primary", 54).pressed.connect(host._on_host_lan)
-	_space(_network, 4)
-	_label(_network, "房主 IP 地址", 16, MUTED)
-	var join_row := _row(_network, 10)
-	host.ip_edit = _input_field(join_row)
+	_label(_network, "房主 IP 地址    /    端口 19826", 15, MUTED)
+	host.ip_edit = _input_field(_network)
 	host.ip_edit.text = "127.0.0.1"
 	host.ip_edit.placeholder_text = "192.168.1.100"
 	host.ip_edit.text_submitted.connect(func(_value: String) -> void: host._on_join_lan())
-	var join := _button(join_row, "加入房间", "", "", 46)
-	join.size_flags_horizontal = Control.SIZE_SHRINK_END
-	join.custom_minimum_size.x = 120
-	join.pressed.connect(host._on_join_lan)
-	_label(_network, "局域网端口  19826", 14, MUTED)
+	var actions := _row(_network)
+	_button(actions, "创建房间", "lan", "", 52).pressed.connect(host._on_host_lan)
+	_button(actions, "加入房间", "arrow", "primary", 52).pressed.connect(host._on_join_lan)
 	host.status_lbl = _label(_root, "", 15, MUTED)
 	_dock(host.status_lbl, Vector2(0, 1), Vector2(62, -121))
 	host.status_lbl.size = Vector2(442, 48)
@@ -276,30 +291,37 @@ func build_lobby(host: Node) -> void:
 		host._refresh_lobby_status()
 	)
 
-func _team_color(host: Node) -> void:
-	host.team_opt.add_theme_color_override("font_color", Color("ff8989") if host.team_opt.selected == 0 else Color("81bbff"))
+func selected_seat_index() -> int:
+	return _seats.find(_group.get_pressed_button())
 
-func _create_roles(host: Node) -> void:
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 12)
-	_local.add_child(grid)
-	for i in ROLE_NAMES.size():
-		var btn := _button(grid, ROLE_NAMES[i], "", "", 94)
-		btn.icon = _icon(ROLE_ICONS[i], 32)
+func selected_role() -> String:
+	if observer_tab.button_pressed:
+		return "ob"
+	return Portraits.ROLES[selected_seat_index()]
+
+func _team_color(index: int, host: Node) -> void:
+	var team := "red" if index == 0 else "blue"
+	host.team_opt.add_theme_color_override("font_color", Color("ff8989") if index == 0 else Color("81bbff"))
+	for i in _seats.size():
+		_seats[i].icon = Portraits.portrait(team, Portraits.ROLES[i])
+
+func _create_roles(parent: Control) -> void:
+	var row := _row(parent, 10)
+	for role in Portraits.ROLES:
+		var number: int = Portraits.NUMBERS[role]
+		var title := str(GameConfig.ARCHETYPES[role].label).get_slice(" ", 0).trim_prefix("%d号" % number)
+		var btn := _button(row, "%d  %s" % [number, title], "", "", 124)
+		btn.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		btn.expand_icon = true
+		btn.add_theme_constant_override("icon_max_width", 94 if role == "tunnel_sentry" else 80)
 		btn.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
 		btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		btn.add_theme_constant_override("h_separation", 4)
 		for state in ["normal", "hover", "pressed", "hover_pressed"]:
-			btn.get_theme_stylebox(state).content_margin_top = 14
+			btn.get_theme_stylebox(state).content_margin_top = 9
+			btn.add_theme_color_override("icon_" + state + "_color", Color.WHITE)
 		btn.button_group = _group
 		btn.toggle_mode = true
-		btn.button_pressed = i == 0
-		btn.pressed.connect(func() -> void:
-			host.arch_opt.select(i)
-			_team_color(host)
-		)
+		btn.button_pressed = _seats.is_empty()
 		_seats.append(btn)
 
 func _header(host: Node) -> void:

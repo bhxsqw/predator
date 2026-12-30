@@ -19,11 +19,14 @@ func _ready() -> void:
 	AppSettings.default_fpv = true
 	seed(17)
 	super()
+	# Hidden GPU runs supply synthetic input and drive focus changes explicitly.
+	get_window().focus_exited.disconnect(_on_focus_lost)
+	get_window().focus_entered.disconnect(_on_focus_gained)
 	set_process_input(false)
 	print("Viewport ", get_viewport().size, " MSAA=", get_viewport().msaa_3d,
 		" VSync=", DisplayServer.window_get_vsync_mode(), " live=", AppSettings.enable_rl_bridge)
 	await _measure("lobby")
-	arch_opt.select(0)
+	menu.operator_tab.button_pressed = true
 	var start := Time.get_ticks_usec()
 	_on_start_singleplayer()
 	var spawned := Time.get_ticks_usec()

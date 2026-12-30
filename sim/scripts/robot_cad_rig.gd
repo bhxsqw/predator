@@ -10,6 +10,13 @@ const GUI_PITCH := Vector3(0.0, 0.22175, -0.10730069)
 const LEG_PITCH := Vector3(0.0, 0.121, 0.0)
 const LEG_MUZZLE := 0.174625
 const GUI_MUZZLE := 0.18372931
+# Optical centres estimated from the operator feed. The side industrial
+# camera and VT02 radio in the assemblies are not the driver's lens.
+# Both offsets are relative to the moving pitch axle, above and aft of SM01.
+const LEG_VIDEO := Vector3(0, 0.052, -0.089)
+const GUI_VIDEO := Vector3(0, 0.058, -0.078)
+const PARK_PITCH := deg_to_rad(-24.8)
+const PARK_HEADING := PI * 0.5 + PARK_PITCH
 const LEG_WHEEL_X := 0.2094
 const LEG_TRACKS := ["UpperL", "LowerL", "CrankL", "TieRodL", "GasBodyL", "GasShaftL"]
 
@@ -71,45 +78,44 @@ func _init(model: Node3D, is_leg: bool) -> void:
 	_wheel_phase.resize(wheels.size())
 
 func update_gimbal(chassis: Node3D, sight: Node3D, elevation: Node3D, fold: float, delta: float) -> void:
-	# The bearing moves with the deck, but the operator's horizon remains level.
-	var relative := chassis.basis.transposed() * sight.basis
+	# Update the physics sight independently of the interpolated camera.
 	if leg:
 		sight.position = chassis.transform * Vector3(0.0, LEG_YAW, 0.0)
 		elevation.position = LEG_PITCH
-		if yaw:
-			yaw.basis = relative
-			pitch.rotation.x = elevation.rotation.x
-		return
+	else:
+		var error := angle_difference(chassis.rotation.y, sight.rotation.y)
+		_trim = lerpf(_trim, clampf(error, -0.32, 0.32), minf(1.0, delta * 16.0))
+		var align := smoothstep(0.0, 0.42, fold)
+		sight.position = chassis.transform * Vector3(0, GUI_YAW - FOLD_DROP * align, 0)
+		elevation.position = GUI_PITCH.rotated(Vector3.UP, -_trim * (1.0 - align))
+		elevation.position.y = lerpf(GUI_PITCH.y, 0.062, smoothstep(0.0, 0.66, fold))
+	pose_head(chassis, sight, elevation.rotation.x, fold)
 
-	# Small yaw takes short corrections while the large stage catches up.
-	# Their sum stays on the commanded sight line even during a chassis spin.
-	var error := angle_difference(chassis.rotation.y, sight.rotation.y)
-	_trim = lerpf(_trim, clampf(error, -0.32, 0.32), minf(1.0, delta * 16.0))
-	var align := smoothstep(0.0, 0.42, fold)
-	var trim := _trim * (1.0 - align)
-	# Seat the yaw carriage in the tunnel suspension. The two low portals
-	# have 250 mm headroom including floor crossfall and contact margin.
-	sight.position = chassis.transform * Vector3(0, GUI_YAW - FOLD_DROP * align, 0)
-	elevation.position = GUI_PITCH.rotated(Vector3.UP, -trim)
-	elevation.position.y = lerpf(GUI_PITCH.y, 0.062, smoothstep(0.0, 0.66, fold))
+static func fold_roll(fold: float) -> float:
+	return PI * 0.5 * smoothstep(0.18, 0.96, fold)
+
+func pose_head(chassis: Node3D, sight: Node3D, elevation: float, fold: float) -> void:
+	# Also called between physics ticks. Do not modify the muzzle or aim sensor.
 	if not yaw:
 		return
+	var relative := chassis.basis.transposed() * sight.basis
+	if leg:
+		yaw.basis = relative
+		pitch.rotation.x = elevation
+		return
+	var align := smoothstep(0.0, 0.42, fold)
 	yaw.position.y = GUI_YAW - FOLD_DROP * align
-	# The Fold clip first turns across the deck and lowers pitch, then rolls.
-	# Use the original 20T/25T gear ratio and counter-rotate the parallel link.
-	var upright := relative * Basis(Vector3.UP, -trim)
-	if align == 0.0:
-		yaw.basis = upright
-	else:
-		var parked := Basis(Vector3.UP, PI * 0.5)
-		yaw.basis = parked if align == 1.0 else upright.orthonormalized().slerp(parked, align)
-	_small.rotation.y = trim
-	_roll.rotation.z = deg_to_rad(91.0) * smoothstep(0.45, 0.96, fold)
+	_small.rotation.y = _trim * (1.0 - align)
+	_roll.rotation.z = fold_roll(fold)
 	_driver.rotation.z = _roll.rotation.z * 1.25
-	var angle := lerpf(elevation.rotation.x, deg_to_rad(-24.8), align)
+	var angle := lerpf(elevation, PARK_PITCH, _roll.rotation.z / (PI * 0.5))
 	pitch.rotation.x = angle
 	_crank.rotation.x = angle
 	_link.rotation.x = -angle
+	# Once on its side the pitch motor steers horizontally. Counter that
+	# heading at BigYaw so the driver still sees the exit while holding W.
+	var axis := _roll.basis * _small.basis * pitch.basis.z
+	yaw.basis = relative * Basis(Vector3.UP, -atan2(axis.x, axis.z))
 
 func _set_leg(side: int, height: float) -> void:
 	# Invert the monotone extension of LegLift (1.75..3.25 s) using the

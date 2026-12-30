@@ -4,6 +4,9 @@ extends Node
 signal hit_event(target_id: String, attacker_id: String, damage: float, target_type: String)
 signal econ_notice(robot_id: String, message: String, ok: bool)
 
+const BASE_MAX_HP := 10000.0
+const OUTPOST_MAX_HP := 1000.0
+
 var match_running: bool = false
 var match_finished: bool = false
 var winner_team: String = "" # "red", "blue", "draw", or ""
@@ -42,11 +45,11 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 	var r_noise := randf_range(0.30, 0.52)
 	var iw_prob := randf_range(0.82, 0.95)
 	return {
-		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_hp": BASE_MAX_HP, "base_min_hp": BASE_MAX_HP, "base_armor_open": false,
 		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
-		"outpost_hp": 1000.0, "outpost_owner": team_name, "outpost_ever_destroyed": false,
+		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": team_name, "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": cap_lv,
@@ -72,11 +75,11 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 
 var team_state := {
 	"red": {
-		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_hp": BASE_MAX_HP, "base_min_hp": BASE_MAX_HP, "base_armor_open": false,
 		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
-		"outpost_hp": 1000.0, "outpost_owner": "red", "outpost_ever_destroyed": false,
+		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": "red", "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": 2,
@@ -99,11 +102,11 @@ var team_state := {
 		"recent_dart_hit_s": 0.0,
 	},
 	"blue": {
-		"base_hp": 10000.0, "base_min_hp": 10000.0, "base_armor_open": false,
+		"base_hp": BASE_MAX_HP, "base_min_hp": BASE_MAX_HP, "base_armor_open": false,
 		"base_armor_temp_open_s": 0.0, "base_buff_disabled_s": 0.0, "outpost_buff_disabled_s": 0.0,
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
-		"outpost_hp": 1000.0, "outpost_owner": "blue", "outpost_ever_destroyed": false,
+		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": "blue", "outpost_ever_destroyed": false,
 		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
 		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": 2,
@@ -135,119 +138,45 @@ var territories := {
 	"blue_base": {"owner": "blue", "progress": 0.0, "rebuild_progress": 0.0, "contested": false, "contester": "", "nodes": ["B_BASE", "B_FORTRESS"]},
 }
 
-# Official RMUC 2027 Energy Mechanism (Small Rune / Large Rune) activation pads & windows
-# Ground-level (z=0.0) directly below the Central Highland edge, head-on facing each team's Energy Mechanism face!
-const RUNE_PAD_RM := {
-	"red": Vector3(10.18, 11.32, 0.0),
-	"blue": Vector3(17.82, 3.68, 0.0),
-}
-const SMALL_RUNE_WINDOWS := [[5.0, 88.0], [92.0, 178.0]]
-const LARGE_RUNE_WINDOWS := [[182.0, 250.0], [257.0, 325.0], [332.0, 405.0]]
-var rune_state: Dictionary = {}
-var rune_rotor: Node3D = null
-var rune_rotor_omega: float = 1.047
+const Rune = preload("res://scripts/rune_mechanism.gd")
+var rune := Rune.new()
+var rune_state: Dictionary:
+	get: return rune.teams
+var rune_rotor: Node3D
 
-func _make_default_rune_state() -> Dictionary:
-	return {
-		"window_type": "",
-		"window_key": "",
-		"activated_keys": {},
-		"progress_s": 0.0,
-		"req_s": 5.0,
-		"lit_count": 0,
-		"lit_blades": [],
-		"active_blade": 0,
-		"last_hit_s": 0.0,
-		"buff_type": "",
-		"buff_remaining_s": 0.0,
-		"atk_mult": 1.0,
-		"def_bonus": 0.0,
-		"cooling_mult": 1.0,
-		"activating_robot": "",
-	}
+func _ready() -> void:
+	rune.large_activated.connect(_share_rune_xp)
 
 func register_rune_mechanism(rotor: Node3D) -> void:
 	rune_rotor = rotor
+	_place_rotor()
 
-func is_robot_on_rune_pad(robot: Node) -> bool:
-	if not is_instance_valid(robot) or not robot.is_alive or robot.weakened:
-		return false
-	if robot.archetype == "tunnel_sentry":
-		return false
-	var pad_pos := get_rune_pad_godot_pos(robot.team)
-	var r_rm_z: float = GameConfig.godot_to_rm(robot.global_position).z
-	if r_rm_z > 0.25:
-		return false
-	var hdist: float = Vector2(robot.global_position.x - pad_pos.x, robot.global_position.z - pad_pos.z).length()
-	return hdist <= 1.45
+func _place_rotor() -> void:
+	if is_instance_valid(rune_rotor):
+		rune_rotor.rotation.z = rune.shaft.angle
 
-func get_active_rune_target(team: String) -> Dictionary:
-	if not is_instance_valid(rune_rotor) or not is_rune_window_open(team):
+func get_active_rune_target(team: String, origin := Vector3.ZERO, speed := 0.0) -> Dictionary:
+	if not is_instance_valid(rune_rotor) or not operator_rune_open(team):
 		return {"valid": false}
-	var rs: Dictionary = rune_state.get(team, {})
-	var active_b: int = int(rs.get("active_blade", -1))
-	var blades: Array = rune_rotor.get_meta("red_blades" if team == "red" else "blue_blades", [])
-	for binfo in blades:
-		if int(binfo.get("idx", -1)) == active_b:
-			var b_root: Node3D = binfo.get("root", null)
-			if is_instance_valid(b_root):
-				var pivot := rune_rotor.global_position
-				var bpos := b_root.global_position
-				var rot_axis := rune_rotor.global_transform.basis.z.normalized()
-				var vel := (rot_axis * rune_rotor_omega).cross(bpos - pivot)
-				return {"valid": true, "pos": bpos, "vel": vel, "blade_idx": active_b}
+	var blades: Array = rune_rotor.get_meta(team + "_blades")
+	for idx in rune_state[team].targets:
+		var root: Node3D = blades[idx].root
+		var pos := root.global_position
+		if speed > 0.0:
+			var normal := root.global_basis.z.normalized()
+			if normal.dot((origin - pos).normalized()) * speed <= Rune.MIN_NORMAL_SPEED:
+				continue
+			var query := PhysicsRayQueryParameters3D.create(origin, pos, 1)
+			if not root.get_world_3d().direct_space_state.intersect_ray(query).is_empty():
+				continue
+		return {"valid": true, "pos": pos, "blade_idx": idx}
 	return {"valid": false}
 
-func _pick_next_rune_blade(lit_blades: Array) -> int:
-	var cands: Array = []
-	for i in range(5):
-		if not lit_blades.has(i):
-			cands.append(i)
-	if cands.is_empty():
-		return -1
-	return int(cands[randi() % cands.size()])
-
-func apply_rune_blade_hit(target_team: String, blade_idx: int, shooter_id: String) -> bool:
-	if not is_authority() or not match_running:
+func apply_rune_blade_hit(team: String, idx: int, shooter_id: String, radius_m: float) -> bool:
+	var shooter: Node = robots.get(shooter_id)
+	if not is_authority() or not match_running or not is_instance_valid(shooter) or shooter.team != team:
 		return false
-	if not is_rune_window_open(target_team):
-		return false
-	if not robots.has(shooter_id):
-		return false
-	var shooter: Node = robots[shooter_id]
-	if not is_instance_valid(shooter) or shooter.team != target_team or not is_robot_on_rune_pad(shooter):
-		return false
-	var rs: Dictionary = rune_state.get(target_team, {})
-	if int(rs.get("active_blade", -1)) != blade_idx:
-		return false
-	var lit_blades: Array = rs.get("lit_blades", [])
-	if lit_blades.has(blade_idx):
-		return false
-	lit_blades.append(blade_idx)
-	rs["lit_blades"] = lit_blades
-	rs["lit_count"] = lit_blades.size()
-	rs["last_hit_s"] = elapsed_s
-	rs["progress_s"] = float(lit_blades.size())
-	rs["req_s"] = 5.0
-	if lit_blades.size() >= 5:
-		var cur_wkey: String = str(rs.get("window_key", ""))
-		var cur_wtype: String = str(rs.get("window_type", "small"))
-		var act_keys: Dictionary = rs.get("activated_keys", {})
-		act_keys[cur_wkey] = true
-		rs["activated_keys"] = act_keys
-		rs["active_blade"] = -1
-		rs["activating_robot"] = ""
-		rs["buff_type"] = cur_wtype
-		rs["buff_remaining_s"] = 45.0
-		rs["def_bonus"] = 0.25
-		rs["atk_mult"] = 2.0 if cur_wtype == "large" else 1.0
-		rs["cooling_mult"] = 2.0 if cur_wtype == "large" else 1.0
-		var t_lbl := "红方" if target_team == "red" else "蓝方"
-		var r_lbl := "大能量机关 (2×攻击/2×冷却/+25%%防御 45s)" if cur_wtype == "large" else "小能量机关 (+25%%防御 45s)"
-		emit_signal("econ_notice", "", "%s步兵打符完成 [5/5] 激活%s!" % [t_lbl, r_lbl], true)
-	else:
-		rs["active_blade"] = _pick_next_rune_blade(lit_blades)
-	return true
+	return rune.hit(team, idx, radius_m)
 
 var robots: Dictionary = {} # robot_id -> CharacterBody3D
 var outposts: Dictionary = {} # team -> { "root": Node3D, "rotor": Node3D, "plates": Array }
@@ -278,10 +207,8 @@ func reset_match() -> void:
 		territories[k]["rebuild_progress"] = 0.0
 		territories[k]["contested"] = false
 		territories[k]["contester"] = ""
-	rune_state = {
-		"red": _make_default_rune_state(),
-		"blue": _make_default_rune_state(),
-	}
+	rune.reset()
+	_place_rotor()
 
 func register_robot(robot: Node) -> void:
 	robots[robot.robot_id] = robot
@@ -296,14 +223,18 @@ func get_all_robots() -> Array:
 	return robots.values()
 
 func get_base_hp(team: String) -> float:
-	return float(team_state.get(team, {}).get("base_hp", 10000.0))
+	return float(team_state.get(team, {}).get("base_hp", BASE_MAX_HP))
 
 func get_logistics_lambda(team: String) -> float:
-	var dmg := 10000.0 - get_base_hp(team)
+	var dmg := BASE_MAX_HP - get_base_hp(team)
 	return clampf(1.0 - dmg / 20000.0, 0.5, 1.0)
 
 func _physics_process(delta: float) -> void:
-	if not match_running or not is_authority():
+	if not match_running:
+		return
+	if not is_authority():
+		rune.advance_shaft(delta)
+		_place_rotor()
 		return
 
 	elapsed_s = minf(duration_s, elapsed_s + delta)
@@ -322,114 +253,44 @@ func _physics_process(delta: float) -> void:
 	_step_virtual_heavy_tech_core(delta)
 	_step_radar_and_info_wave(delta)
 	_step_radar_vuln_and_darts(delta)
-	_step_energy_mechanism(delta)
+	_step_energy_mechanism()
 	_step_supply_and_outpost_heal(delta)
 	_step_territories(delta)
 	_step_fortress_breach(delta)
 
-func get_rune_pad_godot_pos(team: String) -> Vector3:
-	var p: Vector3 = RUNE_PAD_RM.get(team, RUNE_PAD_RM["red"])
-	return GameConfig.rm_to_godot(p.x, p.y, p.z)
+func operator_rune_open(team: String) -> bool:
+	return match_running and rune_state[team].operator_until > elapsed_s
 
-func is_rune_window_open(team: String) -> bool:
-	var rs: Dictionary = rune_state.get(team, {})
-	var wkey: String = str(rs.get("window_key", ""))
-	if wkey == "":
-		return false
-	var act_keys: Dictionary = rs.get("activated_keys", {})
-	return not act_keys.has(wkey)
-
-func is_robot_activating_rune(robot: Node) -> bool:
-	if not is_instance_valid(robot):
-		return false
-	var rs: Dictionary = rune_state.get(robot.team, {})
-	return str(rs.get("activating_robot", "")) == str(robot.robot_id)
+func can_open_rune(robot: Node) -> bool:
+	# The simulator maps both infantry F and the sentry's serial request to this action.
+	return match_running and is_instance_valid(robot) and robot.is_alive and rune.can_start(robot.team)
 
 func get_rune_atk_mult(team: String) -> float:
-	var rs: Dictionary = rune_state.get(team, {})
-	return float(rs.get("atk_mult", 1.0)) if float(rs.get("buff_remaining_s", 0.0)) > 0.0 else 1.0
+	return rune_state[team].attack
 
 func get_rune_def_bonus(team: String) -> float:
-	var rs: Dictionary = rune_state.get(team, {})
-	return float(rs.get("def_bonus", 0.0)) if float(rs.get("buff_remaining_s", 0.0)) > 0.0 else 0.0
+	return rune_state[team].defense
 
 func get_rune_cooling_mult(team: String) -> float:
-	var rs: Dictionary = rune_state.get(team, {})
-	return float(rs.get("cooling_mult", 1.0)) if float(rs.get("buff_remaining_s", 0.0)) > 0.0 else 1.0
+	return rune_state[team].cooling
 
-func _step_energy_mechanism(delta: float) -> void:
-	if rune_state.is_empty():
-		rune_state = {"red": _make_default_rune_state(), "blue": _make_default_rune_state()}
-	var cur_wtype := ""
-	var cur_wkey := ""
-	var req_s := 5.0
-	for i in range(SMALL_RUNE_WINDOWS.size()):
-		var w: Array = SMALL_RUNE_WINDOWS[i]
-		if elapsed_s >= float(w[0]) and elapsed_s <= float(w[1]):
-			cur_wtype = "small"
-			cur_wkey = "small_%d" % i
-			req_s = 5.0
-			break
-	if cur_wtype == "":
-		for i in range(LARGE_RUNE_WINDOWS.size()):
-			var w: Array = LARGE_RUNE_WINDOWS[i]
-			if elapsed_s >= float(w[0]) and elapsed_s <= float(w[1]):
-				cur_wtype = "large"
-				cur_wkey = "large_%d" % i
-				req_s = 6.5
-				break
+func take_rune_extra_xp(team: String, amount: float) -> float:
+	var s: Dictionary = rune_state[team]
+	var extra := minf(amount, s.extra_xp)
+	s.extra_xp -= extra
+	return extra
 
-	for t_key in ["red", "blue"]:
-		var rs: Dictionary = rune_state[t_key]
-		if float(rs.get("buff_remaining_s", 0.0)) > 0.0:
-			var rem: float = maxf(0.0, float(rs["buff_remaining_s"]) - delta)
-			rs["buff_remaining_s"] = rem
-			if rem <= 0.0:
-				rs["buff_type"] = ""
-				rs["atk_mult"] = 1.0
-				rs["def_bonus"] = 0.0
-				rs["cooling_mult"] = 1.0
+func _share_rune_xp(team: String) -> void:
+	var infantry := []
+	for r in robots.values():
+		if is_instance_valid(r) and r.is_alive and r.team == team and r.archetype != "tunnel_sentry":
+			infantry.append(r)
+	for r in infantry:
+		r.grant_xp(750.0 / infantry.size())
 
-		if str(rs.get("window_key", "")) != cur_wkey:
-			rs["window_type"] = cur_wtype
-			rs["window_key"] = cur_wkey
-			rs["req_s"] = 5.0
-			rs["progress_s"] = 0.0
-			rs["lit_count"] = 0
-			rs["lit_blades"] = []
-			rs["active_blade"] = randi() % 5 if cur_wkey != "" else -1
-			rs["last_hit_s"] = elapsed_s
-			rs["activating_robot"] = ""
-
-		var act_keys: Dictionary = rs.get("activated_keys", {})
-		if cur_wkey == "" or act_keys.has(cur_wkey):
-			rs["activating_robot"] = ""
-			rs["active_blade"] = -1
-			continue
-
-		if int(rs.get("active_blade", -1)) < 0:
-			rs["active_blade"] = _pick_next_rune_blade(rs.get("lit_blades", []))
-
-		var activator: Node = null
-		for r in robots.values():
-			if not is_instance_valid(r) or r.team != t_key:
-				continue
-			if int(r.ammo) < 1:
-				continue
-			if is_robot_on_rune_pad(r):
-				activator = r
-				break
-
-		if is_instance_valid(activator):
-			rs["activating_robot"] = str(activator.robot_id)
-		else:
-			rs["activating_robot"] = ""
-			# If nobody is on the pad and no blade was hit for >5.5s, reset incomplete sequence
-			if int(rs.get("lit_count", 0)) > 0 and (elapsed_s - float(rs.get("last_hit_s", 0.0))) > 5.5:
-				rs["lit_count"] = 0
-				rs["lit_blades"] = []
-				rs["progress_s"] = 0.0
-				rs["active_blade"] = randi() % 5
+func _step_energy_mechanism() -> void:
+	rune.advance(elapsed_s)
+	_place_rotor()
 
 func get_tech_core_def_bonus(team: String) -> float:
 	var lv: int = clampi(int(team_state.get(team, {}).get("tech_core_level", 0)), 0, 4)
@@ -573,7 +434,7 @@ func _step_radar_vuln_and_darts(delta: float) -> void:
 								var b_dmg := minf(float(ots["base_hp"]), 500.0 * opp_def_mult)
 								ots["base_hp"] = maxf(0.0, float(ots["base_hp"]) - b_dmg)
 								ts["total_damage"] = float(ts.get("total_damage", 0.0)) + b_dmg
-								ots["base_min_hp"] = minf(float(ots.get("base_min_hp", 10000.0)), float(ots["base_hp"]))
+								ots["base_min_hp"] = minf(float(ots.get("base_min_hp", BASE_MAX_HP)), float(ots["base_hp"]))
 								ots["base_buff_disabled_s"] = 30.0
 								ots["base_armor_temp_open_s"] = 30.0
 								if float(ots["base_hp"]) <= 4000.0:
@@ -674,7 +535,7 @@ func is_fortress_active(team: String) -> bool:
 
 func get_fortress_reserve_remaining(team: String) -> float:
 	var ts: Dictionary = team_state.get(team, {})
-	var base_loss := maxf(0.0, 10000.0 - float(ts.get("base_min_hp", 10000.0)))
+	var base_loss := maxf(0.0, BASE_MAX_HP - float(ts.get("base_min_hp", BASE_MAX_HP)))
 	var cap := minf(500.0, 100.0 + floor(base_loss / 15.0))
 	var rem := maxf(0.0, cap - float(ts.get("fortress_reserve_used", 0.0)))
 	ts["fortress_reserve_ammo"] = rem
@@ -689,7 +550,7 @@ func consume_fortress_reserve_ammo(team: String, rounds: float = 1.0) -> bool:
 
 func get_fortress_cooling_bonus(team: String) -> float:
 	## Official Sec 5.6.4.9: extra cooling w = min(75, floor(Delta / 80)) on active own Fortress.
-	var base_loss := maxf(0.0, 10000.0 - float(team_state.get(team, {}).get("base_min_hp", 10000.0)))
+	var base_loss := maxf(0.0, BASE_MAX_HP - float(team_state.get(team, {}).get("base_min_hp", BASE_MAX_HP)))
 	return minf(75.0, floor(base_loss / 80.0))
 
 func is_on_fortress_platform(robot: Node, side_team: String) -> bool:
@@ -828,6 +689,62 @@ func get_remote_heal_cost() -> int:
 	var mins := maxi(1, int(ceil(maxf(1.0, elapsed_s) / 60.0)))
 	return 50 + mins * 20
 
+const REMOTE_ROUNDS := 100
+const REMOTE_PRICE := 200
+
+func ammo_room(r: Node) -> int:
+	var reserved := REMOTE_ROUNDS if r.ammo_delivery_s > 0 else 0
+	return maxi(0, mini(250 - r.ammo - reserved, 1000 - int(team_state[r.team].ammo_17mm_bought)))
+
+func supply_limit(r: Node) -> int:
+	if not r.is_alive or r.archetype == "tunnel_sentry" or not is_at_legal_ammo_exchange_zone(r):
+		return 0
+	var available := mini(ammo_room(r), int(team_state[r.team].gold))
+	return available - available % 10
+
+func remote_available(r: Node, action: String) -> bool:
+	if not r.is_alive or r.archetype == "tunnel_sentry" or r.weakened or r.time_since_combat < 6.0:
+		return false
+	var gold := int(team_state[r.team].gold)
+	match action:
+		"remote_heal":
+			return r.hp < r.max_hp and r.remote_heal_cd <= 0 and r.remote_heal_uses < 5 and gold >= get_remote_heal_cost()
+		"remote_ammo":
+			return r.ammo_delivery_s <= 0 and ammo_room(r) >= REMOTE_ROUNDS and gold >= REMOTE_PRICE
+	return false
+
+# Both the host keyboard and remote peers use this path. Recheck quantities,
+# life state and zones here because they can change during confirmation.
+func operator_action(r: Node, action: String, amount := 0) -> void:
+	if not is_authority() or not match_running or not is_instance_valid(r):
+		return
+	match action:
+		"buyback":
+			if not r.is_alive:
+				try_buyback(r)
+		"revive":
+			if not r.is_alive and r.respawn_timer <= 0:
+				r.respawn_now(false)
+		"buy_ammo":
+			if amount >= 10 and amount % 10 == 0 and amount <= supply_limit(r):
+				try_buy_ammo(r, amount)
+			else:
+				econ_notice.emit(r.robot_id, "补给条件已变化，请重新选择数量", false)
+		"remote_heal", "remote_ammo":
+			if not remote_available(r, action):
+				econ_notice.emit(r.robot_id, "不满足远程兑换条件", false)
+			elif action == "remote_heal":
+				try_remote_heal(r)
+			else:
+				var state: Dictionary = team_state[r.team]
+				state.gold -= REMOTE_PRICE
+				state.ammo_17mm_bought += REMOTE_ROUNDS
+				r.ammo_delivery_s = 6.0
+				econ_notice.emit(r.robot_id, "购买成功，6 秒后补给 100 发 17mm 弹丸", true)
+		"rune":
+			if can_open_rune(r) and rune.start(r.team, r.robot_id):
+				econ_notice.emit(r.robot_id, "能量机关已开启，请在 20 秒内击打亮起的装甲", true)
+
 func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 	if not is_authority() or not is_instance_valid(robot):
 		return false
@@ -840,7 +757,7 @@ func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 	if not is_at_legal_ammo_exchange_zone(robot):
 		emit_signal("econ_notice", robot.robot_id, "请前往己方补给区/基地/友方前哨站/制高点买弹", false)
 		return false
-	var ammo_cap := 250
+	var ammo_cap := 250 - (REMOTE_ROUNDS if robot.ammo_delivery_s > 0 else 0)
 	var need := ammo_cap - int(robot.ammo)
 	if need <= 0:
 		emit_signal("econ_notice", robot.robot_id, "弹舱已满 (%d/%d)" % [int(robot.ammo), ammo_cap], false)
@@ -886,7 +803,7 @@ func try_remote_heal(robot: Node) -> bool:
 	if not is_authority() or not is_instance_valid(robot):
 		return false
 	if not robot.is_alive:
-		emit_signal("econ_notice", robot.robot_id, "车辆已阵亡，请按 R 买活", false)
+		emit_signal("econ_notice", robot.robot_id, "车辆已阵亡，请按 F1 立即复活", false)
 		return false
 	if robot.weakened:
 		emit_signal("econ_notice", robot.robot_id, "虚弱状态下无法远程补血，请先回点解除虚弱", false)
@@ -1140,9 +1057,8 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 			var ohp0: float = float(team_state[site_t]["outpost_hp"])
 			if ohp0 <= 0.0:
 				return
-			# Official RMUC 2027: 17mm deals 10 HP base damage; Tech Core Lv.3/4 grants 25%/50% building defense!
-			var out_def_mult: float = 1.0 - get_tech_core_def_bonus(site_t)
-			var out_dmg := raw_damage * out_def_mult
+			var defense := maxf(get_tech_core_def_bonus(site_t), get_rune_def_bonus(site_t))
+			var out_dmg := eff_raw_damage * (1.0 - defense)
 			var ohp1: float = maxf(0.0, ohp0 - out_dmg)
 			team_state[site_t]["outpost_hp"] = ohp1
 			dealt_dmg = maxf(0.0, ohp0 - ohp1)
@@ -1155,15 +1071,15 @@ func apply_armor_hit(target_owner: String, target_team: String, target_type: Str
 			if not is_base_vulnerable(target_team):
 				return
 			# Official RMUC 2027: Tech Core Lv.3/4 applies 25%/50% defense to Base; open armor adds 1.25x vuln when permanently breached
-			var tc_def: float = get_tech_core_def_bonus(target_team)
+			var tc_def := maxf(get_tech_core_def_bonus(target_team), get_rune_def_bonus(target_team))
 			var open_mult := 1.25 if bool(team_state[target_team].get("base_armor_open", false)) else 1.0
 			var dmg_mult := maxf(0.25, open_mult * (1.0 - tc_def))
 			var bhp0: float = float(team_state[target_team]["base_hp"])
 			if bhp0 <= 0.0:
 				return
-			var next_hp := maxf(0.0, bhp0 - raw_damage * dmg_mult)
+			var next_hp := maxf(0.0, bhp0 - eff_raw_damage * dmg_mult)
 			team_state[target_team]["base_hp"] = next_hp
-			team_state[target_team]["base_min_hp"] = minf(float(team_state[target_team].get("base_min_hp", 10000.0)), next_hp)
+			team_state[target_team]["base_min_hp"] = minf(float(team_state[target_team].get("base_min_hp", BASE_MAX_HP)), next_hp)
 			dealt_dmg = maxf(0.0, bhp0 - next_hp)
 			if is_instance_valid(attacker) and attacker.archetype != "tunnel_sentry" and attacker.has_method("grant_xp") and dealt_dmg > 0.0:
 				attacker.grant_xp(dealt_dmg * 0.5)
@@ -1188,6 +1104,7 @@ func serialize_match_state() -> Dictionary:
 		"end_reason": end_reason,
 		"teams": team_state.duplicate(true),
 		"runes": rune_state.duplicate(true),
+		"rune_shaft": rune.shaft.duplicate(),
 		"territories": {
 			"red_outpost": territories["red_outpost"]["owner"],
 			"blue_outpost": territories["blue_outpost"]["owner"],
@@ -1210,6 +1127,11 @@ func apply_network_match_state(d: Dictionary) -> void:
 	end_reason = str(d.get("end_reason", end_reason))
 	if d.has("teams"):
 		team_state = d["teams"]
+	if d.has("runes"):
+		rune.teams = d["runes"]
+	if d.has("rune_shaft"):
+		rune.shaft = d["rune_shaft"]
+		_place_rotor()
 	if d.has("territories"):
 		for k in d["territories"].keys():
 			if territories.has(k):

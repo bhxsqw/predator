@@ -34,6 +34,7 @@ static var _glb_scene_cache: Dictionary = {}
 static var _loading_models: Dictionary = {}
 static var _chassis_shadow_cache: Dictionary = {}
 static var _muzzle_flash_mesh: ArrayMesh = null
+static var _monitor_lid: ArrayMesh
 
 
 static func request_match_models() -> void:
@@ -151,6 +152,44 @@ static func _mark(glyph: String) -> StandardMaterial3D:
 		_armor_mat_cache[key] = mat
 	return _armor_mat_cache[key]
 
+static func _add_monitor_detail(rig: CadRig) -> void:
+	# The reduced SM01 mesh keeps the aperture and the two countersinks.
+	# Restore the near-field lid, latch and heads as one shared, lit draw.
+	if not _monitor_lid:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var lid := BoxMesh.new()
+		lid.size = Vector3(0.0312, 0.0005, 0.058)
+		st.append_from(lid, 0, Transform3D(Basis.IDENTITY, Vector3(0, -0.00025, 0.029)))
+		var latch := BoxMesh.new()
+		latch.size = Vector3(0.0065, 0.0036, 0.016)
+		st.append_from(latch, 0, Transform3D(Basis.IDENTITY, Vector3(0, 0.0016, 0.008)))
+		var head := CylinderMesh.new()
+		head.radial_segments = 12
+		head.rings = 1
+		head.height = 0.0008
+		head.bottom_radius = 0.002
+		head.top_radius = 0.00155
+		for x in [-0.011, 0.011]:
+			st.append_from(head, 0, Transform3D(Basis.IDENTITY, Vector3(x, 0.0004, 0.0085)))
+		var mat := ShaderMaterial.new()
+		mat.shader = preload("res://scripts/speed_monitor.gdshader")
+		var atlas: Texture2D = load("res://assets/operator/client_hud.png")
+		var mark: Rect2 = preload("res://assets/operator/client_regions.gd").REGIONS.red
+		var start := mark.position / atlas.get_size()
+		var size := mark.size / atlas.get_size()
+		mat.set_shader_parameter("sheet", atlas)
+		mat.set_shader_parameter("badge_uv", Vector4(start.x, start.y, size.x, size.y))
+		st.set_material(mat)
+		_monitor_lid = st.commit()
+	var detail := MeshInstance3D.new()
+	detail.name = "SM01"
+	detail.mesh = _monitor_lid
+	detail.position = Vector3(0, 0.02165, -0.1813 if rig.leg else -0.1843)
+	detail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	detail.visibility_range_end = 0.85
+	rig.barrel.add_child(detail)
+
 static func build_robot_visuals(robot: Node3D, team: String, spec: Dictionary) -> Dictionary:
 	var key: String = spec["visual_model"]
 	var glyph: String = spec["armor_glyph"]
@@ -209,6 +248,7 @@ static func build_robot_visuals(robot: Node3D, team: String, spec: Dictionary) -
 	flash.visible = false
 	flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if rig.barrel:
+		_add_monitor_detail(rig)
 		flash.mesh = _get_muzzle_flash_mesh()
 		var color := Color(1.0, 0.72, 0.28) if team == "red" else Color(0.38, 0.88, 1.0)
 		flash.material_override = _get_cached_unshaded("mflash_" + team, color)

@@ -13,6 +13,7 @@ var sync_accum: float = 0.0
 var is_lan_active: bool = false
 
 func _ready() -> void:
+	MatchRules.econ_notice.connect(_relay_notice)
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
@@ -83,24 +84,41 @@ func server_request_spawn(team: String, archetype: String) -> void:
 	emit_signal("peer_spawn_requested", sender, team, archetype)
 
 @rpc("any_peer", "reliable")
-func server_request_econ_action(robot_id: String, action: String) -> void:
+func server_request_econ_action(robot_id: String, action: String, amount := 0) -> void:
 	if not multiplayer.is_server():
 		return
 	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
 		var r: Node = MatchRules.robots[robot_id]
 		if r.peer_owner_id == multiplayer.get_remote_sender_id():
-			match action:
-				"buy_ammo": MatchRules.try_buy_ammo(r, 100)
-				"buyback": MatchRules.try_buyback(r)
-				"remote_heal": MatchRules.try_remote_heal(r)
+			MatchRules.operator_action(r, action, amount)
+
+func _relay_notice(robot_id: String, message: String, ok: bool) -> void:
+	if not is_lan_active or not multiplayer.is_server():
+		return
+	if robot_id.is_empty():
+		client_notice.rpc(robot_id, message, ok)
+	else:
+		var r: Node = MatchRules.robots.get(robot_id)
+		if is_instance_valid(r) and r.peer_owner_id > 1 and r.peer_owner_id in multiplayer.get_peers():
+			client_notice.rpc_id(r.peer_owner_id, robot_id, message, ok)
+
+@rpc("authority", "reliable")
+func client_notice(robot_id: String, message: String, ok: bool) -> void:
+	MatchRules.econ_notice.emit(robot_id, message, ok)
 
 @rpc("any_peer", "unreliable_ordered")
-func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy: float, gp: float, stance_str: String) -> void:
+func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy: float, gp: float, stance_str: String, spinning := false) -> void:
 	if not multiplayer.is_server():
 		return
 	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
 		var r: Node = MatchRules.robots[robot_id]
 		if r.peer_owner_id == multiplayer.get_remote_sender_id() and r.is_alive:
+			# Keep the remote interpolation targets in sync with the received pose.
+			r.net_target_pos = pos
+			r.net_target_chassis_yaw = cy
+			r.net_target_gimbal_yaw = gy
+			r.net_target_gimbal_pitch = gp
+			r.spin_top_enabled = spinning and r.tunnel_fold_state == "normal"
 			r.global_position = pos
 			if is_instance_valid(r.chassis_visual):
 				r.chassis_visual.rotation.y = cy

@@ -19,7 +19,7 @@ func _ready() -> void:
 	AppSettings.enable_rl_bridge = false
 	AppSettings.enable_auto_aim = false
 	super()
-	arch_opt.select(0)
+	menu.operator_tab.button_pressed = true
 	_on_start_singleplayer()
 	set_process_input(false)
 	set_physics_process(false)
