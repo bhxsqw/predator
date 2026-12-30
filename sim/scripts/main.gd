@@ -21,7 +21,6 @@ var custom_game := false
 var menu := preload("res://scripts/arena_menu.gd").new()
 var lobby_layer: CanvasLayer
 var ip_edit: LineEdit
-var team_opt: OptionButton
 var status_lbl: Label
 
 var settings_layer: CanvasLayer
@@ -272,25 +271,19 @@ func _return_to_lobby() -> void:
 	MatchRules.match_running = false
 	hud_node.visible = false
 	menu.show_room(false)
+	menu.navigate(menu.HOME, false)
 	lobby_layer.visible = true
 	menu.preview.make_current()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_refresh_lobby_status()
 
 func _refresh_lobby_status() -> void:
-	if not is_instance_valid(status_lbl):
-		return
-	var rl_txt := "开启" if AppSettings.enable_rl_bridge else "关闭"
-	var aim_txt := "开启" if AppSettings.enable_auto_aim else "关闭"
-	var dart_txt := "开启" if AppSettings.auto_darts else "关闭"
-	menu.operator_tab.text = "第一人称操作" if AppSettings.default_fpv else "第三人称操作"
-	var mode := "裁判视角" if (is_instance_valid(menu.referee_tab) and menu.referee_tab.button_pressed) else ("自由观战" if menu.observer_tab.button_pressed else menu.operator_tab.text)
-	status_lbl.text = "%s   ·   RL 协同 %s   ·   外置自瞄 %s   ·   自动飞镖 %s" % [mode, rl_txt, aim_txt, dart_txt]
+	menu.refresh_status()
 
 func _selected_team() -> String:
 	if custom_game:
 		return local_room.team
-	return "red" if team_opt.selected == 0 else "blue"
+	return menu.board.quick.team
 
 func _selected_archetype() -> String:
 	return local_room.driver if custom_game else menu.selected_role()
@@ -342,31 +335,33 @@ func _on_start_singleplayer() -> void:
 func _on_host_lan() -> void:
 	var err := NetworkManager.host_open_room(_selected_team(), _selected_archetype())
 	if err != OK:
-		status_lbl.text = "创建局域网房间失败 (端口 19826 被占用? err=%d)" % err
+		menu.connecting(false, "创建失败，请检查端口 %d 是否已被占用。" % NetworkManager.DEFAULT_PORT)
 		return
 	menu.show_room(true)
-	status_lbl.text = "局域网准备房间已开启 (端口 19826)，等待玩家选车或点击开始比赛"
 
 func _on_join_lan() -> void:
+	if NetworkManager.is_lan_active:
+		return
 	var ip := ip_edit.text.strip_edges()
-	if ip == "":
-		ip = "127.0.0.1"
-	status_lbl.text = "正在连接局域网房主 %s:19826 ..." % ip
-	var err := NetworkManager.join_lan(ip)
-	if err != OK:
-		status_lbl.text = "连接失败 (err=%d)" % err
+	if not ip.is_valid_ip_address():
+		menu.connecting(false, "请输入有效的房主 IP 地址。")
+		ip_edit.grab_focus()
+		return
+	menu.connecting(true, "正在连接 %s …" % ip)
+	if NetworkManager.join_lan(ip) != OK:
+		menu.connecting(false, "无法连接，请检查地址或网络。")
 
 func _on_connected_to_host() -> void:
 	menu.show_room(true)
-	status_lbl.text = "已加入联机准备房间，请选择红/蓝方车辆或裁判方"
 
 func _on_connection_failed() -> void:
 	menu.show_room(false)
-	status_lbl.text = "连接局域网房主超时或失败，请检查 IP 与防火墙。"
+	menu.connecting(false, "连接失败，请检查房主 IP 和防火墙。")
 
 func _on_server_disconnected() -> void:
 	_return_to_lobby()
-	status_lbl.text = "房主已关闭房间或断开连接。"
+	menu.navigate(menu.LAN)
+	menu.connecting(false, "与房主的连接已断开。")
 
 func _on_leave_lan_room() -> void:
 	NetworkManager.shutdown()
@@ -397,11 +392,9 @@ func _on_room_returned_to_lobby() -> void:
 	menu.show_room(true)
 	menu.preview.make_current()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	status_lbl.text = "已返回联机准备房间，可重新选择车辆或裁判席位"
 
 func _on_room_match_started(assignments: Dictionary, cfg: Dictionary) -> void:
 	settings_layer.visible = false
-	menu.show_room(false)
 	_clear_robots()
 	var d_mode := str(cfg.get("dart_mode", "referee"))
 	var r_mode := str(cfg.get("radar_mode", "referee"))
@@ -665,9 +658,7 @@ func _input(event: InputEvent) -> void:
 				_close_settings()
 				get_viewport().set_input_as_handled()
 			return
-		if lobby_layer.visible and key == KEY_ESCAPE:
-			mouse_locked_in_match = false
-			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		if lobby_layer.visible and menu.handle_key(key):
 			get_viewport().set_input_as_handled()
 			return
 

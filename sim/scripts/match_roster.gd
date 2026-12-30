@@ -11,7 +11,7 @@ const SUFFIX := ["leg_1", "tunnel_1", "sentry", "hero"]
 const OFFSETS := [Vector3(1.6, 0.15, -1.1), Vector3(1.6, 0.15, 1.1),
 	Vector3(0.7, 0.15, -0.6), Vector3(1.65, 0.15, 0.0)]
 
-# A null local driver means an AI exhibition (spectator or referee).
+# A local spectator or referee leaves every active vehicle with the AI.
 var team := "red"
 var driver := "leg_infantry"
 var config := {}
@@ -74,4 +74,3 @@ func assign(side: String, seat: String, control: String) -> void:
 
 func filled() -> Array[Dictionary]:
 	return definitions(config).filter(func(slot): return not vacant.has(slot.key))
-

@@ -4,6 +4,7 @@ extends Node
 signal settings_changed()
 
 const CONFIG_PATH := "user://settings.cfg"
+var persist_changes := true
 
 var enable_rl_bridge: bool = true
 var enable_auto_aim: bool = true
@@ -67,8 +68,8 @@ func load_settings() -> void:
 		aim_script_path = saved_aim
 
 func save_settings() -> void:
-	if DisplayServer.get_name() == "headless":
-		return # Never overwrite user's real settings during headless CI/smoke tests!
+	if not persist_changes or DisplayServer.get_name() == "headless":
+		return # Tests may exercise real window shortcuts without writing player preferences.
 	var cfg := ConfigFile.new()
 	cfg.set_value("bridges", "enable_rl_bridge", enable_rl_bridge)
 	cfg.set_value("bridges", "enable_auto_aim", enable_auto_aim)

@@ -38,6 +38,8 @@ func build(parent: Node3D) -> void:
 		for section in parent.get_node("Field").get_children():
 			if section is MeshInstance3D:
 				section.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				if section.name == "pit":
+					section.layers = preload("res://scripts/venue.gd").ROOM_LAYER
 		var model: Node3D = load(FIELD).instantiate()
 		Finishes.apply(model)
 		# DrivingSurface contains the raised roads, ramps, highland and fortress.

@@ -47,7 +47,8 @@ func _test_trigger_modes() -> void:
 	r.ext_aim_fire = true
 	for i in 4:
 		await get_tree().physics_frame
-	_check(r.ammo == before and r._player_locked_target_id.is_empty(), "Rune mode accepted an external firing command or a vehicle target")
+	var target: String = r._player_locked_target_id
+	_check(r.ammo == before and (target.is_empty() or (target.begins_with("rune_blade:") and r._player_rune_aim_active)), "Rune mode accepted an external firing command or a vehicle target")
 	_button(MOUSE_BUTTON_LEFT, true)
 	for i in 36:
 		await get_tree().physics_frame
@@ -108,6 +109,7 @@ func _check_view(observing: bool) -> void:
 		_check(bool(ob_camera.cull_mask & controlled_robot.hp_label_3d.layers), "Spectator lost callsigns")
 
 func _ready() -> void:
+	AppSettings.persist_changes = false
 	AppSettings.enable_rl_bridge = false
 	AppSettings.enable_auto_aim = false
 	AppSettings.default_fpv = true
@@ -126,7 +128,7 @@ func _ready() -> void:
 	lobby_layer.show()
 	_check(_selected_archetype() == "leg_infantry", "Missing default seat")
 	menu.observer_tab.button_pressed = true
-	_check(_selected_archetype() == "ob" and not team_opt.is_visible_in_tree(), "Observer must not choose a vehicle")
+	_check(_selected_archetype() == "ob" and not menu.board._cards[0].selected, "Observer must not choose a vehicle")
 	_on_start_singleplayer()
 	await _frame("spectator")
 	_check_view(true)
@@ -178,14 +180,14 @@ func _ready() -> void:
 	_check(lobby_layer.visible and menu.preview.current and not hud_node.visible, "Lobby did not recover")
 
 	menu.operator_tab.button_pressed = true
-	var red_icon: Texture2D = menu._seats[1].icon
-	team_opt.select(1)
-	team_opt.item_selected.emit(1)
-	menu._seats[1].button_pressed = true
-	_check(menu._seats[1].icon != red_icon and _selected_archetype() == "tunnel_infantry", "Wrong blue seat or portrait")
-	menu.lan_tab.button_pressed = true
+	menu.navigate(menu.QUICK)
+	var red_icon: Texture2D = menu.board._cards[1]._image
+	menu.board._teams.blue.pressed.emit()
+	menu.board._cards[1].pressed.emit()
+	_check(menu.board._cards[1]._image != red_icon and _selected_archetype() == "tunnel_infantry", "Wrong blue seat or portrait")
+	menu.navigate(menu.LAN)
 	_check(ip_edit.is_visible_in_tree() and _selected_team() == "blue", "LAN lost team selection")
-	menu.lan_tab.button_group.get_buttons()[0].button_pressed = true
+	menu.navigate(menu.QUICK)
 	_on_start_singleplayer()
 	await _frame("blue")
 	_check_view(false)
@@ -193,11 +195,18 @@ func _ready() -> void:
 	_check(not hud_node.help_panel.visible, "New match kept old help state")
 	_key(KEY_Q)
 	_check(not controlled_robot.spin_top_enabled, "Legacy Q toggle is still active")
+	# As in the red leg test above, start the drive check after landing.
+	# The two render frames after spawning can precede the first physics tick.
+	for i in 75:
+		if controlled_robot.is_on_floor():
+			break
+		await get_tree().physics_frame
+	_check(controlled_robot.is_on_floor(), "Blue infantry never landed")
 	_key(KEY_SHIFT)
 	_hold_movement(true)
 	for i in 8:
 		await get_tree().physics_frame
-	_check(controlled_robot.velocity.length_squared() > 0.01, "Wheeled infantry cannot translate while spinning")
+	_check(Vector2(controlled_robot.velocity.x, controlled_robot.velocity.z).length_squared() > 0.01, "Wheeled infantry cannot translate while spinning")
 	_hold_movement(false)
 	_check(controlled_robot.spin_top_enabled, "Shift should maintain spin while held")
 	_check("Shift" in hud_node.operator._control, "Active spin missing from control readout")
