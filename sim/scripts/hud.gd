@@ -30,12 +30,12 @@ const HELP_ROWS := [
 	["WASD", "全向移动", "鼠标/方向", "云台瞄准"],
 	["左键", "开火射击", "按住右键", "自瞄锁定"],
 	["Space", "轮腿跳跃", "按住 Shift", "小陀螺"],
-	["B", "买弹(+100)", "R", "阵亡买活"],
-	["G", "远程回血", "V", "切换视角"],
-	["1–6", "哨兵姿态", "Tab", "单机换车"],
+	["O", "补弹面板", "F1 / Y", "付费/免费复活"],
+	["H", "远程兑换", "M / Tab", "地图 / 战况"],
+	["1–6", "哨兵姿态", "F8 / V", "换车 / 视角"],
 	["F3 / F4", "观战 / 节点", "F5", "再来一局"],
-	["F6 / F7", "己/敌战术", "H", "帮助开关"],
-	["Esc", "释放鼠标", "F2 / F11", "设置 / 全屏"],
+	["F6 / F7", "己/敌战术", "按住 F12", "操作手帮助"],
+	["Esc", "释放鼠标", "P / F11", "设置 / 全屏"],
 ]
 
 var controlled_robot: Node = null:
@@ -59,7 +59,6 @@ var is_ob_mode := false:
 			_apply_mode()
 var waiting_team := "red"
 var _ob_help := true
-var _player_help := false
 var hit_flash_timer: float = 0.0
 var last_hit_damage: float = 0.0
 var toast_text: String = ""
@@ -156,7 +155,6 @@ func begin_match(robot: Node, observing: bool, team := "red") -> void:
 	waiting_team = team
 	operator.reset_vehicle()
 	operator.system_messages.clear()
-	_player_help = false
 	_ob_help = true
 	toast_timer = 0.0
 	toast_ctrl.queue_redraw()
@@ -193,7 +191,7 @@ func _apply_mode() -> void:
 	operator.visible = not is_ob_mode
 	for panel in [score, status, perf_ctrl, tactic_ctrl]:
 		panel.visible = is_ob_mode
-	help_panel.visible = _ob_help if is_ob_mode else _player_help
+	help_panel.visible = is_ob_mode and _ob_help
 	map_background.visible = is_ob_mode
 	minimap_ctrl.visible = is_ob_mode
 	toast_ctrl.visible = is_ob_mode
@@ -205,19 +203,13 @@ func _apply_mode() -> void:
 func _layout() -> void:
 	var viewport_size := get_viewport().get_visible_rect().size
 	var map_top := 14.0 if viewport_size.x >= 1410.0 else 112.0
-	# The player map is part of the client canvas. Help opens above it.
-	help_panel.offset_top = -298.0 if is_ob_mode else -580.0
-	help_panel.offset_bottom = help_panel.offset_top + 278.0
 	map_background.offset_top = map_top
 	map_background.offset_bottom = map_top + 158.0
 	minimap_ctrl.offset_top = map_top + 10.0
 	minimap_ctrl.offset_bottom = map_top + 10.0 + MAP_SIZE.y
 
 func toggle_help() -> void:
-	if is_ob_mode:
-		_ob_help = not _ob_help
-	else:
-		_player_help = not _player_help
+	_ob_help = not _ob_help
 	_apply_mode()
 
 func _process(delta: float) -> void:
@@ -460,7 +452,7 @@ func _draw_status() -> void:
 	_text(status, 18, 146, "自由观战视角", 20, TEXT, true)
 	_draw_pill(status, Rect2(148, 128, 46, 22), Color(MINT, 0.16), Color(MINT, 0.5), 4)
 	_center(status, 148, 144, 46, "OB", 13, MINT, true)
-	var hint := "F2 打开设置" if NetworkManager.is_lan_active and not is_instance_valid(controlled_robot) else "F3 返回控车"
+	var hint := "P 打开设置" if NetworkManager.is_lan_active and not is_instance_valid(controlled_robot) else "F3 返回控车"
 	_text(status, 18, 178, "WASD + E/C 升降漫游   ·   鼠标转向   ·   %s" % hint, 14, MUTED)
 
 func _draw_help() -> void:
@@ -536,11 +528,11 @@ func _draw_death_banner() -> void:
 			_center(death_ctrl, 386, ry, 150, rows[ri][2], 16, MINT if b_val > r_val else TEXT, true, true)
 
 		death_ctrl.draw_line(Vector2(28, 244), Vector2(box.size.x - 28, 244), LINE)
-		var rematch_hint := "按 [F5] 立即再来一局     |     按 [F2] 打开设置 / 返回大厅" if not NetworkManager.is_lan_active else "按 [F2] 打开设置 / 返回大厅"
+		var rematch_hint := "按 [F5] 立即再来一局     |     按 [P] 打开设置 / 返回大厅" if not NetworkManager.is_lan_active else "按 [P] 打开设置 / 返回大厅"
 		_center(death_ctrl, 0, 268, box.size.x, rematch_hint, 14, MINT, true)
 		return
 
-	if is_ob_mode or not is_instance_valid(controlled_robot):
+	if is_ob_mode or not is_instance_valid(controlled_robot) or not operator.controls.panel.is_empty() or operator.controls.scores or operator.controls.help:
 		return
 	var r: Node = controlled_robot
 	if not r.is_alive:
@@ -551,17 +543,6 @@ func _draw_death_banner() -> void:
 		death_ctrl.draw_line(Vector2(wbox.position.x + 14, wbox.position.y + 2), Vector2(wbox.end.x - 14, wbox.position.y + 2), HEAT, 3.0)
 		_center(death_ctrl, wbox.position.x, wbox.position.y + 35, wbox.size.x, "虚弱状态 (禁开火 / 禁占点 / 保护无敌 %.0fs)" % maxf(0.0, r.invuln_timer), 18, HEAT, true)
 		_center(death_ctrl, wbox.position.x, wbox.position.y + 63, wbox.size.x, "请前往己方补给区 / 基地 / 友方前哨站解除虚弱", 14, TEXT, true)
-	elif r.archetype != "tunnel_sentry" and MatchRules.is_rune_window_open(r.team) and MatchRules.is_robot_on_rune_pad(r):
-		var rs: Dictionary = MatchRules.rune_state.get(r.team, {})
-		var lit_c: int = int(rs.get("lit_count", 0))
-		var rtype_cn := "大能量机关" if str(rs.get("window_type", "")) == "large" else "小能量机关"
-		var rbox := Rect2(35, 248, 520, 68)
-		death_ctrl.draw_style_box(_solid_panel_style, rbox)
-		var rcol := HEAT if r._player_rune_aim_active else CYAN
-		death_ctrl.draw_line(Vector2(rbox.position.x + 14, rbox.position.y + 2), Vector2(rbox.end.x - 14, rbox.position.y + 2), rcol, 3.0)
-		var status_str := "打符自瞄已锁定! [左键击打亮起扇叶]" if r._player_rune_aim_active else "按住 [右键] 开启打符自瞄  ·  [左键] 击打亮起扇叶"
-		_center(death_ctrl, rbox.position.x, rbox.position.y + 27, rbox.size.x, "%s激活区  [%d / 5]" % [rtype_cn, lit_c], 17, rcol, true)
-		_center(death_ctrl, rbox.position.x, rbox.position.y + 52, rbox.size.x, status_str, 13, TEXT, true)
 
 func _draw_toast() -> void:
 	if toast_timer <= 0.0 or toast_text == "":

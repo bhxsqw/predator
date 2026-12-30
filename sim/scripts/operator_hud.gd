@@ -1,11 +1,12 @@
-extends "res://scripts/operator_canvas.gd"
+extends "res://scripts/operator_panels.gd"
 ## First-person RMUC dashboard. Keep the empty client slots in the 3v3 simulator.
 const Portraits = preload("res://scripts/robot_portraits.gd")
 const SLOTS := [1, 2, 3, 4, 6, 7]
 const MAP := Rect2(1460, 772.5, 400, 215)
 const LOWER_OFFSET := Vector2(0, 0.5)
-const KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_SHIFT, KEY_B, KEY_R, KEY_G,
-	KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_V, KEY_TAB, KEY_H]
+const KEYS := [KEY_SHIFT, KEY_CTRL, KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_B,
+	KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_V, KEY_TAB, KEY_H, KEY_O, KEY_I,
+	KEY_QUOTELEFT, KEY_F, KEY_Y, KEY_N, KEY_F1, KEY_F8, KEY_M, KEY_P, KEY_F12]
 
 var system_messages: Array = []
 var robot_messages: Array = []
@@ -62,6 +63,23 @@ func _draw() -> void:
 		_draw_sights(player)
 	if is_instance_valid(_victim) and MatchRules.elapsed_s - _last_kill < 2.0 and is_instance_valid(player):
 		_draw_kill(player)
+	if not is_instance_valid(player):
+		return
+	_draw_rune(player)
+	_draw_exchange(player)
+	if controls.help:
+		_draw_help()
+	elif controls.scores:
+		_draw_scores(player, {"red": lineup_for("red", robots, player), "blue": lineup_for("blue", robots, player)})
+	elif controls.damage:
+		_draw_damage(player)
+	elif controls.panel == "map":
+		draw_rect(Actions.MAP, Color("111721"))
+		_draw_map(player, robots, Actions.MAP)
+		draw_rect(Rect2(480, 841, 960, 48), Color("090f14e6"))
+		label(960, 864, "A  攻击       B  防御       I  警戒       其他字母  自定义          [%s]  单击标记       M  关闭" % OS.get_keycode_string(controls.marker_key), 17, ICE, regular, 944)
+	elif controls.uses_cursor():
+		_draw_supply(player)
 
 func _draw_clock(connected: bool) -> void:
 	art("notepad_round_middle_bg", 960, 60, 480, 120)
@@ -335,9 +353,10 @@ func _draw_revive(r: Node) -> void:
 	meter("revive", 960, 502, 248, 20, progress)
 	art("buy_revive_able" if enough else "buy_revive_unable", 855, 548, 185, 45)
 	art("ic_gold@2x", 792, 548, 26, 24)
-	label(871, 548, "%d   [R] 买活" % cost, 17, WHITE if enough else ALERT, bold)
-	art("buy_revive_able", 1065, 548, 185, 45)
-	label(1065, 548, "等待免费复活", 17, ICE, bold)
+	label(871, 548, "%d   [F1] 立即复活" % cost, 15, WHITE if enough else ALERT, bold)
+	var ready: bool = r.respawn_timer <= 0.0
+	art("buy_revive_able" if ready else "buy_revive_unable", 1065, 548, 185, 45)
+	label(1065, 548, "[Y] 免费复活" if ready else "等待免费复活", 17, ICE if ready else DIM, bold)
 	art("buy_revive_tipbg", 960, 616, 466, 54)
 	label(960, 606, "免费复活后仅有 10% 血量，需回补给区解除虚弱", 14, WHITE, regular, 450)
 	label(960, 627, "买活后获得满血，3 秒内无敌且无法开火", 14, WHITE, regular, 450)
@@ -383,32 +402,40 @@ func _draw_kill(player: Node) -> void:
 		label(x, 290, str(Portraits.NUMBERS[r.archetype]), 16, WHITE, digits)
 	art("message_kill", 1070, 260, 94, 94)
 
-func map_point(position_3d: Vector3) -> Vector2:
+func map_point(position_3d: Vector3, rect := MAP) -> Vector2:
 	var uv := Vector2(position_3d.x / GameConfig.ARENA_WIDTH, position_3d.z / GameConfig.ARENA_HEIGHT)
-	return MAP.position + uv.clamp(Vector2.ZERO, Vector2.ONE) * MAP.size
+	return rect.position + uv.clamp(Vector2.ZERO, Vector2.ONE) * rect.size
 
-func _draw_map(player: Node, robots: Array) -> void:
+func _draw_map(player: Node, robots: Array, rect := MAP) -> void:
+	var zoom := rect.size.x / MAP.size.x
+	var offset := LOWER_OFFSET if rect == MAP else Vector2.ZERO
 	for layer in ["2026map", "2026年地图选手端小地图线全国赛"]:
-		draw_texture_rect_region(sheet, MAP, Regions.REGIONS[layer])
-	art("red_map_base", 1494.4, 880, 32, 32)
-	art("blue_map_base", 1823.9, 880, 32, 32)
+		draw_texture_rect_region(sheet, rect, Regions.REGIONS[layer])
+	art("red_map_base", rect.position.x + 34.4 * zoom, rect.get_center().y, 32 * zoom, 32 * zoom)
+	art("blue_map_base", rect.position.x + 363.9 * zoom, rect.get_center().y, 32 * zoom, 32 * zoom)
 	for r in robots:
 		if is_instance_valid(r) and r.is_alive and r != player:
-			_draw_marker(r, r.team)
+			_draw_marker(r, r.team, rect, zoom, offset)
 	if is_instance_valid(player) and player.is_alive:
-		_draw_marker(player, "self")
+		_draw_marker(player, "self", rect, zoom, offset)
+	if controls.marker_until > MatchRules.elapsed_s:
+		var pt := rect.position + controls.marker * rect.size
+		var kind: String = {"A":"attack", "B":"defense", "I":"warning"}.get(controls.marker_text, "custom")
+		art("ic_fpv_map_cursor_" + kind + "_1", pt.x, pt.y, 22 * zoom, 22 * zoom)
+		if kind == "custom":
+			label(pt.x, pt.y, controls.marker_text, roundi(12 * zoom), WHITE, bold)
 
-func _draw_marker(r: Node, prefix: String) -> void:
-	var pt := map_point(r.global_position)
-	canvas_origin(pt + LOWER_OFFSET, -r.gimbal_yaw)
-	art(prefix + "_map_arrow", 0, -5, 32, 32)
-	canvas_origin(LOWER_OFFSET)
-	art(prefix + "_map_robot", pt.x, pt.y, 24, 24)
+func _draw_marker(r: Node, prefix: String, rect: Rect2, zoom: float, offset: Vector2) -> void:
+	var pt := map_point(r.global_position, rect)
+	canvas_origin(pt + offset, -r.gimbal_yaw)
+	art(prefix + "_map_arrow", 0, -5 * zoom, 32 * zoom, 32 * zoom)
+	canvas_origin(offset)
+	art(prefix + "_map_robot", pt.x, pt.y, 24 * zoom, 24 * zoom)
 	var number: int = Portraits.NUMBERS[r.archetype]
 	if number == 7:
-		label(pt.x, pt.y, "7", 14, WHITE, digits)
+		label(pt.x, pt.y, "7", roundi(14 * zoom), WHITE, digits)
 	else:
-		art("map_robot_id_" + str(number), pt.x, pt.y, 24, 24)
+		art("map_robot_id_" + str(number), pt.x, pt.y, 24 * zoom, 24 * zoom)
 
 func _read_inputs() -> void:
 	var keys := PackedStringArray()

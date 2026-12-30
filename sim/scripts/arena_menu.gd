@@ -263,11 +263,11 @@ func build_lobby(host: Node) -> void:
 	var start := _button(_local, "进入对战", "arrow", "primary", 58)
 	start.icon_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	start.pressed.connect(host._on_start_singleplayer)
-	var hint := _label(_local, "Tab 切换车辆　 V 切换视角　 F3 自由观战", 15, MUTED)
+	var hint := _label(_local, "O 补弹　按住 Shift 小陀螺　F12 帮助", 15, MUTED)
 	observer_tab.toggled.connect(func(observing: bool) -> void:
 		roles.visible = not observing
 		controls.visible = observing
-		hint.text = "F3 接管车辆　 F2 打开设置" if observing else "Tab 切换车辆　 V 切换视角　 F3 自由观战"
+		hint.text = "F3 接管车辆　 P 打开设置" if observing else "O 补弹　按住 Shift 小陀螺　F12 帮助"
 		start.text = "开始观战" if observing else "进入对战"
 		host._refresh_lobby_status()
 	)

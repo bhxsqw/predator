@@ -147,7 +147,6 @@ func server_request_fire(robot_id: String, spawn_pos: Vector3, vel: Vector3) -> 
 				r.ammo = maxi(0, int(r.ammo) - 1)
 			r.heat = float(r.heat) + heat_cost
 			r.time_since_combat = 0.0
-			r.time_since_combat = 0.0
 			if r.archetype != "tunnel_sentry" and r.has_method("grant_xp"):
 				r.grant_xp(1.0)
 			r.spawn_projectile(spawn_pos, vel, true)
