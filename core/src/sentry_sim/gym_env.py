@@ -543,17 +543,10 @@ class SentryTacticsEnv(gym.Env):
     def get_action_mask(self) -> np.ndarray:
         sentry = self.engine.robots[f"{self.agent_team}_sentry"]
         # Official RMUC 2027 Sec 5.3.2 safety layer: while Weakened (gun locked & capture disabled),
-        # allow only valid Weakened cure points: OWN_SUPPLY, OWN_BASE, and friendly controlled OWN_OUTPOST.
+        # allow supply, enabled home base and fully controlled, enabled posts.
         if sentry.alive and sentry.weakened:
             node_mask = np.zeros(self.num_nodes, dtype=bool)
-            node_mask[self.engine.graph.resolve_anchor(self.agent_team, "OWN_SUPPLY")] = True
-            node_mask[self.engine.graph.resolve_anchor(self.agent_team, "OWN_BASE")] = True
-            own_ts = self.engine.teams[self.agent_team]
-            own_terr = self.engine.territories.get(f"{self.agent_team}_outpost_territory")
-            if (own_ts.outpost_alive and own_ts.outpost_owner == self.agent_team) or (
-                own_terr is not None and own_terr.controller == self.agent_team and own_terr.status == "full_control"
-            ):
-                node_mask[self.engine.graph.resolve_anchor(self.agent_team, "OWN_OUTPOST")] = True
+            node_mask[self.engine.cure_nodes(self.agent_team)] = True
             return node_mask
 
         node_mask = np.ones(self.num_nodes, dtype=bool)
@@ -563,7 +556,7 @@ class SentryTacticsEnv(gym.Env):
         # Mask out any node physically unreachable by Sentry's chassis capabilities (e.g., 3-step Vantage Point)
         src_idx = sentry.current_node_idx
         for n in self.engine.graph.nodes:
-            if forbid_tag in n.tags or "assembly" in n.tags or "tech_core" in n.tags or "heavy_only" in n.tags:
+            if forbid_tag in n.tags:
                 node_mask[n.idx] = False
                 continue
             if n.idx != src_idx and not np.isfinite(

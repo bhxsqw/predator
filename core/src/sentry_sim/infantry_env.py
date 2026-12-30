@@ -132,10 +132,8 @@ def get_infantry_action_mask(eng: RMUC2027Engine, team: str, slot: str) -> np.nd
     # Official Sec 5.3.2: while Weakened, allow only legal cure locations
     if inf.alive and inf.weakened:
         mask = np.zeros(n, dtype=bool)
-        mask[_to_ego(g.resolve_anchor(team, "OWN_SUPPLY"))] = True
-        mask[_to_ego(g.resolve_anchor(team, "OWN_BASE"))] = True
-        if eng.territories[f"{team}_outpost_territory"].controller == team:
-            mask[_to_ego(g.resolve_anchor(team, "OWN_OUTPOST"))] = True
+        for node_idx in eng.cure_nodes(team):
+            mask[_to_ego(node_idx)] = True
         return mask
 
     mask = np.ones(n, dtype=bool)
@@ -144,7 +142,7 @@ def get_infantry_action_mask(eng: RMUC2027Engine, team: str, slot: str) -> np.nd
     crawl_only_ids = ("R_TUNNEL_SOUTH", "B_TUNNEL_NORTH")
     for world_i, node in enumerate(g.nodes):
         ego_i = _to_ego(world_i)
-        if forbid_tag in node.tags or "assembly" in node.tags or "tech_core" in node.tags or "heavy_only" in node.tags:
+        if forbid_tag in node.tags:
             mask[ego_i] = False
         elif "vantage" in node.tags and "JUMP_HIGHLAND" not in inf.capabilities:
             mask[ego_i] = False

@@ -121,6 +121,7 @@ class TeamDirector:
                     "split_chaos",
                     "synced_rush",
                     "fortress_sneak",
+                    "base_race_cheese",
                     "heavy_push",
                     "defensive_web",
                     "rune_contest",
@@ -190,6 +191,12 @@ class TeamDirector:
                         "target": str(self.rng.choice(OFFENSIVE_ANCHORS + DEFENSIVE_ANCHORS)),
                         "via": str(self.rng.choice(["OWN_TUNNEL", "ENEMY_RING_HIGHLAND", "OWN_CENTRAL_SLOPE"])),
                     }
+        elif style == "base_race_cheese":
+            # Base points can be captured while both posts still stand. Split
+            # between points for control, without assuming the armor is open.
+            assignments["infantry_1"] = {"role": "hold", "target": "OWN_BASE"}
+            assignments["infantry_2"] = {"role": "push", "target": "ENEMY_BASE"}
+            assignments["sentry"] = {"role": "contest_territory", "target": "ENEMY_OUTPOST"}
         elif style == "fortress_sneak":
             # Dedicated sneaker goes straight to enemy base/fortress to force armor open!
             sneaker = str(self.rng.choice(["infantry_1", "infantry_2", "sentry"]))
@@ -445,6 +452,8 @@ class TeamDirector:
                     and not low_hp
                     and team_state.outpost_alive
                     and team_state.outpost_owner == self.team
+                    and territories[f"{self.team}_outpost_territory"].controller == self.team
+                    and territories[f"{self.team}_outpost_territory"].status == "full_control"
                     and team_state.outpost_buff_disabled_timer_s <= 0.0
                     and self.graph.shortest_cost(r.current_node_idx, own_outpost, r.capabilities)
                     < self.graph.shortest_cost(r.current_node_idx, own_supply, r.capabilities)
@@ -454,10 +463,9 @@ class TeamDirector:
                     actions[rid] = (own_supply, "mobile", "interact")
                 continue
 
-            # 3. Opportunistic RMUC 2027 outpost rebuild via territory capture when outpost is down
+            # 3. Hold our ruins, or contest the occupied post before destroying it.
             if (
-                not team_state.outpost_alive
-                and territories[f"{self.team}_outpost_territory"].controller != self.team
+                (not team_state.outpost_alive or team_state.outpost_owner != self.team)
                 and slot in ("sentry", "infantry_1")
             ):
                 actions[rid] = (own_outpost, "defense", "combat")
@@ -496,8 +504,8 @@ class TeamDirector:
                         r.improv_timer_s = 9.0
                         actions[rid] = (own_rune, "defense", "interact")
                         continue
-                # Opportunistically sneak into enemy fortress to force base armor open
-                if (not enemy_state.base_armor_open and enemy_state.base_force_open_timer_s <= 0.0) and len(r.capabilities) > 0:
+                # Capture the enemy base point. Opening armor requires the fortress.
+                if not enemy_state.base_armor_open and len(r.capabilities) > 0:
                     if self.rng.random() < 0.04:
                         r.improv_node_idx = enemy_base
                         r.improv_timer_s = 12.0
@@ -518,13 +526,12 @@ class TeamDirector:
             stance, intent = self._pick_stance_and_intent(r, role, tgt, enemy_state)
             actions[rid] = (tgt, stance, intent)
 
-        # Official RMUC 2027 Table 7-4 (R57): enforce unilateral forbidden zones + heavy-only assembly zone!
+        # Official RMUC 2027 Table 7-4 (R57): only the opponent’s assembly and supply zones block travel.
         forbid_tag = f"forbidden_{self.team}"
         safe_fallback = self.graph.resolve_anchor(self.team, "OWN_CENTRAL_BUFF")
         for rid, (tgt, stance, intent) in list(actions.items()):
             tags = self.graph.nodes[tgt].tags
-            is_heavy = robots[rid].robot_class == "heavy" if rid in robots else False
-            if forbid_tag in tags or (not is_heavy and ("assembly" in tags or "tech_core" in tags or "heavy_only" in tags)):
+            if forbid_tag in tags:
                 actions[rid] = (safe_fallback, stance, intent)
 
         return actions
@@ -612,7 +619,7 @@ class TeamDirector:
                     return (self.graph.resolve_anchor(self.team, punish), "mobile", "combat")
 
         # 3. Opportunistic base finish when enemy base armor is forced open!
-        if enemy_state.base_force_open_timer_s > 5.0 and slot in ("heavy", "infantry_1"):
+        if enemy_state.base_armor_open and slot in ("heavy", "infantry_1"):
             if self.rng.random() < 0.45:
                 vantage = self.graph.resolve_anchor(self.team, "ENEMY_HIGHWAY_MID" if slot == "heavy" else "ENEMY_BASE")
                 return (vantage, "attack", "siege")
@@ -626,7 +633,7 @@ class TeamDirector:
             return "defense", "interact"
         if role == "fortress_breach":
             at_eb = target_idx == r.current_node_idx
-            return ("defense" if at_eb else "mobile"), ("siege" if enemy_state.base_force_open_timer_s > 0 else "interact")
+            return ("defense" if at_eb else "mobile"), ("siege" if enemy_state.base_armor_open else "interact")
         if role in ("siege", "siege_or_hold"):
             return ("attack" if r.archetype == "berserker" else "mobile"), "siege"
         if role == "hold":
@@ -710,7 +717,7 @@ class TeamDirector:
             return tgt_idx
 
         if role in ("siege", "siege_or_hold"):
-            if enemy_state.outpost_alive and spec.get("target") == "ENEMY_BASE":
+            if not enemy_state.base_armor_open and spec.get("target") == "ENEMY_BASE":
                 return self.graph.resolve_anchor(self.team, "OWN_CENTRAL_SLOPE")
             vantage = spec.get("vantage", spec.get("target", "OWN_HIGHWAY_MID"))
             return self.graph.resolve_anchor(self.team, vantage)

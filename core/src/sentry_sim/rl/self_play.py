@@ -73,16 +73,7 @@ class HistoricalSentryOpponent:
         s = eng.robots[f"{self.enemy_team}_sentry"]
         n_nodes = eng.graph.num_nodes
         if s.alive and s.weakened:
-            own_ts = eng.teams[self.enemy_team]
-            own_terr = eng.territories.get(f"{self.enemy_team}_outpost_territory")
-            valid_world = [
-                eng.graph.resolve_anchor(self.enemy_team, "OWN_SUPPLY"),
-                eng.graph.resolve_anchor(self.enemy_team, "OWN_BASE"),
-            ]
-            if (own_ts.outpost_alive and own_ts.outpost_owner == self.enemy_team) or (
-                own_terr is not None and own_terr.controller == self.enemy_team and own_terr.status == "full_control"
-            ):
-                valid_world.append(eng.graph.resolve_anchor(self.enemy_team, "OWN_OUTPOST"))
+            valid_world = eng.cure_nodes(self.enemy_team)
             valid_ego = {self._to_ego_node(eng, w) for w in valid_world}
             ego_mask_np = np.array([i in valid_ego for i in range(n_nodes)], dtype=bool)
         else:
@@ -91,9 +82,6 @@ class HistoricalSentryOpponent:
             ego_mask_np = np.array(
                 [
                     (forbid_tag not in eng.graph.nodes[self._from_ego_node(eng, ego_i)].tags)
-                    and ("assembly" not in eng.graph.nodes[self._from_ego_node(eng, ego_i)].tags)
-                    and ("tech_core" not in eng.graph.nodes[self._from_ego_node(eng, ego_i)].tags)
-                    and ("heavy_only" not in eng.graph.nodes[self._from_ego_node(eng, ego_i)].tags)
                     and (
                         self._from_ego_node(eng, ego_i) == src_idx
                         or math.isfinite(

@@ -26,6 +26,11 @@ class RobotState:
     edge_type: str = "idle"
     edge_progress: float = 0.0   # [0, 1] along active edge
     edge_travel_time_s: float = 0.0
+    edge_elapsed_s: float = 0.0
+    card_until: Dict[str, float] = field(default_factory=dict)
+    first_cards: set[str] = field(default_factory=set)
+    breach_progress_s: float = 0.0
+    breach_pause_s: float = 0.0
     edge_grants_buff: bool = False
     edge_crossing_buff_type: str = "none"
     is_moving: bool = False
@@ -138,7 +143,7 @@ class TerritoryState:
     name: str
     home_team: str               # "red" or "blue"
     controller: str              # "red" or "blue"
-    status: str                  # "full_control" (by home_team) or "temp_control" (by opponent)
+    status: str                  # "full_control" or "temp_control" independent of building ownership
     capture_progress_s: float = 0.0
     capturing_team: Optional[str] = None
     contested: bool = False
@@ -153,6 +158,9 @@ class TeamState:
     base_min_hp: float = 10000.0
     base_armor_open: bool = False
     base_force_open_timer_s: float = 0.0
+    base_buff_disabled_timer_s: float = 0.0
+    dart_base_hits: int = 0
+    dart_damage: float = 0.0
     fortress_breach_progress_s: float = 0.0
     fortress_breach_retain_timer_s: float = 0.0
     fortress_reserve_ammo: float = 100.0

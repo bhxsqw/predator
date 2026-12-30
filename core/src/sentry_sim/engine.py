@@ -171,6 +171,7 @@ class RMUC2027Engine:
         self.step_events = []
         self.active_combat_lines = []
         self._rune_claimed_windows = set()
+        self._card_holders: Dict[str, str] = {}
         self._delayed_sightings_by_team = {"red": [], "blue": []}
 
         # 1. Initialize Teams (with Team-Correlated Auto-Aim Hit Rate, Info/Jam Waves & Radar Dropout)
@@ -618,7 +619,6 @@ class RMUC2027Engine:
                 base_loss = float(self.rng.uniform(0.0, 6800.0 * prog))
                 ts.base_hp = max(500.0, ts.base_max_hp - base_loss)
                 ts.base_min_hp = ts.base_hp
-                ts.base_armor_open = ts.base_hp <= float(self.rules["structures"]["base_armor_open_hp"])
                 ts.base_hp_loss_milestone = ts.base_hp
             else:
                 ts.outpost_hp = float(self.rng.uniform(180.0, ts.outpost_max_hp))
@@ -636,19 +636,19 @@ class RMUC2027Engine:
             interval = float(self.rules.get("economy", {}).get("periodic_interval_s", 60.0))
             ts.next_gold_grant_idx = int(elapsed // interval)
 
-        # Respect progression lock in midgame snapshots: outpost must fall before outpost territory flips,
-        # and outpost territory must flip before base territory flips!
-        # Outpost building ALWAYS belongs to its home_team (never turns into opponent's color!).
+        # A snapshot can start with a contested site, an intact post or ruins.
         for team_t in ("red", "blue"):
             opp = "blue" if team_t == "red" else "red"
             out_t = self.territories.get(f"{team_t}_outpost_territory")
             base_t = self.territories.get(f"{team_t}_base_territory")
-            if out_t is not None and (not self.teams[team_t].outpost_alive) and self.rng.random() < 0.45:
-                out_t.controller = opp
-                out_t.status = "temp_control"
-                if base_t is not None and self.rng.random() < 0.25:
-                    base_t.controller = opp
-                    base_t.status = "temp_control"
+            if out_t is not None:
+                if self.rng.random() < 0.45:
+                    out_t.controller = opp
+                    out_t.status = "temp_control"
+                self._resolve_ruins(out_t)
+            if base_t is not None and self.rng.random() < 0.25:
+                base_t.controller = opp
+                base_t.status = "temp_control"
 
         for r in self.robots.values():
             if not r.alive and r.respawn_timer_s > 900.0:
@@ -674,13 +674,12 @@ class RMUC2027Engine:
                 r.enh_attack_used_s = float(self.rng.uniform(0.0, min(15.0, elapsed * 0.05)))
                 r.enh_defense_used_s = float(self.rng.uniform(0.0, min(15.0, elapsed * 0.05)))
 
-            # Only place robot on nodes reachable by its chassis capabilities AND outside R57 + heavy-only zones!
+            # Only place robot on nodes reachable by its chassis capabilities and outside opponent-only zones.
             base_idx = self.graph.resolve_anchor(r.team, "OWN_BASE")
             forbid_tag = f"forbidden_{r.team}"
             reachable = [
                 n.idx for n in self.graph.nodes
                 if (forbid_tag not in n.tags)
-                and (r.robot_class == "heavy" or not (n.tags & {"assembly", "tech_core", "heavy_only"}))
                 and (n.idx == base_idx or math.isfinite(self.graph.shortest_cost(base_idx, n.idx, r.capabilities)))
             ]
             dead_p = 0.25 if r.robot_id == f"{self.agent_team}_sentry" else 0.18
@@ -845,86 +844,90 @@ class RMUC2027Engine:
             return terr.controller != team
         return self.teams[team].outpost_ever_destroyed
 
+    def _on_card(self, r: RobotState, key: str) -> bool:
+        """Keep a separate two-second reader timeout for every robot and site."""
+        if not r.alive:
+            return False
+        node = self.graph.node_by_id[key]
+        sr = self.rules["supply_and_respawn"]
+        kind = key[2:]
+        radius = self.rules["territory"]["activation_radius_m"]
+        valid_z = abs(r.z - node.z) <= 0.20
+        if kind == "FORTRESS":
+            radius = self.rules["structures"]["fortress_breach_radius_m"]
+            valid_z = 0.08 <= r.z < 0.36
+        elif kind == "BASE":
+            radius = sr.get("base_radius_m", 2.3)
+        elif kind == "SUPPLY":
+            radius = sr["supply_radius_m"]
+        elif kind in ("OUTPOST", "CENTRAL_BUFF"):
+            valid_z = 0.29 <= r.z <= 0.48
+            if kind == "OUTPOST":
+                radius = sr["outpost_buff_radius_m"]
+        elif kind == "VANTAGE":
+            valid_z = abs(r.z - node.z) <= 0.16
+        if valid_z and (r.x - node.x)**2 + (r.y - node.y)**2 <= radius**2:
+            r.card_until[key] = self.t + 2.0
+        return r.card_until.get(key, 0.0) > self.t + 1e-7
+
+    def _claim_card(self, r: RobotState, key: str, shared: bool) -> bool:
+        if r.weakened or not self._on_card(r, key):
+            return False
+        holder = self.robots.get(self._card_holders.get(key, ""))
+        if holder is None or holder.weakened or not self._on_card(holder, key):
+            if shared and holder is not None:
+                holder = next((other for other in self.robots.values()
+                               if other.team == holder.team and not other.weakened and self._on_card(other, key)), r)
+            else:
+                holder = r
+            self._card_holders[key] = holder.robot_id
+        return r.team == holder.team if shared else r is holder
+
     def is_at_own_active_fortress(self, r: RobotState) -> bool:
-        if not r.alive or r.weakened:
-            return False
+        key = r.team[0].upper() + "_FORTRESS"
         if not self.is_fortress_active(r.team):
+            self._card_holders.pop(key, None)
             return False
-        fnode = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_FORTRESS")]
-        rad = float(self.rules["structures"].get("fortress_breach_radius_m", 2.0))
-        return math.hypot(r.x - fnode.x, r.y - fnode.y) <= rad
+        return self._claim_card(r, key, False)
 
     def is_at_own_base_buff(self, r: RobotState) -> bool:
-        if not r.alive or r.weakened:
-            return False
-        bnode = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_BASE")]
-        rad = float(self.rules["supply_and_respawn"]["supply_radius_m"])
-        return math.hypot(r.x - bnode.x, r.y - bnode.y) <= rad
+        return (not r.weakened and self.teams[r.team].base_buff_disabled_timer_s <= 0.0
+                and self._on_card(r, r.team[0].upper() + "_BASE"))
 
     def is_at_own_vantage(self, r: RobotState) -> bool:
-        if not r.alive or r.weakened or r.z < 0.65:
-            return False
-        vnode = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_VANTAGE")]
-        rad = float(self.rules["territory"].get("activation_radius_m", 1.65))
-        return math.hypot(r.x - vnode.x, r.y - vnode.y) <= rad
+        return not r.weakened and self._on_card(r, r.team[0].upper() + "_VANTAGE")
 
     def is_at_central_highland_buff(self, r: RobotState) -> bool:
-        """Official Sec 5.6.4.4: 25% def on Central Highland buff strip (MUST be on 0.35m deck z>=0.30m, exclusive!)."""
-        if not r.alive or r.weakened:
-            return False
-        tcfg = self.rules["territory"]
-        min_z = float(tcfg.get("central_highland_min_z_m", 0.30))
-        if r.z < min_z:
-            return False
-        rad = float(tcfg.get("activation_radius_m", 1.65))
-        for nid in ("R_CENTRAL_BUFF", "B_CENTRAL_BUFF"):
-            n = self.graph.node_by_id[nid]
-            if math.hypot(r.x - n.x, r.y - n.y) <= rad:
-                opp_here = any(
-                    o.alive and not o.weakened and o.team != r.team and o.z >= min_z and math.hypot(o.x - n.x, o.y - n.y) <= rad
-                    for o in self.robots.values()
-                )
-                return not opp_here
-        return False
+        return any(self._claim_card(r, key, True) for key in ("R_CENTRAL_BUFF", "B_CENTRAL_BUFF"))
+
+    def _can_activate_enemy_fortress(self, r: RobotState, site: str) -> bool:
+        return (not r.weakened and self.t >= self.rules["structures"]["fortress_breach_unlock_s"]
+                and self.territories[f"{site}_outpost_territory"].controller == r.team
+                and self._on_card(r, site[0].upper() + "_FORTRESS"))
 
     def is_breaching_enemy_fortress(self, r: RobotState) -> bool:
-        """Official Sec 5.6.4.9: +100% vuln while holding enemy fortress after 3min & enemy outpost territory captured."""
-        if not r.alive or r.weakened:
-            return False
-        st = self.rules["structures"]
-        if self.t < float(st.get("fortress_breach_unlock_s", 180.0)):
-            return False
-        opp = "blue" if r.team == "red" else "red"
-        opp_ts = self.teams[opp]
-        if opp_ts.base_armor_open:
-            return False
-        opp_terr = self.territories.get(f"{opp}_outpost_territory")
-        if opp_terr is None or opp_terr.controller != r.team:
-            return False
-        fnode = self.graph.nodes[self.graph.resolve_anchor(opp, "OWN_FORTRESS")]
-        rad = float(st.get("fortress_breach_radius_m", 2.0))
-        return math.hypot(r.x - fnode.x, r.y - fnode.y) <= rad
+        site = "blue" if r.team == "red" else "red"
+        return not self.teams[site].base_armor_open and self._can_activate_enemy_fortress(r, site)
+
+    def _controls_post(self, team: str, site: str) -> bool:
+        state = self.teams[site]
+        terr = self.territories[f"{site}_outpost_territory"]
+        return (terr.controller == team and terr.status == "full_control" and state.outpost_alive
+                and state.outpost_owner == team and state.outpost_hp > 0.0)
 
     def is_at_active_friendly_outpost_buff(self, r: RobotState) -> bool:
-        """Official Sec 5.6.4.6: active ONLY on the Central Highland deck (z>=0.30m, <=1.45m) when own team controls that outpost!"""
-        if not r.alive or r.weakened:
-            return False
-        min_z = float(self.rules["territory"].get("central_highland_min_z_m", 0.30))
-        if r.z < min_z:
-            return False
-        rad = float(self.rules["supply_and_respawn"].get("outpost_buff_radius_m", 1.45))
-        for site_team in ("red", "blue"):
-            sts = self.teams[site_team]
-            terr = self.territories.get(f"{site_team}_outpost_territory")
-            fully_owned = (
-                (sts.outpost_alive and sts.outpost_owner == r.team)
-                or (terr is not None and terr.controller == r.team and terr.status == "full_control")
-            )
-            if fully_owned and sts.outpost_buff_disabled_timer_s <= 0.0:
-                onode = self.graph.nodes[self.graph.resolve_anchor(site_team, "OWN_OUTPOST")]
-                if math.hypot(r.x - onode.x, r.y - onode.y) <= rad:
-                    return True
-        return False
+        return any(self._controls_post(r.team, site) and self.teams[site].outpost_buff_disabled_timer_s <= 0.0
+                   and self._on_card(r, site[0].upper() + "_OUTPOST") for site in ("red", "blue"))
+
+    def cure_nodes(self, team: str) -> List[int]:
+        """Valid destinations while weakened, including captured and rebuilt enemy posts."""
+        indices = [self.graph.resolve_anchor(team, "OWN_SUPPLY")]
+        if self.teams[team].base_buff_disabled_timer_s <= 0.0:
+            indices.append(self.graph.resolve_anchor(team, "OWN_BASE"))
+        for site in ("red", "blue"):
+            if self._controls_post(team, site) and self.teams[site].outpost_buff_disabled_timer_s <= 0.0:
+                indices.append(self.graph.resolve_anchor(site, "OWN_OUTPOST"))
+        return indices
 
     def is_respawn_accelerated(self, r: RobotState) -> bool:
         """Official Sec 5.3.2: 4x respawn progress at OWN_SUPPLY or when own base HP < 4000."""
@@ -1050,7 +1053,7 @@ class RMUC2027Engine:
         r.edge_v_idx = None
         r.is_moving = False
         r.barrel_heat = 0.0
-        excl_tags = (f"forbidden_{r.team}",) if r.robot_class == "heavy" else (f"forbidden_{r.team}", "assembly", "tech_core", "heavy_only")
+        excl_tags = (f"forbidden_{r.team}",)
         nearest_idx = self.graph.nearest_node_idx(r.x, r.y, exclude_tags=excl_tags)
         r.current_node_idx = nearest_idx
         r.target_node_idx = nearest_idx
@@ -1242,7 +1245,7 @@ class RMUC2027Engine:
         return self.done, dict(self.step_stats)
 
     def _substep(self, dt: float) -> None:
-        self.t += dt
+        self.t = round(self.t + dt, 9)
 
         for team in ("red", "blue"):
             ts = self.teams[team]
@@ -1431,50 +1434,39 @@ class RMUC2027Engine:
         """Official Sec 5.6.4.9: After 3min & opponent outpost territory captured, holding enemy FORTRESS 10s unfolds base armor!
         Progress pauses/is retained for 3s if breachers leave or die."""
         st = self.rules["structures"]
-        rad = float(st.get("fortress_breach_radius_m", 2.0))
-        unlock_s = float(st.get("fortress_breach_unlock_s", 180.0))
-        req_s = float(st.get("fortress_breach_time_s", 10.0))
-        retain_s = float(st.get("fortress_breach_retain_s", 3.0))
-        dur_s = float(st.get("fortress_breach_duration_s", 420.0))
-
-        for team in ("red", "blue"):
-            opp = "blue" if team == "red" else "red"
-            ts = self.teams[team]
+        for ts in self.teams.values():
+            ts.fortress_breach_progress_s = ts.fortress_breach_retain_timer_s = 0.0
+        for r in self.robots.values():
+            ts = self.teams["blue" if r.team == "red" else "red"]
             if ts.base_armor_open:
+                r.breach_progress_s = r.breach_pause_s = 0.0
                 continue
-            opp_terr = self.territories.get(f"{team}_outpost_territory")
-            can_breach = (self.t >= unlock_s) and (opp_terr is not None and opp_terr.controller == opp)
-            fnode = self.graph.nodes[self.graph.resolve_anchor(team, "OWN_FORTRESS")]
-
-            breachers = [
-                r for r in self.robots.values()
-                if r.alive and not r.weakened and r.team == opp and math.hypot(r.x - fnode.x, r.y - fnode.y) <= rad
-            ]
-
-            if can_breach and breachers:
-                ts.fortress_breach_retain_timer_s = 0.0
-                ts.fortress_breach_progress_s += dt
-                for b in breachers:
-                    if b.robot_id == f"{self.agent_team}_sentry":
-                        self.step_stats["sentry_breach_progress_delta"] += dt
-                        if b.stance in ("defense", "enh_defense"):
-                            self.step_stats["sentry_breach_in_def"] += dt
-                if ts.fortress_breach_progress_s >= req_s:
-                    ts.fortress_breach_progress_s = 0.0
-                    ts.fortress_breach_retain_timer_s = 0.0
+            if self.is_breaching_enemy_fortress(r):
+                r.breach_pause_s = 0.0
+                r.breach_progress_s += dt
+                if r.robot_id == f"{self.agent_team}_sentry":
+                    self._add_stat("sentry_breach_progress_delta", dt)
+                    if r.stance in ("defense", "enh_defense"):
+                        self._add_stat("sentry_breach_in_def", dt)
+                if r.breach_progress_s >= st["fortress_breach_time_s"] - 1e-7:
                     ts.base_armor_open = True
-                    ts.base_force_open_timer_s = max(ts.base_force_open_timer_s, dur_s)
-                    for b in breachers:
-                        b.fortress_breaches += 1
-                        if b.robot_id == f"{self.agent_team}_sentry":
-                            self.step_stats["sentry_fortress_breach"] += 1.0
-                    self.step_events.append(
-                        f"[{self.t:.0f}s] {opp.upper()} 连续占领 {team.upper()} 堡垒满10s，永久展开基地护甲!"
-                    )
-            else:
-                # Strict continuous occupation: stepping off or dying immediately resets Fortress breach progress to 0!
-                ts.fortress_breach_retain_timer_s = 0.0
-                ts.fortress_breach_progress_s = 0.0
+                    ts.fortress_breach_progress_s = ts.fortress_breach_retain_timer_s = 0.0
+                    r.breach_progress_s = 0.0
+                    r.fortress_breaches += 1
+                    if r.robot_id == f"{self.agent_team}_sentry":
+                        self._add_stat("sentry_fortress_breach")
+                    self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 占领敌方堡垒满 10 秒，永久展开基地护甲")
+            elif r.breach_progress_s > 0.0:
+                r.breach_pause_s += dt
+                if r.breach_pause_s > st["fortress_breach_retain_s"] + 1e-7:
+                    r.breach_progress_s = r.breach_pause_s = 0.0
+            # The observation exposes the most advanced individual clock.
+            if r.breach_progress_s > ts.fortress_breach_progress_s:
+                ts.fortress_breach_progress_s = r.breach_progress_s
+                ts.fortress_breach_retain_timer_s = r.breach_pause_s
+
+    def _add_stat(self, key: str, amount: float = 1.0) -> None:
+        self.step_stats[key] = self.step_stats.get(key, 0.0) + amount
 
     def _tick_radar_double_vuln(self) -> None:
         for team in ("red", "blue"):
@@ -1553,11 +1545,8 @@ class RMUC2027Engine:
                 )
 
     def _check_base_thresholds(self, ts: TeamState) -> None:
-        st = self.rules["structures"]
         ts.base_min_hp = min(ts.base_min_hp, ts.base_hp)
         ts.fortress_reserve_ammo = self.fortress_reserve_remaining(ts.team)
-        if ts.base_hp <= float(st["base_armor_open_hp"]):
-            ts.base_armor_open = True
 
     def _tick_robot_lifecycle_and_move(self, r: RobotState, dt: float) -> None:
         sr = self.rules["supply_and_respawn"]
@@ -1629,7 +1618,7 @@ class RMUC2027Engine:
                     r.hp = r.max_hp * float(sr.get("respawn_hp_frac", 0.10))
                     r.weakened = True
                     r.barrel_heat = 0.0
-                    excl_tags = (f"forbidden_{r.team}",) if r.robot_class == "heavy" else (f"forbidden_{r.team}", "assembly", "tech_core", "heavy_only")
+                    excl_tags = (f"forbidden_{r.team}",)
                     nearest_idx = self.graph.nearest_node_idx(r.x, r.y, exclude_tags=excl_tags)
                     r.current_node_idx = nearest_idx
                     r.target_node_idx = nearest_idx
@@ -1832,31 +1821,12 @@ class RMUC2027Engine:
                     r.y = u_node.y + (v_node.y - u_node.y) * p
                     r.z = u_node.z + (v_node.z - u_node.z) * p
 
-        own_supply_node = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_SUPPLY")]
-        own_base_node = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_BASE")]
-        at_supply = math.hypot(r.x - own_supply_node.x, r.y - own_supply_node.y) <= float(sr["supply_radius_m"])
-        at_base_buff = math.hypot(r.x - own_base_node.x, r.y - own_base_node.y) <= float(sr["supply_radius_m"])
+        side = r.team[0].upper()
+        at_supply = self._on_card(r, side + "_SUPPLY")
+        at_base_buff = ts.base_buff_disabled_timer_s <= 0.0 and self._on_card(r, side + "_BASE")
         at_vantage = self.is_at_own_vantage(r)
         at_outpost_buff = self.is_at_active_friendly_outpost_buff(r)
-        # Official Sec 5.3.2: Weakened can be cured at OWN_SUPPLY, OWN_BASE, OR friendly controlled OWN_OUTPOST (strictly on Central Highland z>=0.30m)!
-        at_friendly_outpost_for_cure = False
-        min_ch_z = float(self.rules["territory"].get("central_highland_min_z_m", 0.30))
-        out_rad = float(sr.get("outpost_buff_radius_m", 1.45))
-        if r.weakened and r.z >= min_ch_z:
-            for site_team in ("red", "blue"):
-                sts = self.teams[site_team]
-                terr = self.territories.get(f"{site_team}_outpost_territory")
-                fully_owned = (
-                    (sts.outpost_alive and sts.outpost_owner == r.team)
-                    or (terr is not None and terr.controller == r.team and terr.status == "full_control")
-                )
-                if fully_owned and sts.outpost_buff_disabled_timer_s <= 0.0:
-                    onode = self.graph.nodes[self.graph.resolve_anchor(site_team, "OWN_OUTPOST")]
-                    if math.hypot(r.x - onode.x, r.y - onode.y) <= out_rad:
-                        at_friendly_outpost_for_cure = True
-                        break
-
-        if r.weakened and (at_supply or at_base_buff or at_friendly_outpost_for_cure):
+        if r.weakened and (at_supply or at_base_buff or at_outpost_buff):
             r.weakened = False
             min_inv = float(sr.get("respawn_min_invuln_after_cure_s", 10.0))
             r.invuln_timer_s = min(r.invuln_timer_s, max(0.0, min_inv - r.weakened_invuln_elapsed_s))
@@ -1923,7 +1893,7 @@ class RMUC2027Engine:
             and r.robot_class == "heavy"
             and can_try_next
             and ts.tech_core_cooldown_s <= 0.0
-            and r.current_node_idx == own_assembly_idx
+            and self._on_card(r, self.graph.nodes[own_assembly_idx].id)
             and not r.is_moving
         ):
             inv_cap = float(tc.get("assembly_invuln_cap_s", 45.0))
@@ -2041,8 +2011,7 @@ class RMUC2027Engine:
 
         # Official Sec 5.6.4.7 / 5.6.4.8: Heavy robot invulnerable during Supply or Assembly (<= 45s cap)
         if r.robot_class == "heavy" and not r.weakened:
-            own_sup = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_SUPPLY")]
-            if math.hypot(r.x - own_sup.x, r.y - own_sup.y) <= float(self.rules["supply_and_respawn"]["supply_radius_m"]):
+            if self._on_card(r, r.team[0].upper() + "_SUPPLY"):
                 return 0.0
             if r.tech_core_progress_s > 0.0 and r.assembly_invuln_used_s < float(self.rules["tech_core"].get("assembly_invuln_cap_s", 45.0)):
                 return 0.0
@@ -2104,10 +2073,7 @@ class RMUC2027Engine:
         opp_ts = self.teams[opp_team]
         bnode = self.graph.nodes[self.graph.resolve_anchor(opp_team, "OWN_BASE")]
         d = math.hypot(bnode.x - r.x, bnode.y - r.y)
-        # Official RMUC 2027 Real-Field Rule:
-        # Ground robots CANNOT hit the Base top plate; they can ONLY damage Base lower armor AFTER base_armor_open
-        # (unfolded via 10s enemy Fortress breach after 180s, Base HP < 4000, or Dart force-open)!
-        base_lower_armor_exposed = opp_ts.base_armor_open or (opp_ts.base_force_open_timer_s > 0.0)
+        base_lower_armor_exposed = opp_ts.base_armor_open and not self._controls_post(opp_team, opp_team)
         if base_lower_armor_exposed and d <= r.attack_range_m and self.graph.has_los(r.x, r.y, r.z, bnode.x, bnode.y, bnode.z):
             return ("base", opp_team, d)
         return None
@@ -2292,7 +2258,8 @@ class RMUC2027Engine:
                 syn = float(cb["focus_fire_synergy"]) ** max(0, focus_counts.get(e.robot_id, 1) - 1)
                 dmg = r.dps_robot * atk_mult * range_factor * elev_mult * syn * self._defense_multiplier(e) * dt
 
-                e.hp = max(0.0, e.hp - dmg)
+                dmg = min(e.hp, dmg)
+                e.hp -= dmg
                 e.time_since_combat_s = 0.0
                 # Official RMUC: taking damage interrupts pending remote heal with NO gold refund!
                 if e.remote_heal_pending_s > 0.0:
@@ -2350,6 +2317,8 @@ class RMUC2027Engine:
             elif kind == "outpost":
                 site_team: str = target  # type: ignore[assignment]
                 site_ts = self.teams[site_team]
+                if not site_ts.outpost_alive or site_ts.outpost_owner == r.team:
+                    continue
                 owner_ts = self.teams[site_ts.outpost_owner]
                 # Official Sec 5.6.3 & Table 5-12: Outpost inherits owner's Rune & Tech Core Lv.3/4 defense!
                 struct_def = max(
@@ -2359,7 +2328,8 @@ class RMUC2027Engine:
                 # Focused siege intent gives +22% structure accuracy/DPS; distracted combat gives -15% on structures
                 siege_mult = 1.22 if r.fire_intent == "siege" else 0.85
                 dmg = r.dps_structure * atk_mult * siege_mult * range_factor * max(0.25, 1.0 - struct_def) * dt
-                site_ts.outpost_hp = max(0.0, site_ts.outpost_hp - dmg)
+                dmg = min(site_ts.outpost_hp, dmg)
+                site_ts.outpost_hp -= dmg
                 r.damage_dealt_structures += dmg
                 r.damage_dealt_outpost += dmg
                 _award_damage_xp(dmg, float(xp_cfg.get("xp_per_outpost_dmg", 2.0)))
@@ -2370,37 +2340,27 @@ class RMUC2027Engine:
                     ActiveCombatLine(r.robot_id, f"{site_team}_outpost", r.x, r.y, onode.x, onode.y, "siege")
                 )
                 if site_ts.outpost_hp <= 0.0 and site_ts.outpost_alive:
-                    site_ts.outpost_alive = False
-                    if site_ts.outpost_owner == site_team:
-                        site_ts.outpost_ever_destroyed = True
-                    # Official Table 5-21: destroying an outpost flips full_control -> temp_control (or temp -> full!)
-                    terr = self.territories.get(f"{site_team}_outpost_territory")
-                    if terr is not None:
-                        if terr.controller == site_ts.outpost_owner and terr.status == "full_control":
-                            terr.status = "temp_control"
-                        elif terr.controller == r.team and terr.status == "temp_control":
-                            terr.status = "full_control"
+                    self._resolve_ruins(self.territories[f"{site_team}_outpost_territory"])
                     r.outposts_destroyed += 1
                     if r.robot_id == f"{self.agent_team}_sentry":
                         self.step_stats["sentry_outpost_destroyed"] += 1.0
-                    self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 击毁了 {site_ts.outpost_owner.upper()} 前哨站!")
+                    self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 击毁了 {owner_ts.team.upper()} 前哨站!")
 
             elif kind == "base":
                 opp_team = target  # type: ignore[assignment]
                 opp_ts = self.teams[opp_team]
-                st = self.rules["structures"]
                 # Official Sec 5.6.3 & Table 5-12: Base inherits Rune & Tech Core Lv.3/4 defense!
                 base_def = max(
                     opp_ts.rune_def_bonus if opp_ts.rune_buff_timer_s > 0.0 else 0.0,
                     self.team_tech_core_def_bonus(opp_team),
                 )
                 base_mult = max(0.25, 1.0 - base_def)
-                if opp_ts.base_armor_open or opp_ts.base_force_open_timer_s > 0.0:
-                    base_mult *= float(st["base_armor_open_vuln_mult"])
-
+                if not opp_ts.base_armor_open or self._controls_post(opp_team, opp_team):
+                    continue
                 siege_mult = 1.22 if r.fire_intent == "siege" else 0.85
                 dmg = r.dps_structure * atk_mult * siege_mult * range_factor * base_mult * dt
-                opp_ts.base_hp = max(0.0, opp_ts.base_hp - dmg)
+                dmg = min(opp_ts.base_hp, dmg)
+                opp_ts.base_hp -= dmg
                 r.damage_dealt_structures += dmg
                 r.damage_dealt_base += dmg
                 _award_damage_xp(dmg, float(xp_cfg.get("xp_per_base_dmg", 0.5)))
@@ -2417,6 +2377,7 @@ class RMUC2027Engine:
     def _handle_robot_death(self, victim: RobotState, killer: RobotState) -> None:
         sr = self.rules["supply_and_respawn"]
         victim.alive = False
+        victim.card_until.clear()
         victim.deaths += 1
         if victim.robot_class != "sentry":
             self.teams[victim.team].team_ally_deaths_60s_ema += 1.0
@@ -2454,121 +2415,76 @@ class RMUC2027Engine:
             self.step_stats["sentry_died"] += 1.0
         self.step_events.append(f"[{self.t:.0f}s] {killer.robot_id} 击毁 {victim.robot_id}")
 
-    def _tick_territories_and_outpost_rebuild(self, dt: float) -> None:
-        """Official Sec 5.6.2 (Table 5-20 / 5-21): 2 Outpost Territories & 2 Base Territories.
-        5s continuous capture, equal decay on leave, pause on contest;
-        holding BOTH Outpost Territories = +1 ctrl/s; holding BOTH Base Territories = +3 ctrl/s."""
-        tcfg = self.rules["territory"]
-        st = self.rules["structures"]
-        rad = float(tcfg.get("activation_radius_m", 1.65))
-        out_rad = float(tcfg.get("outpost_activation_radius_m", 1.45))
-        min_ch_z = float(tcfg.get("central_highland_min_z_m", 0.30))
-        cap_s = float(tcfg["capture_time_s"])
-        reclaim_s = float(tcfg["reclaim_time_s"])
-        decay_mult = float(tcfg.get("decay_rate_mult", 1.0))
+    def _resolve_ruins(self, terr: TerritoryState) -> None:
+        """Table 5-21. Ruins can only be rebuilt by the previous owner's opponent."""
+        site = self.teams[terr.home_team]
+        if site.outpost_hp > 0 and site.outpost_alive:
+            return
+        site.outpost_alive = False
+        site.outpost_ever_destroyed = True
+        site.outpost_hp = 0.0
+        if terr.controller == site.outpost_owner:
+            if terr.status != "temp_control":
+                terr.status = "temp_control"
+                terr.capture_progress_s = 0.0
+                terr.capturing_team = None
+            return
+        if not self.rules["structures"].get("outpost_rebuild_enabled", True):
+            return
+        site.outpost_alive = True
+        site.outpost_hp = float(self.rules["structures"]["outpost_rebuild_hp"])
+        site.outpost_owner = terr.controller
+        terr.status = "full_control"
+        terr.capture_progress_s = 0.0
+        terr.capturing_team = None
+        self._add_stat("outpost_rebuilt_for_us" if terr.controller == self.agent_team else "outpost_rebuilt_against_us")
+        self.step_events.append(f"[{self.t:.0f}s] {terr.controller.upper()} 重建 {terr.name} 前哨站 ({site.outpost_hp:.0f} HP)")
 
+    def _tick_territories_and_outpost_rebuild(self, dt: float) -> None:
+        tcfg = self.rules["territory"]
         for terr in self.territories.values():
-            red_active = False
-            blue_active = False
-            for b_idx in terr.buff_node_indices:
-                bnode = self.graph.nodes[b_idx]
-                node_rad = out_rad if "outpost" in bnode.tags else rad
-                needs_highland = bnode.z >= min_ch_z
+            post = "outpost" in terr.name
+            if post:
+                self._resolve_ruins(terr)
+            active = set()
+            for idx in terr.buff_node_indices:
+                key = self.graph.nodes[idx].id
                 for r in self.robots.values():
                     if not r.alive or r.weakened:
                         continue
-                    if needs_highland and r.z < min_ch_z:
-                        continue
-                    if abs(r.z - bnode.z) > 0.20:
-                        continue
-                    if math.hypot(r.x - bnode.x, r.y - bnode.y) <= node_rad:
-                        if r.team == "red":
-                            red_active = True
-                        else:
-                            blue_active = True
-
-            if red_active and blue_active:
-                terr.contested = True
-            else:
-                terr.contested = False
-                sole_team = "red" if red_active else ("blue" if blue_active else None)
-                # Official RMUC 2027 Sec 5.6.1 / 5.6.2 Territory Tug-of-War & Progression Lock:
-                # 1) Outpost Territories (OUTPOST + CENTRAL_BUFF) are ALWAYS contestable (+1 ctrl/s tug-of-war + 500HP Outpost rebuild!)
-                # 2) Enemy Base/Fortress Territory (+3 ctrl/s) unlocks ONLY after home_team's Outpost is destroyed/stolen AND Outpost Territory flipped!
-                capture_locked = False
-                if sole_team is not None and sole_team != terr.controller:
-                    home_ts = self.teams[terr.home_team]
-                    if "base" in terr.name and sole_team != terr.home_team:
-                        home_outpost_standing = home_ts.outpost_alive and home_ts.outpost_owner == terr.home_team
-                        home_out_terr = self.territories.get(f"{terr.home_team}_outpost_territory")
-                        if home_outpost_standing or (
-                            home_out_terr is not None and home_out_terr.controller == terr.home_team
-                        ):
-                            capture_locked = True
-
-                if sole_team is not None and sole_team != terr.controller and not capture_locked:
-                    if terr.capturing_team != sole_team:
-                        terr.capturing_team = sole_team
-                        terr.capture_progress_s = 0.0
-                    terr.capture_progress_s += dt
-                    req = reclaim_s if sole_team == terr.home_team else cap_s
-                    if terr.capture_progress_s >= req:
-                        terr.controller = sole_team
-                        terr.status = "full_control" if sole_team == terr.home_team else "temp_control"
-                        terr.capture_progress_s = 0.0
-                        terr.capturing_team = None
-                        self.step_events.append(
-                            f"[{self.t:.0f}s] {sole_team.upper()} 夺取 {terr.name} ({terr.status})"
-                        )
-                        if sole_team == self.agent_team:
-                            self.step_stats["territory_flipped_for_us"] += 1.0
-                        else:
-                            self.step_stats["territory_flipped_against_us"] += 1.0
-
-                        # Official RMUC 2027 Outpost Rebuild: ONLY home_team reclaiming its own Outpost Territory rebuilds its own Outpost (500 HP, own color)!
-                        # Capturing enemy Outpost Territory flips TERRITORY control only (+1 ctrl/s & unlocks Base Territory), never turns enemy Outpost into your color!
-                        if "outpost" in terr.name and sole_team == terr.home_team:
-                            site_ts = self.teams[terr.home_team]
-                            if st.get("outpost_rebuild_enabled", True) and not site_ts.outpost_alive:
-                                site_ts.outpost_alive = True
-                                site_ts.outpost_owner = terr.home_team
-                                site_ts.outpost_hp = float(st.get("outpost_rebuild_hp", 500.0))
-                                site_ts.outpost_rebuild_progress_s = 0.0
-                                if sole_team == self.agent_team:
-                                    self.step_stats["outpost_rebuilt_for_us"] = self.step_stats.get("outpost_rebuilt_for_us", 0.0) + 1.0
-                                else:
-                                    self.step_stats["outpost_rebuilt_against_us"] = self.step_stats.get("outpost_rebuilt_against_us", 0.0) + 1.0
-                                self.step_events.append(
-                                    f"[{self.t:.0f}s] {sole_team.upper()} 夺回领地并重建己方前哨站 ({site_ts.outpost_hp:.0f} HP)!"
-                                )
-                else:
-                    terr.capture_progress_s = max(0.0, terr.capture_progress_s - decay_mult * dt)
-
-                # Only home_team can rebuild its own destroyed Outpost (500 HP, own color) by holding uncontested for 5s!
-                if "outpost" in terr.name and st.get("outpost_rebuild_enabled", True):
-                    site_ts = self.teams[terr.home_team]
-                    if not site_ts.outpost_alive:
-                        if sole_team is not None and sole_team == terr.home_team and terr.controller == terr.home_team:
-                            site_ts.outpost_rebuild_progress_s += dt
-                            if site_ts.outpost_rebuild_progress_s >= cap_s:
-                                site_ts.outpost_rebuild_progress_s = 0.0
-                                site_ts.outpost_alive = True
-                                site_ts.outpost_owner = terr.home_team
-                                site_ts.outpost_hp = float(st.get("outpost_rebuild_hp", 500.0))
-                                terr.status = "full_control"
-                                if sole_team == self.agent_team:
-                                    self.step_stats["outpost_rebuilt_for_us"] = self.step_stats.get("outpost_rebuilt_for_us", 0.0) + 1.0
-                                else:
-                                    self.step_stats["outpost_rebuilt_against_us"] = self.step_stats.get("outpost_rebuilt_against_us", 0.0) + 1.0
-                                self.step_events.append(
-                                    f"[{self.t:.0f}s] {sole_team.upper()} 成功重建己方前哨站 ({site_ts.outpost_hp:.0f} HP)!"
-                                )
-                        else:
-                            site_ts.outpost_rebuild_progress_s = max(
-                                0.0, site_ts.outpost_rebuild_progress_s - decay_mult * dt
-                            )
+                    if key.endswith("_CENTRAL_BUFF"):
+                        eligible = self._claim_card(r, key, True)
+                    elif key.endswith("_FORTRESS"):
+                        eligible = (self.is_at_own_active_fortress(r) if r.team == terr.home_team
+                                    else self._can_activate_enemy_fortress(r, terr.home_team))
                     else:
-                        site_ts.outpost_rebuild_progress_s = 0.0
+                        eligible = self._on_card(r, key)
+                    if eligible:
+                        active.add(r.team)
+
+            terr.contested = len(active) == 2
+            temporary = terr.status == "temp_control"
+            other = "blue" if terr.controller == "red" else "red"
+            if temporary:
+                # Five uninterrupted seconds without the holder, even on an empty site.
+                terr.capture_progress_s = 0.0 if terr.controller in active else terr.capture_progress_s + dt
+            elif terr.contested:
+                continue
+            elif other in active:
+                terr.capture_progress_s += dt
+            else:
+                terr.capture_progress_s = max(0.0, terr.capture_progress_s - dt * tcfg["decay_rate_mult"])
+            terr.capturing_team = other if terr.capture_progress_s > 0.0 else None
+            required = tcfg["reclaim_time_s" if temporary else "capture_time_s"]
+            if terr.capture_progress_s >= required - 1e-7:
+                terr.controller = other
+                terr.status = "full_control" if temporary else "temp_control"
+                terr.capture_progress_s = 0.0
+                terr.capturing_team = None
+                if post:
+                    self._resolve_ruins(terr)
+                self._add_stat("territory_flipped_for_us" if other == self.agent_team else "territory_flipped_against_us")
+                self.step_events.append(f"[{self.t:.0f}s] {other.upper()} 夺取 {terr.name} ({terr.status})")
 
         # Official Sec 5.6.2 Control Degree accrual:
         r_out = self.territories.get("red_outpost_territory")
@@ -2796,14 +2712,14 @@ class RMUC2027Engine:
                 self.winner = "red" if rc > bc else "blue"
                 self.win_reason = "control_degree"
                 return
-            red_dmg = sum(r.damage_dealt_robots + r.damage_dealt_structures for r in self.robots.values() if r.team == "red")
-            blue_dmg = sum(r.damage_dealt_robots + r.damage_dealt_structures for r in self.robots.values() if r.team == "blue")
+            red_dmg = self.teams["red"].dart_damage + sum(r.damage_dealt_robots + r.damage_dealt_structures for r in self.robots.values() if r.team == "red")
+            blue_dmg = self.teams["blue"].dart_damage + sum(r.damage_dealt_robots + r.damage_dealt_structures for r in self.robots.values() if r.team == "blue")
             if abs(red_dmg - blue_dmg) > 1e-3:
                 self.winner = "red" if red_dmg > blue_dmg else "blue"
                 self.win_reason = "total_damage_tiebreak"
                 return
-            red_hp = sum(r.hp for r in self.robots.values() if r.team == "red" and r.alive) + self.teams["red"].base_hp
-            blue_hp = sum(r.hp for r in self.robots.values() if r.team == "blue" and r.alive) + self.teams["blue"].base_hp
+            red_hp = sum(r.hp for r in self.robots.values() if r.team == "red" and r.alive)
+            blue_hp = sum(r.hp for r in self.robots.values() if r.team == "blue" and r.alive)
             if abs(red_hp - blue_hp) > 1e-3:
                 self.winner = "red" if red_hp > blue_hp else "blue"
                 self.win_reason = "total_hp_tiebreak"

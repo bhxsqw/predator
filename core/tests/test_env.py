@@ -116,6 +116,8 @@ def test_rmuc2027_territory_capture_and_contested_pause():
     rs.current_node_idx = b_out_idx
     rs.target_node_idx = b_out_idx
 
+    # Each step below advances one second, independently of the training macro step.
+    eng.decision_dt = 1.0
     # Step 3s -> progress should be ~3s, still blue
     for _ in range(3):
         eng.step(sentry_target_node_idx=b_out_idx)
@@ -326,6 +328,13 @@ def test_fortress_breach_and_siege_fire_intent():
     eng.set_match_time(190.0)
     eng.territories["blue_outpost_territory"].controller = "red"
     eng.territories["blue_outpost_territory"].status = "temp_control"
+    # Keep the temporary controller present for the entire ten-second breach.
+    holder = eng.robots["red_infantry_1"]
+    post = eng.graph.node_by_id["B_OUTPOST"]
+    holder.alive = True
+    holder.x, holder.y, holder.z = post.x, post.y, post.z
+    holder.current_node_idx = holder.target_node_idx = post.idx
+    holder.ammo = 0.0
     rs = eng.robots["red_sentry"]
     rs.alive = True
     b_fort_idx = eng.graph.node_by_id["B_FORTRESS"].idx
@@ -337,11 +346,15 @@ def test_fortress_breach_and_siege_fire_intent():
 
     breach_hits = 0.0
     for _ in range(11):
-        _, st = eng.step(sentry_target_node_idx=b_fort_idx, sentry_stance="defense", sentry_fire_intent="interact")
+        _, st = eng.step(
+            sentry_target_node_idx=b_fort_idx, sentry_stance="defense", sentry_fire_intent="interact",
+            robot_overrides={holder.robot_id: (post.idx, None, "interact", 0)},
+        )
         breach_hits += st["sentry_fortress_breach"]
     assert breach_hits >= 1.0
     assert eng.teams["blue"].base_armor_open is True
 
+    holder.alive = False
     # 2. With fire_intent="siege", sentry hits outpost even when enemy infantry is nearby!
     b_out_idx = eng.graph.node_by_id["B_OUTPOST"].idx
     b_out = eng.graph.nodes[b_out_idx]
@@ -466,6 +479,7 @@ def test_v6_official_rmuc2027_v1_rules():
     eng.step(sentry_target_node_idx=r_sup.idx)
     assert rs.respawn_timer_s <= 8.1
 
+    eng.decision_dt = 1.0  # Sample each route and rune attempt in one-second steps.
     # 7. Official Tunnel Crossing Buff (1.5x cooling 120s) + 50% Defense Combo when chaining distinct crossing buff!
     rs.alive = True
     rs.weakened = False
@@ -827,7 +841,11 @@ def test_v72_free_sentry_ammo_power_slope_and_counter_playbooks():
     assert eng.directors["red"].procedural_prob >= 0.65
     seen_styles = set()
     for _ in range(120):
-        pname, _ = eng.directors["red"]._synthesize_procedural_play(rune_window="small")
+        pname, play = eng.directors["red"]._synthesize_procedural_play(rune_window="small")
+        if pname.startswith("proc_base_race_cheese_"):
+            plan = play["assignments"]
+            assert plan["infantry_1"]["target"] == "OWN_BASE"
+            assert plan["infantry_2"]["target"] == "ENEMY_BASE"
         seen_styles.add(pname.rsplit("_", 1)[0])
     assert "proc_tunnel_pincer" in seen_styles
     assert "proc_vantage_overwatch" in seen_styles
@@ -888,6 +906,23 @@ def test_v73_56node_no_bumpy_road_and_r57_forbidden_mask():
         c1 = env.engine.graph.resolve_anchor(team, "ENEMY_SUPPLY_CHOKE_1")
         c2 = env.engine.graph.resolve_anchor(team, "ENEMY_SUPPLY_CHOKE_2")
         assert mask[c1] and mask[c2]
+
+        # Entering our own assembly pad is legal. Only a heavy can activate it.
+        eng = env.engine
+        sentry = eng.robots[f"{team}_sentry"]
+        sentry.weakened = True
+        post = eng.graph.resolve_anchor(team, "OWN_OUTPOST")
+        other = "blue" if team == "red" else "red"
+        captured = eng.graph.resolve_anchor(other, "OWN_OUTPOST")
+        eng.territories[f"{team}_outpost_territory"].status = "temp_control"
+        eng.teams[team].base_buff_disabled_timer_s = 5.0
+        assert set(np.flatnonzero(env.get_action_mask())) == {o_sup}
+        eng.teams[other].outpost_owner = team
+        eng.territories[f"{other}_outpost_territory"].controller = team
+        assert set(np.flatnonzero(env.get_action_mask())) == {o_sup, captured}
+        eng.teams[other].outpost_buff_disabled_timer_s = 1.0
+        eng.territories[f"{team}_outpost_territory"].status = "full_control"
+        assert set(np.flatnonzero(env.get_action_mask())) == {o_sup, post}
 
 
 def test_v80_explicit_17mm_heat_nav_realism_constraint_obs_and_r57_nearest_fix():
