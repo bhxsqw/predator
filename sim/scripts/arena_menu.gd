@@ -219,10 +219,7 @@ func _build_home() -> void:
 func _build_local() -> void:
 	var column := _section(LOCAL, 378, "本地练习")
 	_choice(column, LOCAL, "人机模式", navigate.bind(QUICK))
-	_label(column, "选择阵营与机体，直接进入 3 对 3 练习。", 15, MUTED)
-	_space(column, 32)
 	_choice(column, LOCAL, "开房间", navigate.bind(CUSTOM))
-	_label(column, "选择角色和底盘，自由编排红蓝阵容。", 15, MUTED)
 
 func selected_seat_index() -> int:
 	return maxi(0, Portraits.ROLES.find(board.quick.driver))
@@ -271,7 +268,7 @@ func connecting(active: bool, msg := "") -> void:
 	_join.text = "取消连接" if active else "加入房间"
 	if active:
 		_host.ip_edit.release_focus()
-	_host.status_lbl.text = msg if msg != "" else "在同一局域网内输入房主地址，加入后选择席位。"
+	_host.status_lbl.text = msg
 
 func _help_row(col: Control, pair: Array) -> void:
 	var row := _row(col, 8)
@@ -486,10 +483,8 @@ func build_settings(host: Node) -> void:
 	var col := _column(panel, 11)
 	var header := _row(col, 10)
 	header.alignment = BoxContainer.ALIGNMENT_CENTER
-	var title_box := _column(header, 1)
-	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_label(title_box, "游戏设置", 20, PAPER, _bold)
-	_label(title_box, "对局与操作偏好", 11, DIM, _mono)
+	_label(header, "游戏设置", 20, PAPER, _bold)
+	_stretch(header)
 	var close := _button(header, "", "close", "subtle", 32)
 	close.size_flags_horizontal = Control.SIZE_SHRINK_END
 	close.custom_minimum_size.x = 32

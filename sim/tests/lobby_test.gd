@@ -81,6 +81,8 @@ func _ready() -> void:
 	menu.handle_key(KEY_ENTER)
 	expect(menu.page == menu.CUSTOM, "Keyboard room navigation")
 	await frame("room")
+	expect(menu.board._nameplate.text == "轮腿步兵", "Wheel-leg title")
+	expect(menu.board._cards[0].tooltip_text.contains("150 HP") and menu.board._cards[0].tooltip_text.contains("17 mm"), "Infantry card stats")
 	if capture:
 		var preview := menu.board._vehicle
 		var original: float = preview._model.rotation.y
@@ -104,6 +106,7 @@ func _ready() -> void:
 	expect(local_room.driver == "leg_infantry", "Cycle back to #3")
 	menu.board._chassis_tabs.pick.buttons[1].pressed.emit()
 	expect(local_room.config.red_chassis == "three_tunnel", "3 chassis tabs")
+	expect(menu.board._nameplate.text == "低姿步兵", "Title follows chassis selection")
 	click(menu.board._teams.blue)
 	click(menu.board._cards[3])
 	expect(menu.board._cards[3].selected and local_room.driver == "hero", "Direct hero pick")
@@ -117,6 +120,7 @@ func _ready() -> void:
 	expect(local_room.driver == "ob", "Spectator tab")
 	menu.handle_key(KEY_1)
 	await frame("hero")
+	expect(menu.board._nameplate.text == "英雄" and menu.board._cards[3].tooltip_text.contains("42 mm"), "Hero name and caliber")
 	click(menu.board._start)
 	expect(controlled_robot == MatchRules.robots.get("blue_hero") and is_instance_valid(controlled_robot), "Launch as hero")
 	expect(MatchRules.robots.red_leg_1.archetype == "three_tunnel", "Chosen chassis")

@@ -6,12 +6,12 @@ const Card = preload("res://scripts/lobby_card.gd")
 const Showcase = preload("res://scripts/lobby_showcase.gd")
 const RULES := ["referee", "auto", "off"]
 const TITLES := {
-	"leg_infantry": ["轮腿步兵", "INFANTRY", "跳跃越障", "轮腿"],
-	"three_tunnel": ["低姿步兵", "INFANTRY", "折叠过洞", "低姿"],
-	"three_standard": ["四轮步兵", "INFANTRY", "常规四轮", "四轮"],
-	"tunnel_infantry": ["低姿步兵", "INFANTRY", "折叠过洞", "低姿"],
-	"tunnel_sentry": ["哨兵", "SENTRY", "六种姿态", "哨兵"],
-	"hero": ["英雄", "HERO", "重型火力", "英雄"]
+	"leg_infantry": "轮腿步兵",
+	"three_tunnel": "低姿步兵",
+	"three_standard": "四轮步兵",
+	"tunnel_infantry": "低姿步兵",
+	"tunnel_sentry": "哨兵",
+	"hero": "英雄"
 }
 const TEAM_NAMES := {"red": "红方", "blue": "蓝方"}
 
@@ -41,12 +41,7 @@ var _slots := {}
 var _views := {}
 var _chassis_tabs := {}
 var _vehicle: Showcase
-var _class: Label
 var _nameplate: Label
-var _trait: Label
-var _armor: Label
-var _caliber: Label
-var _hint: Label
 var _start: Button
 var _tools: HBoxContainer
 var _rules := {}
@@ -55,7 +50,6 @@ var _address: Button
 var _addresses: OptionButton
 var _online_count: Label
 var _summary: Label
-var _auto_fill: Label
 var _edit_help: Label
 
 func build(parent: Control, controller: Node) -> VBoxContainer:
@@ -119,25 +113,11 @@ func _build_selector() -> void:
 	_divider(_selector)
 	var stage := _row(_selector, 0)
 	stage.custom_minimum_size.y = 306
-	var details := _column(stage, 0)
+	var details := _column(stage, 22)
 	_fixed(details, 258)
 	details.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_class = _label(details, "", 19, PAPER, _spaced(_display, 3))
-	_space(details, 4)
-	_nameplate = _heading(details, "", 43)
-	_space(details, 5)
-	_trait = _label(details, "", 16, MUTED, _spaced(_regular, 2))
-	_space(details, 23)
-	var stats := _row(details, 9)
-	_image(stats, _icon("M12 2l8 4v5q0 7-8 11Q4 18 4 11V6z", 18), Vector2(18,18)).modulate = MUTED
-	_armor = _label(stats, "", 18, PAPER, _display)
-	_space(stats, 0).custom_minimum_size.x = 6
-	_image(stats, _icon("M8 16V7l4-5 4 5v9z M8 19h8v2H8z", 18), Vector2(18,18)).modulate = MUTED
-	_caliber = _label(stats, "", 18, PAPER, _display)
-	_space(details, 22)
+	_nameplate = _heading(details, "", 48)
 	_build_chassis(details, "pick")
-	_hint = _label(details, "", 14, ICE)
-	_hint.custom_minimum_size.y = 35
 	_vehicle = Showcase.new()
 	stage.add_child(_vehicle)
 	_vehicle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -217,7 +197,6 @@ func _build_lineup() -> void:
 	_fill.toggled.connect(func(value): NetworkManager.request_update_room_config({"fill_ai": value}))
 	_space(_lineup, 18)
 	var actions := _row(_lineup)
-	_auto_fill = _label(actions, "更换角色后，原位置由人机接替。", 14, DIM)
 	_stretch(actions)
 	var done := _launch(actions, "返回选角")
 	_fixed(done, 224)
@@ -438,7 +417,6 @@ func _refresh() -> void:
 	if _views.has(mode):
 		_views[mode].button_pressed = true
 	_syncing = false
-	_auto_fill.visible = not online
 	for team in Roster.TEAMS:
 		var tint := _tint(team)
 		var tab: Button = _teams[team]
@@ -507,7 +485,10 @@ func _update_slot(team: String, i: int, fast: bool) -> int:
 		var disabled := online and ((occupied and not selected) or (not enabled and not _server) or _role == "")
 		var note := status if online and (occupied or disabled) else ""
 		_cards[i].visible = not fast or i < 3
-		_cards[i].show_slot(team, kind, TITLES[kind][3], note, selected, disabled, disabled, _tint(team))
+		var short_title: String = TITLES[kind].trim_suffix("步兵")
+		_cards[i].show_slot(team, kind, short_title, note, selected, disabled, disabled, _tint(team))
+		var hp := int(GameConfig.vehicle_spec(kind).max_hp)
+		_cards[i].tooltip_text = "%d HP    /    %d mm" % [hp, 42 if seat == "hero" else 17]
 	return int(active)
 
 func _describe(fast: bool) -> void:
@@ -515,22 +496,7 @@ func _describe(fast: bool) -> void:
 	var kind := Roster.chassis(_config, _side) if _index == 0 else seat
 	var no: int = Roster.NUMBERS[_index]
 	var tint := _tint(_side)
-	var spec := GameConfig.vehicle_spec(kind)
-	_class.text = "%02d   /   %s" % [no, TITLES[kind][1]]
-	_class.add_theme_color_override("font_color", tint)
-	_nameplate.text = TITLES[kind][0]
-	_trait.text = TITLES[kind][2]
-	_armor.text = "%d HP" % int(spec.max_hp)
-	_caliber.text = "42 mm" if no == 1 else "17 mm"
-	var swap := not fast and _index == 0 and (not online or _server)
-	_chassis_tabs.pick.tabs.visible = swap
-	_hint.visible = not swap
-	_hint.text = "I  补充 42 mm 弹丸" if no == 1 else "O  补充 17 mm 弹丸"
-	if no == 7:
-		_hint.text = "补给区自动补弹"
-	if _role == "ob":
-		_hint.text = "自由观战"
-	elif _role == "referee":
-		_hint.text = "裁判视角"
+	_nameplate.text = TITLES[kind]
+	_chassis_tabs.pick.tabs.visible = not fast and _index == 0 and (not online or _server)
 	if root.is_visible_in_tree():
 		_vehicle.display(_side, kind, no, tint)
