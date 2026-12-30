@@ -1571,9 +1571,16 @@ func _apply_leg_impact(fall_speed: float) -> void:
 	velocity.x *= retained
 	velocity.z *= retained
 
+func _braced_against_step(direction: Vector3) -> bool:
+	for wall in _wall_normals:
+		if wall.dot(Vector2(direction.x, direction.z)) <= -0.85:
+			return true
+	return false
+
 func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 	match _legs.phase:
 		LegMotion.Phase.PUSH:
+			var braced := _braced_against_step(move_dir)
 			_drive_chassis()
 			_legs.push(delta)
 			var rise := (_legs.lift - stand_lift) * LegMotion.TRAVEL
@@ -1584,12 +1591,14 @@ func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 				return
 			if _legs.phase == LegMotion.Phase.FLIGHT:
 				_play_leg_sound(LEG_STOP, 0.40, 1.15)
-			# A front roller can bear against a step during the push. Reserve
-			# a small forward impulse until the hull clears that very lip.
-			if _legs.phase == LegMotion.Phase.FLIGHT and move_dir != Vector3.ZERO \
-					and _leg_front_ready(move_dir) and _can_climb_ahead(move_dir, 0.48):
-				_legs.step_ahead = true
-				_lip_drive = move_dir * clampf(velocity.dot(move_dir) * 0.55, 0.65, 1.15)
+				if not move_dir.is_zero_approx() and _leg_front_ready(move_dir) and _can_climb_ahead(move_dir, 0.48):
+					_legs.step_ahead = true
+					# Only a roller bearing against the riser can push off from
+					# rest. A free takeoff can recover at most its own momentum.
+					var reserve := clampf(velocity.dot(move_dir) * 0.55, 0.0, 1.15)
+					if braced or _braced_against_step(move_dir):
+						reserve = maxf(reserve, 0.65)
+					_lip_drive = move_dir * reserve
 		LegMotion.Phase.FLIGHT:
 			var dy := _legs.flight(delta, _gravity)
 			stand_lift = _legs.lift

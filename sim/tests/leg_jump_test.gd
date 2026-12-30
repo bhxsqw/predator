@@ -26,6 +26,7 @@ func _ready() -> void:
 	await _jump(KEY_S)
 	await _jump(KEY_D)
 	await _jump_onto_step()
+	await _jump_short_of_step()
 	print("Leg jump checks complete, failures=", failures)
 	get_tree().quit(1 if failures else 0)
 
@@ -201,4 +202,34 @@ func _jump_onto_step() -> void:
 	_key(KEY_SPACE, false)
 	_key(KEY_W, false)
 	_check(car.position.x > 9.2 and car.position.y > 0.15 and car.is_on_floor(), "Jump blocked by the riser or repeated on hold")
+	car.queue_free()
+
+func _jump_short_of_step() -> void:
+	# The tread is within probe range, but the front roller never touches it.
+	var car := Robot.new()
+	car.archetype = "leg_infantry"
+	car.gimbal_yaw = -PI * 0.5
+	car.position = GameConfig.rm_to_godot(8.80, 7.0, 0.03)
+	add_child(car)
+	var hz := Engine.physics_ticks_per_second
+	for i in roundi(0.3 * hz):
+		await get_tree().physics_frame
+	_key(KEY_SPACE, true)
+	for i in roundi(0.4 * hz):
+		await get_tree().physics_frame
+		if car._legs.phase == Robot.LegMotion.Phase.FLIGHT:
+			break
+		if car.leg_lift > 0.80:
+			_key(KEY_W, true)
+	_key(KEY_SPACE, false)
+	_key(KEY_W, false)
+	var takeoff_speed := car.velocity.x
+	_check(car._legs.step_ahead and takeoff_speed > 0.0 and takeoff_speed < 0.3, "Expected a slow launch near a step")
+	var fastest := 0.0
+	for i in roundi(0.5 * hz):
+		await get_tree().physics_frame
+		if car.is_on_floor():
+			break
+		fastest = maxf(fastest, car.velocity.x)
+	_check(absf(fastest - takeoff_speed) < 0.01, "Step probe added forward speed without contact")
 	car.queue_free()
