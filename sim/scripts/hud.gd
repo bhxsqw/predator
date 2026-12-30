@@ -1,6 +1,6 @@
 extends CanvasLayer
 ## Routes the spectator overlay and operator HUD. Both views share notices,
-## the help overlay, tactical map, and end-of-match results.
+## the help overlay and end-of-match results.
 
 const INK := Color("091420f0")
 const INK_SOLID := Color("08121df8")
@@ -41,6 +41,7 @@ const HELP_ROWS := [
 var controlled_robot: Node = null:
 	set(robot):
 		if robot != controlled_robot and is_node_ready():
+			operator.reset_vehicle()
 			toast_timer = 0.0
 			toast_ctrl.queue_redraw()
 		controlled_robot = robot
@@ -56,6 +57,7 @@ var is_ob_mode := false:
 		is_ob_mode = observing
 		if is_node_ready():
 			_apply_mode()
+var waiting_team := "red"
 var _ob_help := true
 var _player_help := false
 var hit_flash_timer: float = 0.0
@@ -141,13 +143,19 @@ func _ready() -> void:
 	MatchRules.hit_event.connect(_on_hit_event)
 	MatchRules.econ_notice.connect(_on_econ_notice)
 
-func _on_hit_event(_target_id: String, attacker_id: String, dmg: float, _ttype: String) -> void:
+func _on_hit_event(target_id: String, attacker_id: String, dmg: float, target_type: String) -> void:
 	if not is_ob_mode and is_instance_valid(controlled_robot) and attacker_id == controlled_robot.robot_id:
 		hit_flash_timer = 0.20
 		last_hit_damage = dmg
+		var target: Node = MatchRules.robots.get(target_id)
+		if target_type == "robot" and is_instance_valid(target) and not target.is_alive and target.team != controlled_robot.team:
+			operator.register_kill(target)
 		operator.queue_redraw()
 
-func begin_match(robot: Node, observing: bool) -> void:
+func begin_match(robot: Node, observing: bool, team := "red") -> void:
+	waiting_team = team
+	operator.reset_vehicle()
+	operator.system_messages.clear()
 	_player_help = false
 	_ob_help = true
 	toast_timer = 0.0
@@ -158,6 +166,8 @@ func begin_match(robot: Node, observing: bool) -> void:
 
 func _on_econ_notice(rid: String, msg: String, ok: bool) -> void:
 	if rid == "" or (not is_ob_mode and is_instance_valid(controlled_robot) and rid == controlled_robot.robot_id):
+		if not is_ob_mode:
+			operator.add_notice(rid == "", msg, ok)
 		toast_text = msg
 		toast_ok = ok
 		toast_timer = 3.4 if rid == "" else 2.6
@@ -184,13 +194,9 @@ func _apply_mode() -> void:
 	for panel in [score, status, perf_ctrl, tactic_ctrl]:
 		panel.visible = is_ob_mode
 	help_panel.visible = _ob_help if is_ob_mode else _player_help
-	map_background.visible = is_ob_mode or _player_help
-	minimap_ctrl.visible = map_background.visible
-	toast_ctrl.set_anchors_preset(Control.PRESET_CENTER_TOP if is_ob_mode else Control.PRESET_BOTTOM_LEFT)
-	toast_ctrl.offset_left = -250.0 if is_ob_mode else 28.0
-	toast_ctrl.offset_right = toast_ctrl.offset_left + 500.0
-	toast_ctrl.offset_top = 114.0 if is_ob_mode else -276.0
-	toast_ctrl.offset_bottom = toast_ctrl.offset_top + 40.0
+	map_background.visible = is_ob_mode
+	minimap_ctrl.visible = is_ob_mode
+	toast_ctrl.visible = is_ob_mode
 	toast_ctrl.queue_redraw()
 	_layout()
 	status.queue_redraw()
@@ -199,8 +205,9 @@ func _apply_mode() -> void:
 func _layout() -> void:
 	var viewport_size := get_viewport().get_visible_rect().size
 	var map_top := 14.0 if viewport_size.x >= 1410.0 else 112.0
-	if not is_ob_mode:
-		map_top = 168.0
+	# The player map is part of the client canvas. Help opens above it.
+	help_panel.offset_top = -298.0 if is_ob_mode else -580.0
+	help_panel.offset_bottom = help_panel.offset_top + 278.0
 	map_background.offset_top = map_top
 	map_background.offset_bottom = map_top + 158.0
 	minimap_ctrl.offset_top = map_top + 10.0
@@ -537,19 +544,8 @@ func _draw_death_banner() -> void:
 		return
 	var r: Node = controlled_robot
 	if not r.is_alive:
-		var dbox := Rect2(35, 62, 520, 154)
-		death_ctrl.draw_style_box(_solid_panel_style, dbox)
-		death_ctrl.draw_line(Vector2(dbox.position.x + 14, dbox.position.y + 2), Vector2(dbox.end.x - 14, dbox.position.y + 2), RED, 3.0)
-		_center(death_ctrl, dbox.position.x, dbox.position.y + 42, dbox.size.x, "车辆已阵亡", 26, RED, true)
-		_center(death_ctrl, dbox.position.x, dbox.position.y + 80, dbox.size.x, "%.1f 秒后原地免费复活 (10%% HP 虚弱状态)" % maxf(0.0, r.respawn_timer), 16, TEXT, true)
-		var bb_cost := MatchRules.get_buyback_cost(r)
-		var gold := int(MatchRules.team_state.get(r.team, {}).get("gold", 0.0))
-		var bb_col := MINT if gold >= bb_cost else HEAT
-		var buyback := "[R] 买活并回满血量（需要 %d 金币，现有 %d）" % [bb_cost, gold]
-		if not NetworkManager.is_lan_active:
-			buyback += "   ·   [Tab] 切换队友"
-		_center(death_ctrl, dbox.position.x, dbox.position.y + 118, dbox.size.x, buyback, 14, bb_col, true)
-	elif r.weakened:
+		return # OperatorHUD owns the client revive panel.
+	if r.weakened:
 		var wbox := Rect2(45, 228, 500, 84)
 		death_ctrl.draw_style_box(_solid_panel_style, wbox)
 		death_ctrl.draw_line(Vector2(wbox.position.x + 14, wbox.position.y + 2), Vector2(wbox.end.x - 14, wbox.position.y + 2), HEAT, 3.0)
@@ -571,12 +567,6 @@ func _draw_toast() -> void:
 	if toast_timer <= 0.0 or toast_text == "":
 		return
 	var col := MINT if toast_ok else HEAT
-	if not is_ob_mode:
-		var w := bold.get_string_size(toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 36
-		toast_ctrl.draw_rect(Rect2(0, 0, w, 40), Color(INK, 0.78))
-		toast_ctrl.draw_rect(Rect2(0, 0, 3, 40), col)
-		_text(toast_ctrl, 18, 26, toast_text, 15, TEXT, true)
-		return
 	toast_ctrl.draw_style_box(_solid_panel_style, Rect2(Vector2.ZERO, toast_ctrl.size))
 	toast_ctrl.draw_line(Vector2(14, toast_ctrl.size.y - 2), Vector2(toast_ctrl.size.x - 14, toast_ctrl.size.y - 2), col, 2.5)
 	_center(toast_ctrl, 0, 26, toast_ctrl.size.x, toast_text, 15, col, true)

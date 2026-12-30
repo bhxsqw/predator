@@ -439,7 +439,7 @@ func _enter_match(robot: Node, ob: bool) -> void:
 	lobby_layer.visible = false
 	settings_layer.visible = false
 	is_ob_mode = ob
-	hud_node.begin_match(robot, ob)
+	hud_node.begin_match(robot, ob, _selected_team())
 	ob_camera.current = ob or not is_instance_valid(robot)
 	if is_instance_valid(robot) and not ob:
 		robot.set_active_camera(true)

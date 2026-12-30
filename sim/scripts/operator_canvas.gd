@@ -15,10 +15,16 @@ const BLUE := Color("1fa4f5")
 @onready var hud: CanvasLayer = get_parent()
 @onready var regular: Font = hud.regular
 @onready var bold: Font = hud.bold
-@onready var digits: Font = hud.num_bold
+var digits := FontVariation.new()
 var sheet: Texture2D
 
 func _ready() -> void:
+	var number_face := SystemFont.new()
+	number_face.font_names = hud.num_bold.font_names
+	number_face.font_weight = 550
+	number_face.fallbacks = [bold]
+	digits.base_font = number_face
+	digits.variation_transform = Transform2D().scaled(Vector2(1.14, 1))
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	if ResourceLoader.exists(SHEET):
@@ -33,6 +39,11 @@ func client_rect() -> Rect2:
 	var extent := CLIENT_SIZE * minf(size.x / CLIENT_SIZE.x, size.y / CLIENT_SIZE.y)
 	return Rect2((size - extent) * 0.5, extent)
 
+func canvas_origin(offset := Vector2.ZERO, angle := 0.0) -> void:
+	var frame := client_rect()
+	var zoom := frame.size / CLIENT_SIZE
+	draw_set_transform(frame.position + offset * zoom, angle, zoom)
+
 func begin_canvas() -> void:
 	var frame := client_rect()
 	if frame.position.y > 0.5:
@@ -41,12 +52,12 @@ func begin_canvas() -> void:
 	if frame.position.x > 0.5:
 		draw_rect(Rect2(0, 0, frame.position.x, size.y), Color.BLACK)
 		draw_rect(Rect2(frame.end.x, 0, frame.position.x, size.y), Color.BLACK)
-	draw_set_transform(frame.position, 0, frame.size / CLIENT_SIZE)
+	canvas_origin()
 	art("deep_background", 960, 540, 1920, 1080)
 
 func art(key: String, x: float, y: float, w: float, h: float, tint := Color.WHITE) -> void:
 	var src: Rect2 = Regions.REGIONS[key]
-	draw_texture_rect_region(sheet, Rect2(x - w * 0.5, y - h * 0.5, w, h), src, tint)
+	draw_texture_rect_region(sheet, Rect2(x - absf(w) * 0.5, y - h * 0.5, w, h), src, tint)
 
 # Clip both rectangles so partial health retains the original bevel and glow.
 func meter(key: String, x: float, y: float, w: float, h: float, fraction: float,
@@ -85,8 +96,9 @@ func heat_sector(key: String, fraction: float) -> void:
 	draw_polygon(points, PackedColorArray([Color.WHITE]), uv, sheet)
 
 func label(x: float, y: float, text: String, px: int, color := WHITE, font: Font = null,
-		width := 200.0, alignment := HORIZONTAL_ALIGNMENT_CENTER) -> void:
+		width := 440.0, alignment := HORIZONTAL_ALIGNMENT_CENTER) -> void:
 	var face := font if font else regular
-	var at := Vector2(x - width * 0.5, y + (face.get_ascent(px) - face.get_descent(px)) * 0.5)
+	var baseline := (face.get_ascent(px) - face.get_descent(px)) * 0.5
+	var at := Vector2(x - width * 0.5, y + baseline)
 	draw_string(face, at + Vector2(0, 1), text, alignment, width, px, SHADE)
 	draw_string(face, at, text, alignment, width, px, color)

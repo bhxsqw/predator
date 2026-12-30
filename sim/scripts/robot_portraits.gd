@@ -3,13 +3,10 @@ extends RefCounted
 
 const ROLES := ["leg_infantry", "tunnel_infantry", "tunnel_sentry"]
 const NUMBERS := {"leg_infantry": 3, "tunnel_infantry": 4, "tunnel_sentry": 7}
-enum Placement { LOBBY, ROSTER, STATUS }
 static var _textures := {}
 
-static func portrait(team: String, role: String, placement := Placement.LOBBY) -> Texture2D:
-	var sprite := "validate_guard"
-	if role != "tunnel_sentry":
-		sprite = ["validate_infantry", "teammate_avatar_soldier_ul", "statusbar_avatar_infantry"][placement]
+static func portrait(team: String, role: String) -> Texture2D:
+	var sprite := "validate_guard" if role == "tunnel_sentry" else "validate_infantry"
 	var path := "res://assets/operator/%s_%s.png" % [team, sprite]
 	if not _textures.has(path):
 		if ResourceLoader.exists(path):
