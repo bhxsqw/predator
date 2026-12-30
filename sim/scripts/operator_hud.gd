@@ -313,7 +313,7 @@ func _draw_vehicle(r: Node) -> void:
 	if MatchRules.is_team_double_vulnerable(team):
 		notices.append("双倍易伤")
 	if r.crossing_def_timer > 0.0:
-		notices.append("跨越防御 +50%" if r.active_crossing_types.size() >= 2 else "跨越防御 +25%")
+		notices.append("跨越防御 +%d%% %ds" % [50 if r.active_crossing_types.size() >= 2 else 25, ceili(r.crossing_def_timer)])
 	if r.tunnel_cooling_timer > 0:
 		notices.append("隧道冷却 %ds" % ceili(r.tunnel_cooling_timer))
 	if not r.first_person:

@@ -212,6 +212,8 @@ func reset_match() -> void:
 
 func register_robot(robot: Node) -> void:
 	robots[robot.robot_id] = robot
+	robot.cards = robot.TerrainCards.new()
+	robot.clear_crossings()
 
 func unregister_robot(robot_id: String) -> void:
 	robots.erase(robot_id)
@@ -542,6 +544,20 @@ func _step_radar_and_info_wave(delta: float) -> void:
 			ts["info_wave_snapshot"] = {}
 
 # === Official RMUC 2027 V1.0.0 Zone & Fortress Buff Queries ===
+func on_other_card(robot: Node, p: Vector3) -> bool:
+	# An intervening card invalidates a crossing, even if its bonus is disabled.
+	for blue in [false, true]:
+		var q := GameConfig.Field.side(Vector2(p.x, p.y), blue)
+		if q.distance_to(GameConfig.Field.BASE) <= 2.3 or q.distance_to(GameConfig.Field.FORT) <= 1.28:
+			return true
+		if q.distance_to(GameConfig.Field.VANTAGE) <= 1.65 or q.distance_to(GameConfig.Field.OUTPOST) <= 1.45:
+			return true
+		if GameConfig.Field.touches_assembly(q, Vector2.ZERO, false):
+			return true
+		if robot.global_position.distance_to(GameConfig.get_node_godot_pos("B_SUPPLY" if blue else "R_SUPPLY")) <= 2.4:
+			return true
+	return false
+
 func is_fortress_active(team: String) -> bool:
 	## Official Sec 5.6.4.9: Fortress buff activates when own Outpost Territory is NOT controlled by own team.
 	var own_out_tid := team + "_outpost"

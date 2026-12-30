@@ -64,6 +64,8 @@ var _heat_tick_accum: float = 0.0
 var overheat_active: bool = false
 
 # Crossing buffs (RMUC 2027 Sec 5.6.4.5 Combo 50% defense)
+const TerrainCards = preload("res://scripts/terrain_cards.gd")
+var cards := TerrainCards.new()
 var tunnel_cooling_timer: float = 0.0
 var crossing_def_timer: float = 0.0
 var active_crossing_types: Dictionary = {}
@@ -2137,6 +2139,7 @@ func _step_remote(delta: float) -> void:
 	# heading after physics has reset the interpolated visual transform.
 	if MatchRules.is_authority():
 		chassis_visual.rotation.y = net_target_chassis_yaw
+		_check_tunnel_buff_crossing()
 		return
 	global_position = global_position.lerp(net_target_pos, minf(1.0, delta * 18.0))
 	chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, net_target_chassis_yaw, minf(1.0, delta * 18.0))
@@ -2514,6 +2517,7 @@ func eject_from_match() -> void:
 	_power_off()
 
 func _power_off() -> void:
+	clear_crossings()
 	is_alive = false
 	weakened = false
 	dead_elapsed = 0.0
@@ -2666,22 +2670,40 @@ func _effective_speed() -> float:
 	spd *= _leg_spin_down_speed_mult()
 	return spd
 
+func clear_crossings() -> void:
+	cards.interrupt()
+	active_crossing_types.clear()
+	tunnel_cooling_timer = 0.0
+	crossing_def_timer = 0.0
+
+func reward_first_card(kind: String) -> void:
+	if not cards.first_rewards.has(kind):
+		cards.first_rewards[kind] = true
+		grant_xp(300.0)
+
 func _check_tunnel_buff_crossing() -> void:
-	# Detect tunnel passage -> grant 1.5x cooling (120s) for tunnel cars or 25% vault def (30s) for wheel-leg
-	var rm := GameConfig.godot_to_rm(global_position)
-	var near_tunnel := GameConfig.Field.in_portal(Vector2(rm.x, rm.y))
-	if near_tunnel:
-		if bool(spec["can_crawl_tunnel"]):
-			# Official RMUC 2027 FAQ: crawling tunnel grants 120s cooling ONLY, ZERO defense buff!
-			tunnel_cooling_timer = 120.0
-		elif not is_on_floor():
-			active_crossing_types["vault_tunnel"] = true
-			crossing_def_timer = 30.0
-	# Highland crossing buff (on central highland z >= 0.32)
-	if rm.z >= 0.32 and rm.x > 10.3 and rm.x < 17.7 and rm.y > 3.6 and rm.y < 11.4:
-		if not active_crossing_types.has("highland"):
-			active_crossing_types["highland"] = true
-			crossing_def_timer = maxf(crossing_def_timer, 30.0)
+	if not MatchRules.is_authority():
+		return
+	if not is_alive or weakened:
+		cards.interrupt()
+		return
+	var p := GameConfig.godot_to_rm(global_position)
+	var card := TerrainCards.detect(p)
+	if card.is_empty() and MatchRules.on_other_card(self, p):
+		card = "other"
+	var kind := cards.sample(card, MatchRules.elapsed_s)
+	if kind.is_empty():
+		return
+	reward_first_card("tunnel" if kind.ends_with("tunnel") else kind)
+	# FAQ 41, 46, 72. The cooling buff counts for the combo but never
+	# contributes its 120 seconds to the independent defense timer.
+	if kind == "crawl_tunnel":
+		tunnel_cooling_timer = 120.0
+	else:
+		crossing_def_timer = maxf(crossing_def_timer, 5.0 if kind == "highway" else 30.0)
+		active_crossing_types[kind] = true
+	if crossing_def_timer > 0.0 and tunnel_cooling_timer > 0.0:
+		active_crossing_types["crawl_tunnel"] = true
 
 func _friendly_callsign() -> String:
 	var side_cn := "红" if team == "red" else "蓝"
@@ -2754,6 +2776,8 @@ func serialize_state() -> Dictionary:
 	}
 	# Leave room for the live rune and referee data. Missing counters
 	# are reset to zero on every snapshot, including a completed delivery.
+	if crossing_def_timer > 0.0 or tunnel_cooling_timer > 0.0:
+		state["terrain"] = [crossing_def_timer, tunnel_cooling_timer, active_crossing_types.keys()]
 	if ammo_delivery_s > 0.0:
 		state["delivery"] = ammo_delivery_s
 	if remote_heal_cd > 0.0:
@@ -2787,6 +2811,12 @@ func apply_network_state(d: Dictionary) -> void:
 	buyback_gun_lock_timer = float(d.get("bb_lock", buyback_gun_lock_timer))
 	level = int(d.get("level", level))
 	ammo_delivery_s = float(d.get("delivery", 0.0))
+	var terrain: Array = d.get("terrain", [0.0, 0.0, []])
+	crossing_def_timer = terrain[0]
+	tunnel_cooling_timer = terrain[1]
+	active_crossing_types.clear()
+	for kind in terrain[2]:
+		active_crossing_types[kind] = true
 	remote_heal_cd = float(d.get("heal_cd", 0.0))
 	remote_heal_uses = int(d.get("heals", 0))
 	time_since_combat = float(d.get("peace", time_since_combat))
