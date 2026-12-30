@@ -59,6 +59,7 @@ var tactic_ctrl: Control
 var status: Control
 var reticle_ctrl: Control
 var death_ctrl: Control
+var penalty_ctrl: Control
 var toast_ctrl: Control
 var help_panel: Control
 var minimap_ctrl: Control
@@ -124,6 +125,8 @@ func _ready() -> void:
 	reticle_ctrl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	death_ctrl = _control("DeathBanner", Vector2(0.5, 0.5), Rect2(-295, -142, 590, 284), _draw_death_banner)
 	toast_ctrl = _control("EconToast", Vector2(0.5, 0), Rect2(-250, 114, 500, 40), _draw_toast)
+	penalty_ctrl = _control("Referee", Vector2.ZERO, Rect2(), _draw_penalty)
+	penalty_ctrl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	get_viewport().size_changed.connect(_layout)
 	_layout()
 	MatchRules.hit_event.connect(_on_hit_event)
@@ -239,6 +242,7 @@ func _process(delta: float) -> void:
 		_previous_stats = stats
 		status.queue_redraw()
 	death_ctrl.queue_redraw()
+	penalty_ctrl.queue_redraw()
 	reticle_ctrl.queue_redraw()
 	minimap_ctrl.queue_redraw()
 
@@ -569,6 +573,35 @@ func _draw_field() -> void:
 		var pos := origin + Vector2(MAP_SIZE.x * edge, 0)
 		map_background.draw_line(pos, pos + Vector2(0, MAP_SIZE.y), RED if edge == 0 else BLUE, 2.5)
 
+func _draw_penalty() -> void:
+	if is_ob_mode or not is_instance_valid(controlled_robot) or MatchRules.match_finished:
+		return
+	var penalty = controlled_robot.penalty
+	var size := penalty_ctrl.size
+	var middle := size.y * 0.5
+	if penalty.ejected or penalty.screen_s > 0.0:
+		# Draw above the reticle, video and minimap, including on a LAN client.
+		penalty_ctrl.draw_rect(Rect2(Vector2.ZERO, size), Color("080f18"))
+		var title := "红牌罚下" if penalty.ejected else "黄牌判罚  ·  图传暂停"
+		var detail := "本局无法复活" if penalty.ejected else "%.1f 秒后恢复图传" % penalty.screen_s
+		if not penalty.ejected and penalty.next_card_s >= 0.0:
+			detail = "累计黄牌 %d/3    %.1f 秒后再次判罚" % [penalty.yellow_cards, penalty.next_card_s]
+		if penalty.ejected and not NetworkManager.is_lan_active:
+			detail += "    [Tab] 切换队友"
+		_center(penalty_ctrl, 0, middle - 15, size.x, title, 26, RED if penalty.ejected else HEAT, true)
+		_center(penalty_ctrl, 0, middle + 24, size.x, detail, 17, TEXT)
+		if penalty.next_card_s >= 0.0:
+			_center(penalty_ctrl, 0, middle + 60, size.x, "请立即驶离对方装配区", 16, HEAT)
+		return
+	if penalty.chassis_s <= 0.0 and penalty.next_card_s < 0.0:
+		return
+	var message := "对方装配区，请驶离    %.1f 秒后黄牌" % penalty.next_card_s
+	if penalty.chassis_s > 0.0:
+		message = "黄牌判罚    哨兵底盘断电 %.1f 秒" % penalty.chassis_s
+	var box := Rect2((size.x - 360) * 0.5, 162, 360, 40)
+	penalty_ctrl.draw_style_box(_solid_panel_style, box)
+	_center(penalty_ctrl, box.position.x, box.position.y + 26, box.size.x, message, 17, HEAT, true)
+
 func _draw_death_banner() -> void:
 	if MatchRules.match_finished:
 		var box := Rect2(Vector2.ZERO, death_ctrl.size)
@@ -611,6 +644,8 @@ func _draw_death_banner() -> void:
 	if is_ob_mode or not is_instance_valid(controlled_robot):
 		return
 	var r: Node = controlled_robot
+	if r.penalty.ejected:
+		return
 	if not r.is_alive:
 		var dbox := Rect2(35, 62, 520, 154)
 		death_ctrl.draw_style_box(_solid_panel_style, dbox)

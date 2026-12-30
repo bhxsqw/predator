@@ -183,6 +183,8 @@ var aim_camera: Camera3D
 var nav_agent: NavigationAgent3D
 var hp_label_3d: Label3D
 var spec: Dictionary = {}
+var chassis_half_size: Vector2
+var penalty := preload("res://scripts/assembly_penalty.gd").new()
 
 func _ready() -> void:
 	set_process(false)
@@ -203,7 +205,7 @@ func _ready() -> void:
 		apply_infantry_level_stats(false)
 	hp = max_hp
 	ammo = int(spec["initial_ammo"])
-	configure_chassis(self, spec)
+	chassis_half_size = configure_chassis(self, spec)
 	_build_visual_and_cameras()
 	if is_instance_valid(chassis_visual):
 		chassis_visual.rotation.y = gimbal_yaw
@@ -211,14 +213,14 @@ func _ready() -> void:
 	ai_last_pos = global_position
 	_ai_prev_pos = global_position
 
-static func configure_chassis(body: CharacterBody3D, dimensions: Dictionary) -> void:
+static func configure_chassis(body: CharacterBody3D, dimensions: Dictionary) -> Vector2:
 	body.floor_max_angle = deg_to_rad(34.0)
 	body.floor_snap_length = 0.12
 	body.wall_min_slide_angle = 0.0
 	body.safe_margin = 0.012
 	body.collision_layer = 2
-	# Arena, robots and tech core barriers. Only tunnel cars use cliff guardrails.
-	body.collision_mask = 1 | 2 | 32
+	# Both assembly ramps are drivable. Only tunnel cars use cliff guardrails.
+	body.collision_mask = 1 | 2
 	if not dimensions["can_jump"]:
 		body.collision_mask |= 16
 
@@ -231,6 +233,7 @@ static func configure_chassis(body: CharacterBody3D, dimensions: Dictionary) -> 
 	cs.shape = box
 	cs.position.y = box.size.y * 0.5
 	body.add_child(cs)
+	return Vector2(box.size.x, box.size.z) * 0.5
 
 func _build_visual_and_cameras() -> void:
 	var h := float(spec["chassis_height"])
@@ -605,6 +608,8 @@ func _update_timers_and_heat(delta: float) -> void:
 
 	# Official Sec 5.3.2 Respawn handling (4x speed at OWN_SUPPLY or when own base < 4000 HP)
 	if not is_alive:
+		if penalty.ejected:
+			return
 		dead_elapsed += delta
 		var sup_pos := GameConfig.get_node_godot_pos("R_SUPPLY" if team == "red" else "B_SUPPLY")
 		var at_sup := global_position.distance_to(sup_pos) <= 2.4
@@ -742,16 +747,14 @@ func _step_player(delta: float) -> void:
 		var grav := 22.0 if velocity.y > 0.0 else 28.0
 		velocity.y -= grav * delta
 
-	move_and_slide()
-	_enforce_above_walkable_floor()
-	_resolve_realistic_collisions()
+	_drive_chassis()
 	_check_tunnel_buff_crossing()
 
 	if spin_top_enabled:
 		chassis_visual.rotate_y(float(spec["spin_speed"]) * delta)
 
 	# Auto-Aim takeover when holding RMB (external SZU bridge if present, else built-in 3D ballistic tracker!)
-	auto_aim_active = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and (tunnel_fold_state == "normal") and (not weakened) and (buyback_gun_lock_timer <= 0.0)
+	auto_aim_active = penalty.screen_s <= 0.0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and (tunnel_fold_state == "normal") and (not weakened) and (buyback_gun_lock_timer <= 0.0)
 	_player_builtin_aim_locked = false
 	if auto_aim_active and ext_aim_valid:
 		var wn := 22.0
@@ -986,9 +989,7 @@ func _step_rl_ai(delta: float) -> void:
 	else:
 		_try_ai_step_jump(delta, desired_dir, next_pt)
 	var pos_before_move := global_position
-	move_and_slide()
-	_enforce_above_walkable_floor()
-	_resolve_realistic_collisions()
+	_drive_chassis()
 	_ai_prev_pos = pos_before_move
 	_check_tunnel_buff_crossing()
 
@@ -1113,7 +1114,7 @@ func _compute_enemy_standoff_dir() -> Vector3:
 
 func _apply_local_robot_avoidance(base_dir: Vector3) -> Vector3:
 	## Deterministic right-hand tangential separation + RMUC anti-ramming enemy buffer (1.70m enemy, 1.10m ally),
-	## strictly verified with _is_strafe_step_safe so tunnel cars never slip off cliffs or into Tech Core!
+	## verified with _is_strafe_step_safe to avoid cliffs and solid structures.
 	if base_dir.length_squared() < 0.01 or not is_on_floor():
 		return base_dir
 	var avoid_vec := Vector3.ZERO
@@ -1257,6 +1258,16 @@ func _is_standing_on_robot() -> bool:
 		if collider is CharacterBody3D and collider != self and col.get_normal().y > 0.45:
 			return true
 	return false
+
+func _drive_chassis() -> void:
+	# A sentry yellow card cuts drive power, leaving gravity and the turret active.
+	if penalty.chassis_s > 0.0:
+		velocity.x = 0.0
+		velocity.z = 0.0
+		spin_top_enabled = false
+	move_and_slide()
+	_enforce_above_walkable_floor()
+	_resolve_realistic_collisions()
 
 func _enforce_above_walkable_floor() -> void:
 	## Anti-floor-clipping guard for hollow ConcavePolygonShape3D raised decks (0.20m Trapezoid/Highway, 0.30m Highland):
@@ -1547,7 +1558,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	return _player_aim_fire_window_ok
 
 func _is_strafe_step_safe(dir_xz: Vector3) -> bool:
-	## Verify 0.55m ahead has no cliff drop and no wall/guardrail/Tech Core barrier,
+	## Verify 0.55m ahead has no cliff drop and no wall or guardrail,
 	## while allowing smooth 12–23 deg ramps (where 0.55m horizontal spans up to 0.24m vertical)!
 	var space := get_world_3d().direct_space_state
 	if space == null or dir_xz.length_squared() < 0.01:
@@ -2089,6 +2100,10 @@ func _has_los(target_pos: Vector3) -> bool:
 	return space.intersect_ray(q).is_empty()
 
 func _step_remote(delta: float) -> void:
+	# The server already applied this peer's transform in NetworkManager.
+	# Blending it back towards spawn would reset legitimate pad entries.
+	if MatchRules.is_authority():
+		return
 	global_position = global_position.lerp(net_target_pos, minf(1.0, delta * 18.0))
 	chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, net_target_chassis_yaw, minf(1.0, delta * 18.0))
 	gimbal_yaw = lerp_angle(gimbal_yaw, net_target_gimbal_yaw, minf(1.0, delta * 22.0))
@@ -2456,36 +2471,49 @@ func apply_damage(raw_dmg: float) -> void:
 		_hit_flinch_pitch = clampf(_hit_flinch_pitch + randf_range(-0.032, 0.032), -0.055, 0.055)
 		_hit_flinch_roll = clampf(_hit_flinch_roll + randf_range(-0.032, 0.032), -0.055, 0.055)
 	if hp <= 0.0:
-		is_alive = false
-		weakened = false
-		dead_elapsed = 0.0
-		buyback_gun_lock_timer = 0.0
+		_power_off()
+
+func eject_from_match() -> void:
+	hp = 0.0
+	_power_off()
+
+func _power_off() -> void:
+	is_alive = false
+	weakened = false
+	dead_elapsed = 0.0
+	buyback_gun_lock_timer = 0.0
+	penalty.next_card_s = -1.0
+	if penalty.ejected:
+		respawn_timer = 0.0
+	else:
 		var lam := MatchRules.get_logistics_lambda(team)
 		var raw_respawn := 10.0 + MatchRules.elapsed_s / 10.0 + 20.0 * float(buyback_count)
 		respawn_timer = clampf(roundf(raw_respawn / maxf(0.5, lam)), 10.0, 90.0)
-		velocity = Vector3.ZERO
-		auto_aim_active = false
-		ext_aim_valid = false
-		spin_top_enabled = false
-		leg_spin_down_timer = 0.0
-		_leg_was_spinning = false
-		_wheel_was_spinning = false
-		_wheel_spin_exit_timer = 0.0
-		_ai_unstuck_timer = 0.0
-		_ai_unstuck_dir = Vector3.ZERO
-		ai_aim_locked = false
-		_ai_locked_enemy_id = ""
-		_ai_last_aim_slot_sig = ""
-		_ai_smooth_cmd_inited = false
-		_ai_close_defense_latch = false
-		_set_dead_collision(true)
-		if native_accel != null:
-			native_accel.reset_ai_slot(ai_aim_slot_id)
+	velocity = Vector3.ZERO
+	auto_aim_active = false
+	ext_aim_valid = false
+	spin_top_enabled = false
+	leg_spin_down_timer = 0.0
+	_leg_was_spinning = false
+	_wheel_was_spinning = false
+	_wheel_spin_exit_timer = 0.0
+	_ai_unstuck_timer = 0.0
+	_ai_unstuck_dir = Vector3.ZERO
+	ai_aim_locked = false
+	_ai_locked_enemy_id = ""
+	_ai_last_aim_slot_sig = ""
+	_ai_smooth_cmd_inited = false
+	_ai_close_defense_latch = false
+	_set_dead_collision(true)
+	if native_accel != null:
+		native_accel.reset_ai_slot(ai_aim_slot_id)
 
 func respawn_now(is_buyback: bool = false) -> void:
 	_respawn_in_place(is_buyback)
 
 func _respawn_in_place(is_buyback: bool = false) -> void:
+	if penalty.ejected:
+		return
 	## Official RMUC 2027 Sec 5.3.2:
 	## - Free respawn: IN-PLACE at 10% HP in Weakened state (30s invuln, gun locked, 0.72x speed; cure at Supply/Base/friendly Outpost!)
 	## - Gold buyback: IN-PLACE at 100% HP, NO Weakened, 3s invuln, 4s 1.35x speed boost!
@@ -2638,6 +2666,8 @@ func _update_hp_label() -> void:
 	if not is_alive:
 		hp_label_3d.modulate = Color(0.56, 0.60, 0.65, 0.88)
 		var off_txt := "%s · 已下电 (%.0fs)" % [_friendly_callsign(), ceil(maxf(0.0, respawn_timer))]
+		if penalty.ejected:
+			off_txt = "%s · 红牌罚下" % _friendly_callsign()
 		if off_txt != _last_hp_label_text:
 			_last_hp_label_text = off_txt
 			hp_label_3d.text = off_txt
@@ -2659,7 +2689,7 @@ func _update_hp_label() -> void:
 		hp_label_3d.text = next_txt
 
 func serialize_state() -> Dictionary:
-	return {
+	var state := {
 		"id": robot_id,
 		"team": team,
 		"archetype": archetype,
@@ -2678,22 +2708,39 @@ func serialize_state() -> Dictionary:
 		"level": level,
 		"stance": stance,
 	}
+	if penalty.yellow_cards or penalty.next_card_s >= 0.0 or penalty.screen_s > 0.0:
+		state["penalty"] = penalty.snapshot()
+	if not is_alive:
+		state["respawn"] = respawn_timer
+	return state
 
 func apply_network_state(d: Dictionary) -> void:
+	# Apply the same referee state to locally controlled and remote robots,
+	# including the first snapshot received when joining a running match.
+	var was_alive := is_alive
+	penalty.restore(d.get("penalty", []))
+	respawn_timer = float(d.get("respawn", 0.0))
 	var p: Array = d.get("pos", [0.0, 0.0, 0.0])
 	net_target_pos = Vector3(float(p[0]), float(p[1]), float(p[2]))
-	net_target_chassis_yaw = float(d.get("cy", 0.0))
-	net_target_gimbal_yaw = float(d.get("gy", 0.0))
-	net_target_gimbal_pitch = float(d.get("gp", 0.0))
 	hp = float(d.get("hp", hp))
 	max_hp = float(d.get("max_hp", max_hp))
-	heat = float(d.get("heat", heat))
 	ammo = int(d.get("ammo", ammo))
 	is_alive = bool(d.get("alive", true))
 	weakened = bool(d.get("weakened", false))
 	invuln_timer = float(d.get("invuln", invuln_timer))
 	buyback_gun_lock_timer = float(d.get("bb_lock", buyback_gun_lock_timer))
 	level = int(d.get("level", level))
+	if was_alive != is_alive:
+		_set_dead_collision(not is_alive)
+	if was_alive != is_alive or penalty.chassis_s > 0.0:
+		global_position = net_target_pos
+		velocity = Vector3.ZERO
+	if control_mode == "player":
+		return
+	net_target_chassis_yaw = float(d.get("cy", 0.0))
+	net_target_gimbal_yaw = float(d.get("gy", 0.0))
+	net_target_gimbal_pitch = float(d.get("gp", 0.0))
+	heat = float(d.get("heat", heat))
 	stance = str(d.get("stance", stance))
 
 func _make_mat(col: Color, roughness: float = 0.7) -> StandardMaterial3D:

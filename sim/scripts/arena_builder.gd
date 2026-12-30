@@ -127,16 +127,15 @@ func build_arena() -> void:
 		MatchRules.bases[team] = bases[team]
 	_build_central_highland_solid_core(geo)
 	_build_tunnel_cliff_guardrails(geo)
-	_build_tech_core_nav_exclusion(geo)
 	if DisplayServer.get_name() != "headless":
 		_build_node_debug_overlay()
 
 	# Retain the 250 mm soffits and 200 mm steps through rasterization.
-	# agent_max_climb = 0.045 (< 50mm highland curb) + geometry_collision_mask = 1|16|32 ensures
-	# Layer-1 wheeled/tunnel NavMesh never steps off highland curbs or into Tech Core forbidden zone!
+	# Follow the CAD ramps up to both assembly pads. Only the central
+	# equipment and real steps block travel there.
 	var nav_mesh := NavigationMesh.new()
 	nav_mesh.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
-	nav_mesh.geometry_collision_mask = 1 | 16 | 32
+	nav_mesh.geometry_collision_mask = 1 | 16
 	nav_mesh.cell_size = 0.05
 	nav_mesh.cell_height = 0.025
 	nav_mesh.agent_radius = 0.25
@@ -304,32 +303,6 @@ func _build_tunnel_cliff_guardrails(parent: Node3D) -> void:
 			var cs := CollisionShape3D.new()
 			cs.shape = shape
 			body.add_child(cs)
-	parent.add_child(body)
-
-func _build_tech_core_nav_exclusion(parent: Node3D) -> void:
-	## Hard-block the restricted Heavy-only Tech Core Assembly Island (0.55m central platform) in BOTH NavMesh AND physics!
-	## Uses collision_layer=32 (all non-heavy robots include bit 32 in collision_mask; bullets & LOS on Layer 1 pass freely).
-	## Expanded +0.12m outward from (14.0, 7.5) and raised to z=1.85m so neither strafing nor wheel-leg jumping can enter!
-	var center := Vector2(14.0, 7.5)
-	var poly := [
-		Vector2(12.00, 7.16), Vector2(11.97, 8.75), Vector2(12.95, 9.72), Vector2(14.82, 9.14),
-		Vector2(16.00, 7.84), Vector2(16.03, 6.25), Vector2(15.05, 5.28), Vector2(13.18, 5.86),
-	]
-	var pts := PackedVector3Array()
-	for p: Vector2 in poly:
-		var dir := (p - center).normalized()
-		var p_pad := p + dir * 0.12
-		pts.append(GameConfig.rm_to_godot(p_pad.x, p_pad.y, 0.25))
-		pts.append(GameConfig.rm_to_godot(p_pad.x, p_pad.y, 1.85))
-	var shape := ConvexPolygonShape3D.new()
-	shape.points = pts
-	var body := StaticBody3D.new()
-	body.name = "TechCoreRestrictedNavBlocker"
-	body.collision_layer = 32
-	body.collision_mask = 0
-	var cs := CollisionShape3D.new()
-	cs.shape = shape
-	body.add_child(cs)
 	parent.add_child(body)
 
 func _make_emissive_mat(col: Color, energy: float = 2.0) -> StandardMaterial3D:

@@ -70,7 +70,7 @@ func _physics_process(delta: float) -> void:
 		for r in MatchRules.get_all_robots():
 			if is_instance_valid(r):
 				robots_data.append(r.serialize_state())
-		var m_data := MatchRules.serialize_match_state()
+		var m_data := MatchRules.serialize_match_state(true)
 		var frame := Snapshot.encode(robots_data, m_data)
 		if not frame.is_empty():
 			rpc("client_sync_snapshot", frame)
@@ -101,7 +101,8 @@ func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy:
 	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
 		var r: Node = MatchRules.robots[robot_id]
 		if r.peer_owner_id == multiplayer.get_remote_sender_id() and r.is_alive:
-			r.global_position = pos
+			if r.penalty.chassis_s <= 0.0:
+				r.global_position = pos
 			if is_instance_valid(r.chassis_visual):
 				r.chassis_visual.rotation.y = cy
 			r.gimbal_yaw = gy

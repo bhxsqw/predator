@@ -388,32 +388,7 @@ func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
 				_select_local_robot(r)
 				hud_node.controlled_robot = r
 				aim_bridge.set_target_robot(r)
-		else:
-			var r: Node = MatchRules.robots[rid]
-			if r.control_mode != "player":
-				r.apply_network_state(rd)
-			else:
-				var was_alive: bool = r.is_alive
-				r.hp = float(rd.get("hp", r.hp))
-				r.max_hp = float(rd.get("max_hp", r.max_hp))
-				r.is_alive = bool(rd.get("alive", r.is_alive))
-				r.weakened = bool(rd.get("weakened", r.weakened))
-				r.invuln_timer = float(rd.get("invuln", r.invuln_timer))
-				r.buyback_gun_lock_timer = float(rd.get("bb_lock", r.buyback_gun_lock_timer))
-				r.level = int(rd.get("level", r.level))
-				r.ammo = int(rd.get("ammo", r.ammo))
-				if was_alive and not r.is_alive:
-					var lam_c := MatchRules.get_logistics_lambda(r.team)
-					var raw_rc := 10.0 + MatchRules.elapsed_s / 10.0 + 20.0 * float(r.buyback_count)
-					r.respawn_timer = clampf(roundf(raw_rc / maxf(0.5, lam_c)), 10.0, 90.0)
-					r._set_dead_collision(true)
-				elif not was_alive and r.is_alive:
-					var rp: Array = rd.get("pos", [r.global_position.x, r.global_position.y, r.global_position.z])
-					r.global_position = Vector3(float(rp[0]), float(rp[1]), float(rp[2]))
-					r.velocity = Vector3.ZERO
-					r.respawn_timer = 0.0
-					r._set_dead_collision(false)
-					r.visible = true
+		MatchRules.robots[rid].apply_network_state(rd)
 
 	for rid in MatchRules.robots.keys():
 		if not seen.has(rid):
