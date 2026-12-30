@@ -208,7 +208,12 @@ func check_four() -> void:
 	jump.pressed = false
 	Input.parse_input_event(jump)
 	Input.flush_buffered_events()
-	expect(four.velocity.y > 0.0 and not four.stand_high, "#4 failed to jump")
+	expect(four.is_on_floor() and four.stand_lift < 0.95 and not four.stand_high, "#4 failed to preload the legs")
+	for i in roundi(0.35 * Engine.physics_ticks_per_second):
+		await get_tree().physics_frame
+		if not four.is_on_floor():
+			break
+	expect(not four.is_on_floor() and four.velocity.y > 0.0 and not four.stand_high, "#4 failed to jump")
 	four.set_player_spin(true)
 	expect(not four.spin_top_enabled, "#4 can spin while airborne")
 	four.set_player_spin(false)

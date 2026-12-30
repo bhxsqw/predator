@@ -116,6 +116,12 @@ func _check_vehicle(car, i: int) -> void:
 		print(car.robot_id, " folded ", snappedf(top * 1000, 0.01), " mm")
 	else:
 		check(absf(body.position.y - 0.19267128) < 0.00001, "Hip above the lower stop")
+		var rear_lamp := false
+		for point in body.mesh.surface_get_arrays(body.get_meta("accent_surface_idx"))[Mesh.ARRAY_VERTEX]:
+			if point.y > 0.06 and absf(point.x) < 0.08:
+				check(point.z > 0.18, "Rear lamp must face chassis +Z")
+				rear_lamp = true
+		check(rear_lamp, "Rear light bar missing")
 		_check_linkage(car, body)
 		for lean in [-0.13, 0.13, 0.0]:
 			car.chassis_visual.rotation.x = lean
@@ -163,12 +169,31 @@ func _check_leg_jump(car, replica) -> void:
 		await get_tree().physics_frame
 		_check_low_legs(car)
 	check(car.is_on_floor(), "Leg car failed to reach the ground")
+	var cues: Array[AudioStream] = []
+	var capture := func(child: Node) -> void:
+		if child is AudioStreamPlayer:
+			cues.append(child.stream)
+	car.child_entered_tree.connect(capture)
+	car.cam_fpv.current = true
+	var enabled := AppSettings.leg_sounds
+	AppSettings.leg_sounds = false
+	car._play_leg_sound(ROBOT_SCRIPT.LEG_CONTACT, 1.0, 1.0)
+	check(cues.is_empty(), "Muted suspension played a sound")
+	AppSettings.leg_sounds = enabled
 	var start_y: float = car.position.y
 	replica.position = car.position
 	car._jump_buffer_timer = 0.1
 	var longest := 0.0
+	var dip := 0.0
+	var command: float = car.gimbal_pitch
+	var down := 0.0
+	var up := 0.0
+	var airborne := false
 	var landed := false
-	for tick in 65:
+	var impact_down := 0.0
+	var impact_up := 0.0
+	for tick in 100:
+		var previous_y: float = car.position.y
 		await get_tree().physics_frame
 		if tick % 4 == 0:
 			replica.apply_network_state(car.serialize_state())
@@ -177,20 +202,53 @@ func _check_leg_jump(car, replica) -> void:
 		var body: Node3D = car.cad_rig.yaw.get_parent()
 		var length := -body.to_local(car.cad_rig.wheels[0].global_position).y
 		longest = maxf(longest, length)
-		check(length <= 0.32715, "Jump exceeds the calf stop")
-		if not car.is_on_floor() and car.velocity.y > 2.0:
-			var rise: float = car.position.y - start_y
-			check(absf(length - minf(0.13267128 + rise, 0.327138)) < 0.0001, "Tire slipped during push")
-		if car.velocity.y <= 0.0:
-			_check_low_legs(car)
-		check(replica.cad_rig.wheels[0].global_position.y > start_y + 0.059, "Remote wheel below ground")
-		if tick == 8:
+		check(length >= 0.13266 and length <= 0.32715, "Jump exceeds the calf stop")
+		check(absf(length - (0.13267128 + car.leg_lift * 0.19446672)) < 0.0001, "Linkage differs from physical extension")
+		for wheel in car.cad_rig.wheels:
+			check(absf(wheel.global_position.y - car.position.y - 0.060) < 0.00035, "Tire slipped off collision plane")
+		car._render_player_pose(0.5)
+		var axle_y := lerpf(previous_y, car.position.y, 0.5) + 0.060
+		check(absf(car.cad_rig.wheels[0].global_position.y - axle_y) < 0.00035, "Tire slipped between physics ticks")
+		car._render_player_pose(1.0)
+		check(replica.cad_rig.wheels[0].global_position.y >= replica.position.y + 0.059, "Remote tire below collision plane")
+		check(replica.position.y > start_y - 0.012, "Remote car below ground")
+		if tick == 19:
 			check(replica.leg_lift > 0.4, "Remote jump pose missing")
-		if car.is_on_floor():
-			landed = longest > 0.327
-			_check_low_legs(replica)
+		check(car.cam_fpv.global_basis.is_equal_approx(car.gimbal_pitch_node.global_basis), "Sight separated from the gun")
+		var sight: float = car.gimbal_pitch_node.rotation.x - command
+		check(is_equal_approx(car.transmitted_pitch(), car.gimbal_pitch_node.rotation.x), "Remote pitch mismatch")
+		if not airborne:
+			down = minf(down, sight)
+			if down < deg_to_rad(-2.0):
+				up = maxf(up, sight)
+			if not car.is_on_floor():
+				airborne = true
+		elif car.is_on_floor():
+			landed = true
+			dip = maxf(dip, -car.chassis_visual.rotation.x)
+			impact_down = minf(impact_down, sight)
+			if impact_down < deg_to_rad(-2.5):
+				impact_up = maxf(impact_up, sight)
 	car.set_physics_process(false)
-	check(landed and car.is_on_floor(), "Expected a complete jump and landing")
+	car.child_entered_tree.disconnect(capture)
+	var expected := [ROBOT_SCRIPT.LEG_MOTOR, ROBOT_SCRIPT.LEG_STOP, ROBOT_SCRIPT.LEG_CONTACT, ROBOT_SCRIPT.LEG_STOP]
+	check(cues == (expected if enabled else []), "Expected one motor, launch, tire contact and suspension stop in order")
+	# --fixed-fps can advance a whole jump before the mixer drains one clip.
+	var deadline := Time.get_ticks_msec() + 1500
+	while not car.find_children("*", "AudioStreamPlayer", false, false).is_empty() and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	check(car.find_children("*", "AudioStreamPlayer", false, false).is_empty(), "One-shot sound players did not release")
+	_check_low_legs(car)
+	_check_low_legs(replica)
+	check(landed and longest > 0.327 and car.is_on_floor(), "Expected a complete jump and landing")
+	check(up > deg_to_rad(2.0), "Jump sight did not dip then rise")
+	check(car.gimbal_pitch == command and absf(car.gimbal_pitch_node.rotation.x - command) < deg_to_rad(0.15), "Jump left a pitch offset")
+	check(impact_up > deg_to_rad(2.0), "Sight did not follow compression and recovery")
+	check(dip > deg_to_rad(4.5) and dip < deg_to_rad(7.5), "Landing pitch outside the balancing range")
+	check(absf(car.chassis_visual.rotation.x) < deg_to_rad(0.15), "Landing pitch did not settle")
+	print("Takeoff sight %.2f to %.2f degrees" % [rad_to_deg(down), rad_to_deg(up)])
+	print("Landing sight %.2f to %.2f degrees" % [rad_to_deg(impact_down), rad_to_deg(impact_up)])
+	print("Landing pitch %.2f degrees, settled to %.2f" % [rad_to_deg(dip), rad_to_deg(car.chassis_visual.rotation.x)])
 	print("Vertical hip-to-axle span: 132.67 mm -> %.2f mm -> 132.67 mm" % (longest * 1000.0))
 
 func _check_armor_faces(car, body: MeshInstance3D) -> void:

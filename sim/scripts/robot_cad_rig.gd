@@ -154,10 +154,20 @@ func _set_legs(lift: float) -> void:
 		_joints[j].basis = rotation
 		_joints[LEG_JOINTS.size() + j].basis = rotation
 
+func pose_legs(lift: float) -> void:
+	# May also be called between ticks. Redrawing the linkage must not add
+	# another rotation to the wheel encoders.
+	if wheels.is_empty():
+		return
+	_set_legs(clampf(lift, 0.0, 1.0))
+	for i in 2:
+		var spin := Basis(Vector3.RIGHT, _wheel_phase[i] - _calf_angle)
+		wheels[i].basis = spin if i == 0 else spin * Basis(Vector3.BACK, PI)
+
 func update_drive(chassis: Node3D, velocity: Vector3, delta: float, lift := 0.0, stand := 0.0) -> void:
 	if leg:
-		# The controller origin follows the floor when standing and the body
-		# during a jump. Lean around the axle at the current standing height.
+		# Pivot about the axle. For the manual drive, the origin tracks the
+		# tire contact plane through both the stroke and the airborne phase.
 		var axle := LEG_AXLE - Vector3.UP * (LEG_TRAVEL * stand)
 		chassis.position = Basis(Vector3.UP, chassis.rotation.y) * LEG_AXLE - chassis.basis * axle
 	if wheels.is_empty():
@@ -166,12 +176,10 @@ func update_drive(chassis: Node3D, velocity: Vector3, delta: float, lift := 0.0,
 	var turn := 0.0 if is_nan(_last_heading) else angle_difference(_last_heading, chassis.rotation.y)
 	_last_heading = chassis.rotation.y
 	if leg:
-		_set_legs(clampf(lift, 0.0, 1.0))
 		for i in 2:
 			var x := -LEG_WHEEL_X if i == 0 else LEG_WHEEL_X
 			_wheel_phase[i] = wrapf(_wheel_phase[i] + (travel.z - turn * x) / LEG_WHEEL_RADIUS, -PI, PI)
-			var spin := Basis(Vector3.RIGHT, _wheel_phase[i] - _calf_angle)
-			wheels[i].basis = spin if i == 0 else spin * Basis(Vector3.BACK, PI)
+		pose_legs(lift)
 	elif travel.length_squared() > 1e-12 or absf(turn) > 0.000001:
 		for i in wheels.size():
 			# These four omni wheels have diagonal local Z axles.

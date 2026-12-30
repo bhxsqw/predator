@@ -111,6 +111,10 @@ func handle_key(e: InputEventKey, r: Node) -> bool:
 			KEY_R:
 				r.toggle_stand()
 				return true
+			KEY_X:
+				if r.cad_rig.leg:
+					r.face_leg_forward()
+					return true
 			KEY_Q, KEY_E:
 				r.set_rune_mode(key == KEY_Q)
 				return true

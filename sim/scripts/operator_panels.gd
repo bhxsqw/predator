@@ -137,7 +137,7 @@ func _draw_help() -> void:
 		art("KeyboardTips-" + item[0], x + item[1] * 0.5, y, item[1], 48)
 		for j in 2:
 			label(x + 203, y + 48 + j * 26, item[2 + j], 16, WHITE, regular, 406, HORIZONTAL_ALIGNMENT_LEFT)
-	label(960, 704, "R  站高 / 降低　站高前进碰阶收腿　Q  打符单发　E  打车连发　左键射击　右键自瞄", 16, WHITE, bold, 840)
+	label(960, 704, "轮腿  X 回正车头　R 站高 / 降低　正向可跳跃和上阶　Q 打符　E 打车　左键射击　右键自瞄", 16, WHITE, bold, 840)
 	label(960, 730, "WASD 移动　1–6 哨兵姿态　V 视角　F3 观战　F8 单机换车", 15, ICE, regular, 840)
 
 func _draw_scores(player: Node, lineups: Dictionary) -> void:
