@@ -202,7 +202,7 @@ func _run() -> void:
 			var in_combat: bool = (r.time_since_combat < 2.2) or (not r._ai_visible_enemies.is_empty())
 			if xz_dist > 0.85 and nav_fin:
 				nav_premature_finishes[r.robot_id] += 1
-			var in_leg_spin: bool = (r.archetype == "leg_infantry" and (r.spin_top_enabled or r.leg_spin_down_timer > 0.0))
+			var in_leg_spin: bool = (r.cad_rig.leg and (r.spin_top_enabled or r.leg_spin_down_timer > 0.0))
 
 			if r._is_on_intermediate_step(GameConfig.godot_to_rm(r.global_position)):
 				mid_step_s[r.robot_id] = float(mid_step_s[r.robot_id]) + sample_dt

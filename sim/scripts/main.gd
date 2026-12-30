@@ -295,7 +295,7 @@ func _restart_current_match() -> void:
 	_on_start_singleplayer()
 
 func _on_start_singleplayer() -> void:
-	var squad := local_room.filled() if custom_game else Roster.definitions({})
+	var squad := local_room.filled() if custom_game else menu.board.quick.filled()
 	if squad.is_empty():
 		return
 	NetworkManager.shutdown()
@@ -304,7 +304,7 @@ func _on_start_singleplayer() -> void:
 
 	var my_team := _selected_team()
 	for slot in squad:
-		var car := _spawn_robot(slot.id, slot.team, slot.kind, "rl_ai", 1, slot.pos)
+		var car := _spawn_robot(slot.id, slot.team, slot.seat, "rl_ai", 1, slot.pos, slot.chassis)
 		car.rl_hit_rate = AppSettings.rl_hit_rate
 		if slot.team == my_team:
 			if custom_game and slot.seat == local_room.driver:
@@ -429,7 +429,7 @@ func _on_room_match_started(assignments: Dictionary, cfg: Dictionary) -> void:
 			elif owner_pid > 1:
 				mode = "remote"
 				peer_id = owner_pid
-			var r := _spawn_robot(slot.id, slot.team, slot.kind, mode, peer_id, slot.pos)
+			var r := _spawn_robot(slot.id, slot.team, slot.seat, mode, peer_id, slot.pos, slot.chassis)
 			r.rl_hit_rate = AppSettings.rl_hit_rate
 			if owner_pid == 1:
 				host_robot = r
@@ -494,7 +494,9 @@ func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
 			var is_mine := (not is_ob_mode) and (owner_id == my_peer or rid.contains("_p%d_" % my_peer))
 			var p: Array = rd["pos"]
 			var mode := "player" if is_mine else "remote"
-			var r := _spawn_robot(rid, str(rd["team"]), str(rd["archetype"]), mode, my_peer if is_mine else maxi(1, owner_id), Vector3(float(p[0]), float(p[1]), float(p[2])))
+			var r := _spawn_robot(rid, str(rd["team"]), str(rd["archetype"]), mode,
+				my_peer if is_mine else maxi(1, owner_id), Vector3(float(p[0]), float(p[1]), float(p[2])),
+				str(rd.get("chassis", "")))
 			if is_mine and controlled_robot == null:
 				_select_local_robot(r)
 				hud_node.controlled_robot = r
@@ -508,12 +510,13 @@ func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
 			if is_instance_valid(r):
 				r.queue_free()
 
-func _spawn_robot(rid: String, team: String, archetype: String, mode: String, owner_peer: int, pos: Vector3) -> CharacterBody3D:
+func _spawn_robot(rid: String, team: String, archetype: String, mode: String, owner_peer: int, pos: Vector3, chassis := "") -> CharacterBody3D:
 	var r := CharacterBody3D.new()
 	r.set_script(ROBOT_SCRIPT)
 	r.robot_id = rid
 	r.team = team
 	r.archetype = archetype
+	r.chassis = chassis
 	r.control_mode = mode
 	r.peer_owner_id = owner_peer
 	r.first_person = AppSettings.default_fpv

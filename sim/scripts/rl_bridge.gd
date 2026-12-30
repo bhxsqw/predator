@@ -216,9 +216,9 @@ func _tick_all_ai_robots() -> void:
 		return _slot_order(a) < _slot_order(b)
 	)
 	for r in ordered:
-		# There is no trained hero policy. Keep custom seats out of the
-		# three fixed ONNX slots instead of sharing the 4th infantry state.
-		if r.archetype in ["hero", "three_tunnel", "three_standard"]:
+		# The trained policies assume each original chassis and its traversal
+		# abilities. Use the built-in controller on custom builds.
+		if r.archetype == "hero" or r.chassis != GameConfig.default_chassis(r.archetype):
 			if r.is_alive:
 				_apply_offline_fallback(r)
 			continue
@@ -272,9 +272,9 @@ func _apply_offline_fallback(r: Node) -> void:
 			r.rl_fire_intent = "combat"
 			return
 		var route: Array
-		if r.archetype in ["tunnel_infantry", "three_tunnel"]:
+		if r.spec.can_crawl_tunnel:
 			route = TUNNEL_INFANTRY_RED if r.team == "red" else TUNNEL_INFANTRY_BLUE
-		elif r.archetype in ["hero", "three_standard"]:
+		elif not r.spec.can_jump:
 			route = ["R_FORTRESS", "R_CENTRAL_BUFF", "B_OUTPOST_SNIPE_W"] if r.team == "red" else ["B_FORTRESS", "B_CENTRAL_BUFF", "R_OUTPOST_SNIPE_E"]
 		else:
 			route = LEG_INFANTRY_RED if r.team == "red" else LEG_INFANTRY_BLUE
@@ -420,6 +420,8 @@ func _apply_rl_action(act: Dictionary) -> void:
 		return
 	var r: Node = MatchRules.robots[rid]
 	if not is_instance_valid(r) or r.control_mode != "rl_ai":
+		return
+	if r.archetype == "hero" or r.chassis != GameConfig.default_chassis(r.archetype):
 		return
 	decisions_received += 1
 	if r.archetype != "tunnel_sentry":

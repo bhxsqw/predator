@@ -52,6 +52,7 @@ func _ready() -> void:
 	AppSettings.enable_auto_aim = false
 	capture = OS.get_cmdline_user_args().has("--capture") and DisplayServer.get_name() != "headless"
 	super()
+	get_window().focus_exited.disconnect(_on_focus_lost)
 	set_process_input(false)
 	print("Results ", OS.get_user_data_dir())
 	await frame("home")
@@ -76,12 +77,25 @@ func _ready() -> void:
 	menu.handle_key(KEY_ENTER)
 	await frame("quick")
 	expect(menu.page == menu.QUICK, "Enter bot match settings")
+	click(menu.board._cards[1])
+	var low_portrait := menu.board._cards[1]._image
+	click(menu.board._chassis_tabs[0])
+	expect(menu.board._cards[1]._image != low_portrait, "4 portrait follows chassis")
+	expect(menu.board.quick.driver == "tunnel_infantry", "4 keeps its seat")
+	await frame("quick_four")
+	click(menu.board._start)
+	expect(controlled_robot == MatchRules.robots.red_tunnel_1 and controlled_robot.cad_rig.leg, "Drive #4 with legs in quick play")
+	expect(MatchRules.robots.red_leg_1.cad_rig.leg and not MatchRules.robots.blue_tunnel_1.cad_rig.leg, "Quick chassis isolation")
+	await check_four()
+	_return_to_lobby()
+	menu.navigate(menu.QUICK)
 	menu.handle_key(KEY_ESCAPE)
 	menu.handle_key(KEY_DOWN)
 	menu.handle_key(KEY_ENTER)
 	expect(menu.page == menu.CUSTOM, "Keyboard room navigation")
 	await frame("room")
-	expect(menu.board._nameplate.text == "轮腿步兵", "Wheel-leg title")
+	expect(menu.board._nameplate.text == "串联腿步兵", "Wheel-leg title")
+	expect(menu.board._cards[1]._image == low_portrait, "Quick build leaked into custom room")
 	expect(menu.board._cards[0].tooltip_text.contains("150 HP") and menu.board._cards[0].tooltip_text.contains("17 mm"), "Infantry card stats")
 	if capture:
 		var preview := menu.board._vehicle
@@ -104,13 +118,28 @@ func _ready() -> void:
 	expect(local_room.driver == "hero", "Arrow wrap to hero")
 	menu.handle_key(KEY_RIGHT)
 	expect(local_room.driver == "leg_infantry", "Cycle back to #3")
-	menu.board._chassis_tabs.pick.buttons[1].pressed.emit()
-	expect(local_room.config.red_chassis == "three_tunnel", "3 chassis tabs")
+	click(menu.board._chassis_tabs[1])
+	expect(local_room.config.red_3_chassis == "tunnel", "3 chassis tabs")
 	expect(menu.board._nameplate.text == "低姿步兵", "Title follows chassis selection")
+	click(menu.board._cards[1])
+	click(menu.board._chassis_tabs[0])
+	expect(local_room.config.red_4_chassis == "leg" and local_room.config.red_3_chassis == "tunnel", "Independent infantry")
+	expect(menu.board._nameplate.text == "串联腿步兵" and menu.board._vehicle.badge == "04", "4 leg preview")
+	await frame("four")
+	click(menu.board._cards[2])
+	click(menu.board._chassis_tabs[0])
+	expect(local_room.config.red_7_chassis == "leg" and menu.board._nameplate.text == "哨兵", "7 leg selection")
+	await frame("seven")
 	click(menu.board._teams.blue)
 	click(menu.board._cards[3])
+	click(menu.board._chassis_tabs[0])
+	expect(local_room.config.blue_1_chassis == "leg", "1 leg selection")
 	expect(menu.board._cards[3].selected and local_room.driver == "hero", "Direct hero pick")
 	menu.board._edit.pressed.emit()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	click(menu.board._slot_chassis["blue:tunnel_infantry"])
+	expect(local_room.config.blue_4_chassis == "standard" and local_room.driver == "hero", "Edit AI chassis independently")
 	menu.board._slots["red:tunnel_infantry"].pressed.emit()
 	expect(local_room.mode("red", "tunnel_infantry") == "off", "Toggle AI")
 	await frame("lineup")
@@ -123,7 +152,9 @@ func _ready() -> void:
 	expect(menu.board._nameplate.text == "英雄" and menu.board._cards[3].tooltip_text.contains("42 mm"), "Hero name and caliber")
 	click(menu.board._start)
 	expect(controlled_robot == MatchRules.robots.get("blue_hero") and is_instance_valid(controlled_robot), "Launch as hero")
-	expect(MatchRules.robots.red_leg_1.archetype == "three_tunnel", "Chosen chassis")
+	expect(controlled_robot.cad_rig.leg and controlled_robot.shot_heat() == 100, "Hero changed class with chassis")
+	expect(MatchRules.robots.red_leg_1.chassis == "tunnel" and MatchRules.robots.red_sentry.cad_rig.leg, "Chosen chassis")
+	expect(MatchRules.robots.blue_tunnel_1.chassis == "standard", "Lineup chassis reached match")
 	await get_tree().process_frame
 	_return_to_lobby()
 	menu.navigate(menu.LAN)
@@ -152,3 +183,36 @@ func _ready() -> void:
 	expect(menu.page == menu.HOME, "Help must return home")
 	print("Lobby tests ", "FAILED" if failed else "PASSED")
 	get_tree().quit(1 if failed else 0)
+
+func check_four() -> void:
+	var four: Node = controlled_robot
+	expect(four.armor_plates[0].get_meta("glyph") == "4", "Wrong armor on #4")
+	for i in 60:
+		await get_tree().physics_frame
+		if four.is_on_floor():
+			break
+	var stand := InputEventKey.new()
+	stand.keycode = KEY_R
+	stand.pressed = true
+	controls.handle_key(stand, four)
+	for i in 35:
+		await get_tree().physics_frame
+	expect(four.stand_high and four.stand_lift > 0.95, "#4 failed to stand")
+	var jump := InputEventKey.new()
+	jump.keycode = KEY_SPACE
+	jump.pressed = true
+	Input.parse_input_event(jump)
+	Input.flush_buffered_events()
+	for i in 5:
+		await get_tree().physics_frame
+	jump.pressed = false
+	Input.parse_input_event(jump)
+	Input.flush_buffered_events()
+	expect(four.velocity.y > 0.0 and not four.stand_high, "#4 failed to jump")
+	four.set_player_spin(true)
+	expect(not four.spin_top_enabled, "#4 can spin while airborne")
+	four.set_player_spin(false)
+	_restart_current_match()
+	await get_tree().physics_frame
+	await get_tree().process_frame
+	expect(controlled_robot == MatchRules.robots.red_tunnel_1 and controlled_robot.cad_rig.leg, "Restart lost #4 or its chassis")

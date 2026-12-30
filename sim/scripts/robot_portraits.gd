@@ -1,9 +1,8 @@
 extends RefCounted
-## 3 and 4 share the client's infantry artwork. Their chassis and numbers differ.
+## 3 and 4 share the client's infantry artwork regardless of their chassis.
 
 const ROLES := ["leg_infantry", "tunnel_infantry", "tunnel_sentry"]
-const NUMBERS := {"leg_infantry": 3, "tunnel_infantry": 4, "tunnel_sentry": 7,
-	"three_standard": 3, "three_tunnel": 3, "hero": 1}
+const NUMBERS := {"leg_infantry": 3, "tunnel_infantry": 4, "tunnel_sentry": 7, "hero": 1}
 static var _textures := {}
 
 static func portrait(team: String, role: String) -> Texture2D:

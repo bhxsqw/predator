@@ -138,6 +138,16 @@ func request_select_seat(team: String, role: String) -> void:
 	else:
 		rpc_id(1, "server_select_seat", team, role)
 
+func request_chassis(team: String, seat: String, chassis: String) -> void:
+	if not is_lan_active or not room_active or match_in_progress:
+		return
+	if team not in Roster.TEAMS or seat not in Roster.SEATS or chassis not in GameConfig.CHASSIS:
+		return
+	if multiplayer.is_server():
+		request_update_room_config({Roster.chassis_key(team, seat): chassis})
+	else:
+		rpc_id(1, "server_select_chassis", team, seat, chassis)
+
 func request_update_room_config(cfg: Dictionary) -> void:
 	if not is_lan_active or not room_active or match_in_progress or not multiplayer.is_server():
 		return
@@ -145,9 +155,10 @@ func request_update_room_config(cfg: Dictionary) -> void:
 		var hero_key: String = side + "_hero"
 		if cfg.has(hero_key) and is_seat_taken(side, "hero") == 0:
 			room_config[hero_key] = bool(cfg[hero_key])
-		var chassis_key: String = side + "_chassis"
-		if cfg.get(chassis_key) in Roster.CHASSIS:
-			room_config[chassis_key] = cfg[chassis_key]
+		for seat in Roster.SEATS:
+			var key := Roster.chassis_key(side, seat)
+			if cfg.get(key) in GameConfig.CHASSIS:
+				room_config[key] = cfg[key]
 	if cfg.has("dart_mode") and str(cfg["dart_mode"]) in ["referee", "auto", "off"]:
 		room_config["dart_mode"] = str(cfg["dart_mode"])
 	if cfg.has("radar_mode") and str(cfg["radar_mode"]) in ["referee", "auto", "off"]:
@@ -278,6 +289,15 @@ func server_select_seat(team: String, role: String) -> void:
 		return
 	var sender := multiplayer.get_remote_sender_id()
 	_apply_seat_selection(sender, team, role)
+
+@rpc("any_peer", "reliable")
+func server_select_chassis(team: String, seat: String, chassis: String) -> void:
+	if not multiplayer.is_server():
+		return
+	# Recheck ownership on arrival, including requests queued before a seat change.
+	var member: Dictionary = room_members.get(multiplayer.get_remote_sender_id(), {})
+	if member.get("team") == team and member.get("role") == seat:
+		request_chassis(team, seat, chassis)
 
 @rpc("authority", "reliable")
 func client_room_state(members: Dictionary, cfg: Dictionary, in_progress: bool) -> void:

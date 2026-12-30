@@ -38,7 +38,7 @@ func setup(i: int, title_font: Font, number_font: Font, small := false) -> void:
 	button_down.connect(queue_redraw)
 	button_up.connect(queue_redraw)
 
-func show_slot(side: String, kind: String, title: String, status: String, chosen: bool, inactive: bool, locked: bool, tint: Color) -> void:
+func show_slot(side: String, chassis: String, title: String, status: String, chosen: bool, inactive: bool, locked: bool, tint: Color) -> void:
 	_label = title
 	_status = status
 	_tint = tint
@@ -47,8 +47,10 @@ func show_slot(side: String, kind: String, title: String, status: String, chosen
 	disabled = locked
 	mouse_default_cursor_shape = CURSOR_ARROW if locked else CURSOR_POINTING_HAND
 	var key := side + str(Roster.NUMBERS[index])
-	if index == 0 and kind != "leg_infantry":
+	if index == 0 and chassis != "leg":
 		key += "w"
+	elif index != 0 and chassis == "leg":
+		key += "leg"
 	if not _portraits.has(key):
 		var path := "res://assets/lobby/" + key + ".webp"
 		if ResourceLoader.exists(path):

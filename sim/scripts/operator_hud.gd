@@ -306,6 +306,7 @@ func _draw_vehicle(r: Node) -> void:
 	art(prefix + "id_border", 99.8, 965, 64, 64)
 	label(99.8, 965, str(Portraits.NUMBERS[r.archetype]), 24, WHITE, digits)
 	_draw_modules(r)
+	var notices := PackedStringArray()
 	if sentry:
 		var budgets: Dictionary = r.enh_budgets
 		var mode: String = r.STANCE_CN.get(r.stance, r.stance)
@@ -315,10 +316,12 @@ func _draw_vehicle(r: Node) -> void:
 			mode += " %.1fs" % r.stance_cd
 		label(350, 873, "%s    机 %.0f    攻 %.0f    防 %.0f    备弹 %d" % [
 			mode, budgets.enh_mobile, budgets.enh_attack, budgets.enh_defense, r.sentry_free_ammo_bank], 15, ICE, bold, 390)
-	elif r.cad_rig.leg:
+	if r.cad_rig.leg:
 		var pose := "收腿上阶" if r.climbing_step() else ("站高" if r.stand_high else "低姿")
-		label(276, 873, "R  " + pose, 16, GOLD if r.stand_high or r.climbing_step() else ICE, bold)
-	var notices := PackedStringArray()
+		if not sentry:
+			label(276, 873, "R  " + pose, 16, GOLD if r.stand_high or r.climbing_step() else ICE, bold)
+		elif r.stand_high or r.climbing_step():
+			notices.append(pose)
 	if r.permanent_gun_lock:
 		notices.append("本局发射机构锁定")
 	elif r.buyback_gun_lock_timer > 0:
@@ -479,7 +482,7 @@ func refresh_inputs() -> void:
 	keys.clear()
 	if player.spin_top_enabled:
 		keys.append("Shift")
-	var leg_locked: bool = player.spin_top_enabled and player.archetype == "leg_infantry"
+	var leg_locked: bool = player.spin_top_enabled and player.cad_rig.leg
 	for key in DRIVE_KEYS:
 		if leg_locked and key in [KEY_W, KEY_A, KEY_S, KEY_D]:
 			continue

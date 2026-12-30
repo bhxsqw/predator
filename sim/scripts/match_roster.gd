@@ -1,12 +1,9 @@
 extends RefCounted
-## Lobby seat IDs stay stable when a different chassis is fitted. The actual
-## archetype travels in each robot snapshot, independently of seat ownership.
+## The original seat IDs stay stable even when several robots use the same chassis.
 const TEAMS := ["red", "blue"]
 const SEATS := ["leg_infantry", "tunnel_infantry", "tunnel_sentry", "hero"]
 const NUMBERS := [3, 4, 7, 1]
 const NAMES := ["步兵", "步兵", "哨兵", "英雄"]
-const CHASSIS := ["leg_infantry", "three_tunnel", "three_standard"]
-const TYPES := ["轮腿", "低姿四轮", "常规四轮"]
 const SUFFIX := ["leg_1", "tunnel_1", "sentry", "hero"]
 const OFFSETS := [Vector3(1.6, 0.15, -1.1), Vector3(1.6, 0.15, 1.1),
 	Vector3(0.7, 0.15, -0.6), Vector3(1.65, 0.15, 0.0)]
@@ -29,9 +26,12 @@ func reset() -> void:
 static func enabled(cfg: Dictionary, side: String, seat: String) -> bool:
 	return seat in SEATS and (seat != "hero" or cfg.get(side + "_hero", false))
 
-static func chassis(cfg: Dictionary, side: String) -> String:
-	var kind := str(cfg.get(side + "_chassis", CHASSIS[0]))
-	return kind if kind in CHASSIS else CHASSIS[0]
+static func chassis_key(side: String, seat: String) -> String:
+	return "%s_%d_chassis" % [side, NUMBERS[SEATS.find(seat)]]
+
+static func chassis(cfg: Dictionary, side: String, seat: String) -> String:
+	var choice := str(cfg.get(chassis_key(side, seat), ""))
+	return choice if choice in GameConfig.CHASSIS else GameConfig.default_chassis(seat)
 
 static func definitions(cfg: Dictionary) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
@@ -47,7 +47,7 @@ static func definitions(cfg: Dictionary) -> Array[Dictionary]:
 				offset = Vector3(-offset.x, offset.y, -offset.z)
 			result.append({"id": side + "_" + SUFFIX[index], "team": side, "seat": seat,
 				"key": side + ":" + seat, "pos": GameConfig.get_node_godot_pos(node) + offset,
-				"kind": chassis(cfg, side) if index == 0 else seat})
+				"chassis": chassis(cfg, side, seat)})
 	return result
 
 func mode(side: String, seat: String) -> String:

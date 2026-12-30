@@ -5,14 +5,7 @@ const Roster = preload("res://scripts/match_roster.gd")
 const Card = preload("res://scripts/lobby_card.gd")
 const Showcase = preload("res://scripts/lobby_showcase.gd")
 const RULES := ["referee", "auto", "off"]
-const TITLES := {
-	"leg_infantry": "轮腿步兵",
-	"three_tunnel": "低姿步兵",
-	"three_standard": "四轮步兵",
-	"tunnel_infantry": "低姿步兵",
-	"tunnel_sentry": "哨兵",
-	"hero": "英雄"
-}
+const INFANTRY_NAMES := {"leg": "串联腿", "tunnel": "低姿", "standard": "四轮"}
 const TEAM_NAMES := {"red": "红方", "blue": "蓝方"}
 
 var host: Node
@@ -39,7 +32,8 @@ var _counts := {}
 var _cards: Array[Card] = []
 var _slots := {}
 var _views := {}
-var _chassis_tabs := {}
+var _chassis_tabs: Array[Button] = []
+var _slot_chassis := {}
 var _vehicle: Showcase
 var _nameplate: Label
 var _start: Button
@@ -116,8 +110,8 @@ func _build_selector() -> void:
 	var details := _column(stage, 22)
 	_fixed(details, 258)
 	details.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_nameplate = _heading(details, "", 48)
-	_build_chassis(details, "pick")
+	_nameplate = _heading(details, "", 45)
+	_build_chassis(details)
 	_vehicle = Showcase.new()
 	stage.add_child(_vehicle)
 	_vehicle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -148,16 +142,14 @@ func _build_selector() -> void:
 	_fixed(_start, 226)
 	_start.pressed.connect(launch)
 
-func _build_chassis(parent: Control, section: String) -> void:
+func _build_chassis(parent: Control) -> void:
 	var tabs := _row(parent, 4)
-	var buttons := []
-	for i in Roster.TYPES.size():
-		var b := _button(tabs, Roster.TYPES[i], "", "seg", 35)
+	for chassis in GameConfig.CHASSIS:
+		var b := _button(tabs, GameConfig.CHASSIS_NAMES[chassis], "", "seg", 35)
 		b.add_theme_font_override("font", _bold)
 		b.add_theme_font_size_override("font_size", 14)
-		b.pressed.connect(_chassis.bind(i, section))
-		buttons.append(b)
-	_chassis_tabs[section] = {"tabs": tabs, "buttons": buttons}
+		b.pressed.connect(_pick_chassis.bind(chassis))
+		_chassis_tabs.append(b)
 
 func _build_lineup() -> void:
 	var info := _row(_lineup)
@@ -168,19 +160,23 @@ func _build_lineup() -> void:
 	_fixed(_addresses, 184)
 	for team in Roster.TEAMS:
 		_space(_lineup, 16)
-		var side_header := _row(_lineup, 6)
-		_label(side_header, TEAM_NAMES[team], 19, _tint(team), _bold)
-		_stretch(side_header)
-		_label(side_header, "03  底盘  ", 14, MUTED)
-		_build_chassis(side_header, team)
+		_label(_lineup, TEAM_NAMES[team], 19, _tint(team), _bold)
 		_space(_lineup, 13)
 		var slots := _row(_lineup, 12)
 		for i in Roster.SEATS.size():
+			var key: String = team + ":" + Roster.SEATS[i]
+			var cell := _column(slots, 4)
+			cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			var card := Card.new()
 			card.setup(i, _bold, _display, true)
 			card.pressed.connect(_toggle_slot.bind(team, i))
-			slots.add_child(card)
-			_slots[team + ":" + Roster.SEATS[i]] = card
+			cell.add_child(card)
+			_slots[key] = card
+			var swap := _button(cell, "", "M4 8h16l-4-4M20 16H4l4 4", "seg", 32)
+			swap.icon_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			swap.add_theme_font_size_override("font_size", 14)
+			swap.pressed.connect(_cycle_chassis.bind(team, Roster.SEATS[i]))
+			_slot_chassis[key] = swap
 	_space(_lineup, 21)
 	_divider(_lineup)
 	_tools = _row(_lineup, 10)
@@ -287,12 +283,23 @@ func _view_changed(active: bool, role: String) -> void:
 func _rule(index: int, key: String) -> void:
 	NetworkManager.request_update_room_config({key: RULES[index]})
 
-func _chassis(index: int, section: String) -> void:
-	var key := (_side if section == "pick" else section) + "_chassis"
+func _can_change_chassis(team: String, seat: String) -> bool:
+	return not online or _server or (_owner == team and _role == seat)
+
+func _pick_chassis(chassis: String) -> void:
+	_set_chassis(_side, Roster.SEATS[_index], chassis)
+
+func _cycle_chassis(team: String, seat: String) -> void:
+	var current := GameConfig.CHASSIS.find(Roster.chassis(_config, team, seat))
+	_set_chassis(team, seat, GameConfig.CHASSIS[(current + 1) % GameConfig.CHASSIS.size()])
+
+func _set_chassis(team: String, seat: String, chassis: String) -> void:
+	if not _can_change_chassis(team, seat) or chassis == Roster.chassis(_config, team, seat):
+		return
 	if online:
-		NetworkManager.request_update_room_config({key: Roster.CHASSIS[index]})
+		NetworkManager.request_chassis(team, seat, chassis)
 	else:
-		_local.config[key] = Roster.CHASSIS[index]
+		_local.config[Roster.chassis_key(team, seat)] = chassis
 		_refresh_local()
 
 func _toggle_slot(team: String, index: int) -> void:
@@ -438,17 +445,6 @@ func _refresh() -> void:
 			_summary.text = "已选  %s %02d    " % [TEAM_NAMES[_owner], Roster.NUMBERS[Roster.SEATS.find(_role)]]
 		elif _server:
 			_summary.text = "房主    "
-	for key in _chassis_tabs:
-		var team: String = _side if key == "pick" else key
-		var current := Roster.CHASSIS.find(Roster.chassis(_config, team))
-		var buttons: Array = _chassis_tabs[key].buttons
-		for i in buttons.size():
-			var chosen := current == i
-			var style := _box(Color("29445a") if chosen else Color("122231"), Color("91c7df") if chosen else LINE, 2, 7)
-			for state in ["normal", "disabled"]:
-				buttons[i].add_theme_stylebox_override(state, style)
-			buttons[i].add_theme_color_override("font_color", ICE if chosen else MUTED)
-			buttons[i].disabled = online and not _server
 	var empty: bool = int(_counts.red.text) + int(_counts.blue.text) == 0
 	_start.disabled = empty or (online and (not _server or _role.is_empty()))
 	_start.text = "开始对战"
@@ -461,13 +457,13 @@ func _refresh() -> void:
 	elif _role == "ob":
 		_start.text = "开始观战"
 	if _selector.visible:
-		_describe(fast)
+		_describe()
 
 func _update_slot(team: String, i: int, fast: bool) -> int:
 	var seat: String = Roster.SEATS[i]
 	var key := team + ":" + seat
 	var selected := _owner == team and _role == seat
-	var kind := Roster.chassis(_config, team) if i == 0 else seat
+	var chassis := Roster.chassis(_config, team, seat)
 	var enabled := Roster.enabled(_config, team, seat)
 	var occupied := _players.has(key)
 	var active := (occupied or (enabled and _fill.button_pressed)) if online else _local.mode(team, seat) != "off"
@@ -480,23 +476,34 @@ func _update_slot(team: String, i: int, fast: bool) -> int:
 		elif not active:
 			status = "空位"
 	var blocked := (not _server or i != 3 or occupied) if online else selected
-	_slots[key].show_slot(team, kind, status, "", selected, not active, blocked, _tint(team))
+	_slots[key].show_slot(team, chassis, status, "", selected, not active, blocked, _tint(team))
+	var swap: Button = _slot_chassis[key]
+	swap.text = GameConfig.CHASSIS_NAMES[chassis]
+	swap.disabled = not _can_change_chassis(team, seat)
 	if team == _side:
 		var disabled := online and ((occupied and not selected) or (not enabled and not _server) or _role == "")
 		var note := status if online and (occupied or disabled) else ""
 		_cards[i].visible = not fast or i < 3
-		var short_title: String = TITLES[kind].trim_suffix("步兵")
-		_cards[i].show_slot(team, kind, short_title, note, selected, disabled, disabled, _tint(team))
-		var hp := int(GameConfig.vehicle_spec(kind).max_hp)
+		var short_title: String = INFANTRY_NAMES[chassis] if i < 2 else Roster.NAMES[i]
+		_cards[i].show_slot(team, chassis, short_title, note, selected, disabled, disabled, _tint(team))
+		var hp := int(GameConfig.vehicle_spec(seat, chassis).max_hp)
 		_cards[i].tooltip_text = "%d HP    /    %d mm" % [hp, 42 if seat == "hero" else 17]
 	return int(active)
 
-func _describe(fast: bool) -> void:
+func _describe() -> void:
 	var seat: String = Roster.SEATS[_index]
-	var kind := Roster.chassis(_config, _side) if _index == 0 else seat
+	var chassis := Roster.chassis(_config, _side, seat)
 	var no: int = Roster.NUMBERS[_index]
 	var tint := _tint(_side)
-	_nameplate.text = TITLES[kind]
-	_chassis_tabs.pick.tabs.visible = not fast and _index == 0 and (not online or _server)
+	_nameplate.text = INFANTRY_NAMES[chassis] + "步兵" if _index < 2 else Roster.NAMES[_index]
+	for i in _chassis_tabs.size():
+		var button := _chassis_tabs[i]
+		var chosen: bool = chassis == GameConfig.CHASSIS[i]
+		var style := _box(Color("29445a") if chosen else Color("122231"), Color("91c7df") if chosen else LINE, 2, 7)
+		for state in ["normal", "disabled"]:
+			button.add_theme_stylebox_override(state, style)
+		button.add_theme_color_override("font_color", ICE if chosen else MUTED)
+		button.add_theme_color_override("font_disabled_color", ICE if chosen else DIM)
+		button.disabled = not _can_change_chassis(_side, seat)
 	if root.is_visible_in_tree():
-		_vehicle.display(_side, kind, no, tint)
+		_vehicle.display(_side, seat, chassis, no, tint)

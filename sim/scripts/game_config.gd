@@ -102,26 +102,44 @@ const STANCES := {
 	"enh_defense": {"speed_mult": 0.62, "speed_mult_decayed": 0.62, "cooling_mult": 0.333, "cooling_mult_decayed": 0.333, "def_bonus": 0.99, "def_bonus_decayed": 0.99, "vuln": 0.0, "enhanced": true},
 }
 
-# Room-only variants share the four-wheel assembly and retain the seat's glyph.
-# The practice hero starts with its launcher installed. This is a training
-# preset, independent of the tech-core installation sequence in the league.
-func vehicle_spec(kind: String) -> Dictionary:
-	var wheel: Dictionary = ARCHETYPES.tunnel_infantry
-	match kind:
-		"three_tunnel":
-			return wheel.merged({"label": "3号低姿四轮", "armor_glyph": "3"}, true)
-		"three_standard":
-			return wheel.merged({"label": "3号常规四轮", "armor_glyph": "3", "base_speed": 2.0,
-				"chassis_config": "standard", "can_crawl_tunnel": false, "chassis_height": 0.34}, true)
-		"hero":
-			var heavy: Dictionary = rules_data.robot_classes.heavy
-			return wheel.merged({"label": "1号英雄", "robot_class": "heavy", "armor_glyph": "1",
-				"chassis_config": "standard", "can_crawl_tunnel": false, "chassis_height": 0.34,
-				"base_speed": heavy.speed_mps, "max_hp": heavy.max_hp, "heat_limit": 200.0,
-				"cooling_rate": 40.0, "fire_interval": 1.0 / float(heavy.ammo_per_s),
-				"bullet_speed": 16.0, "bullet_damage": float(heavy.dps_robot) / float(heavy.ammo_per_s),
-				"structure_damage": float(heavy.dps_structure) / float(heavy.ammo_per_s)}, true)
-	return ARCHETYPES.get(kind, wheel)
+const CHASSIS := ["leg", "tunnel", "standard"]
+const CHASSIS_NAMES := {"leg": "串联腿", "tunnel": "低姿四轮", "standard": "常规四轮"}
+
+func default_chassis(seat: String) -> String:
+	if seat == "hero":
+		return "standard"
+	return ARCHETYPES.get(seat, ARCHETYPES.tunnel_infantry).chassis_config
+
+# Seat identity owns the armor, weapon and class. Only the selected chassis
+# supplies the mesh, collision shape and traversal abilities.
+func vehicle_spec(seat: String, chassis := "") -> Dictionary:
+	var base: Dictionary = ARCHETYPES.get(seat, ARCHETYPES.tunnel_infantry)
+	if chassis not in CHASSIS:
+		chassis = default_chassis(seat)
+	if seat != "hero" and base.chassis_config == chassis:
+		return base
+	var spec := base.duplicate()
+	var drive: Dictionary = ARCHETYPES.leg_infantry if chassis == "leg" else ARCHETYPES.tunnel_infantry
+	for key in ["visual_model", "chassis_width", "chassis_length", "can_jump", "jump_velocity"]:
+		spec[key] = drive[key]
+	spec.chassis_config = chassis
+	spec.chassis_height = 0.34 if chassis == "standard" else drive.chassis_height
+	spec.can_crawl_tunnel = chassis == "tunnel"
+	if seat == "hero":
+		# Training preset with the 42 mm launcher already installed.
+		var heavy: Dictionary = rules_data.robot_classes.heavy
+		spec.merge({"label": "1号英雄", "robot_class": "heavy", "armor_glyph": "1",
+			"base_speed": heavy.speed_mps, "max_hp": heavy.max_hp, "heat_limit": 200.0,
+			"cooling_rate": 40.0, "fire_interval": 1.0 / float(heavy.ammo_per_s),
+			"bullet_speed": 16.0, "bullet_damage": float(heavy.dps_robot) / float(heavy.ammo_per_s),
+			"structure_damage": float(heavy.dps_structure) / float(heavy.ammo_per_s)}, true)
+	elif seat == "tunnel_sentry":
+		spec.label = "7号哨兵"
+	else:
+		spec.label = "%s号%s" % [spec.armor_glyph, CHASSIS_NAMES[chassis]]
+		spec.base_speed = 2.0 if chassis == "standard" else drive.base_speed
+		spec.spin_speed = drive.spin_speed
+	return spec
 
 func _ready() -> void:
 	_load_json_configs()

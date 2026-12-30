@@ -1,8 +1,6 @@
 extends CharacterBody3D
-## Unified RMUC 2027 Robot Controller supporting:
-## - tunnel_sentry (low-profile < 260mm, 6 stances, RL/Player)
-## - tunnel_infantry (low-profile < 260mm, crossing buffs)
-## - leg_infantry (wheel-leg with deterministic jump over 200mm/400mm steps & tunnel vaults)
+## The archetype identifies a numbered seat. Driving and animations follow
+## the installed chassis, including when the two infantry share a model.
 
 const PROJECTILE_SCRIPT = preload("res://scripts/projectile.gd")
 const Ballistics = preload("res://scripts/pellet_physics.gd")
@@ -14,6 +12,7 @@ const MANUAL_MIN_PITCH := deg_to_rad(-44.0)
 @export var robot_id: String = "red_infantry_1"
 @export var team: String = "red"
 @export var archetype: String = "tunnel_infantry"
+var chassis := ""
 @export var control_mode: String = "player" # "player", "rl_ai", "remote"
 @export var peer_owner_id: int = 1
 
@@ -222,7 +221,8 @@ func _ready() -> void:
 	name = robot_id
 	ai_aim_slot_id = _next_ai_slot_id
 	_next_ai_slot_id += 1
-	spec = GameConfig.vehicle_spec(archetype)
+	spec = GameConfig.vehicle_spec(archetype, chassis)
+	chassis = spec.chassis_config
 	base_speed_lv1 = float(spec["base_speed"])
 	if archetype in ["tunnel_sentry", "hero"]:
 		level = 10 if archetype == "tunnel_sentry" else 1
@@ -513,7 +513,7 @@ func _update_visual_physics_fx(delta: float) -> void:
 	if is_instance_valid(chassis_visual):
 		# 0. Realistic Chassis Heading Alignment (fixes wheel-leg sideways jumping & adds chassis-follow-gimbal!)
 		if not spin_top_enabled and control_mode != "remote" and penalty.chassis_s <= 0.0:
-			if archetype == "leg_infantry":
+			if cad_rig.leg:
 				# Non-holonomic 2-wheel balancing robot: wheels MUST stay perpendicular to travel/jump direction!
 				# Picks closer of forward or reverse heading so it drives & jumps straight-on without 180 deg flips.
 				if horiz_vel.length_squared() > 0.03:
@@ -537,7 +537,7 @@ func _update_visual_physics_fx(delta: float) -> void:
 		var c_right := Vector3(c_basis.x.x, 0.0, c_basis.x.z).normalized()
 
 		# 1. Realistic Inverted-Pendulum LQR Pitch Lean (wheel-leg) / Spring-Damped Suspension Pitch, Roll & Vertical Bounce!
-		var is_leg_r := (archetype == "leg_infantry")
+		var is_leg_r := cad_rig.leg
 		var max_tilt := deg_to_rad(7.5 if is_leg_r else 2.2)
 		var fwd_acc := clampf(horiz_acc.dot(c_fwd), -14.0, 14.0)
 		# Balancing wheel-leg leans FORWARD (-x) when accelerating and BACK (+x) when braking!
@@ -710,7 +710,7 @@ func set_player_spin(pressed: bool) -> void:
 
 func _update_player_spin() -> void:
 	spin_top_enabled = _spin_held and tunnel_fold_state == "normal" and penalty.chassis_s <= 0.0
-	if archetype != "leg_infantry":
+	if not cad_rig.leg:
 		return
 	# Shift takes priority over locomotion on the ground. Re-engaging the
 	# motors cancels braking, but leaving spin still limits speed and jumps.
@@ -768,7 +768,7 @@ func _drive_player(delta: float) -> void:
 
 	var speed := _effective_speed()
 	var move_dir := Vector3.ZERO
-	var leg_spin_locked := (archetype == "leg_infantry" and spin_top_enabled)
+	var leg_spin_locked := (cad_rig.leg and spin_top_enabled)
 	if not leg_spin_locked and want_move:
 		move_in = move_in.normalized()
 		var fwd := Vector3(-sin(gimbal_yaw), 0.0, -cos(gimbal_yaw))
@@ -792,7 +792,7 @@ func _drive_player(delta: float) -> void:
 	velocity.z = lerpf(velocity.z, target_vz, minf(1.0, delta * accel_rate))
 
 	var standing_on_robot := _is_standing_on_robot()
-	var leg_jump_locked := leg_spin_locked or (archetype == "leg_infantry" and leg_spin_down_timer > 0.0) or _landing_jump_lock > 0.0 or standing_on_robot
+	var leg_jump_locked := leg_spin_locked or (cad_rig.leg and leg_spin_down_timer > 0.0) or _landing_jump_lock > 0.0 or standing_on_robot
 	var can_takeoff := (is_on_floor() and get_floor_normal().y >= 0.90) or _coyote_timer > 0.0
 	if not leg_jump_locked and bool(spec["can_jump"]) and (want_jump or _jump_buffer_timer > 0.0) and can_takeoff and jump_cd <= 0.0:
 		_begin_jump(float(spec["jump_velocity"]), 0.65)
@@ -893,11 +893,11 @@ func _step_rl_ai(delta: float) -> void:
 	var truly_arrived := has_target and (not on_mid_step) and target_xz_dist <= 0.65 and target_dy <= 0.14
 
 	# Spin-top state & Wheel-Leg 1.20s mechanical spin-down lockout:
-	# - 2-wheel-leg (leg_infantry): spins ONLY while stationary & dueling on floor; leaving spin starts 1.20s lockout!
-	# - 4-wheel (tunnel_sentry / tunnel_infantry): moves, chases, retreats AND shoots while spinning!
+	# - 2-wheel-leg: spins ONLY while stationary & dueling on floor; leaving spin starts 1.20s lockout!
+	# - 4-wheel: moves, chases, retreats AND shoots while spinning!
 	var in_active_duel := (not _ai_visible_enemies.is_empty() and _ai_closest_enemy_dist <= 5.2) or (time_since_combat < 2.2)
 	var leg_holding_spin := false
-	if archetype == "leg_infantry":
+	if cad_rig.leg:
 		if leg_spin_down_timer > 0.0:
 			spin_top_enabled = false
 			_leg_was_spinning = false
@@ -1069,7 +1069,7 @@ func _step_rl_ai(delta: float) -> void:
 	_check_tunnel_buff_crossing()
 
 	# Sustained 0.60s lateral unstuck recovery: runs whenever target is NOT truly arrived (even if NavMesh prematurely finished!)
-	var in_leg_lockout := (archetype == "leg_infantry" and (spin_top_enabled or leg_spin_down_timer > 0.0))
+	var in_leg_lockout := (cad_rig.leg and (spin_top_enabled or leg_spin_down_timer > 0.0))
 	if has_target and not truly_arrived and _ai_vault_timer <= 0.0 and _ai_unstuck_timer <= 0.0 and not in_leg_lockout:
 		ai_stuck_timer += delta
 		if ai_stuck_timer >= 0.75:
@@ -1100,9 +1100,9 @@ func _step_rl_ai(delta: float) -> void:
 		ai_stuck_timer = 0.0
 		ai_last_pos = global_position
 
-	# 4-wheel vehicles (tunnel_sentry / tunnel_infantry): spin during active robot duels/incoming fire or when stationary holding defense!
+	# 4-wheel vehicles: spin during active robot duels/incoming fire or when stationary holding defense!
 	# Never waste 48% linear speed spinning out of combat or shake chassis while sniping an unmanned Outpost!
-	if archetype != "leg_infantry":
+	if not cad_rig.leg:
 		var in_robot_duel := (not _ai_visible_enemies.is_empty() and _ai_closest_enemy_dist <= 7.2) or (recent_dmg_taken_2s > 0.5)
 		var hold_def_spin := (archetype == "tunnel_sentry" and truly_arrived and stance in ["defense", "enh_defense"] and _ai_active_target_kind != "outpost")
 		var want_spin := penalty.chassis_s <= 0.0 and tunnel_fold_state == "normal" and (in_robot_duel or hold_def_spin)
@@ -1151,7 +1151,7 @@ func _can_use_tactical_strafe(_anchor_pos: Vector3) -> bool:
 		if Vector2(global_position.x - fpos.x, global_position.z - fpos.z).length() <= 1.45:
 			return false
 	# Wheel-leg holds stationary spin-top when dueling instead of micro-strafing!
-	if archetype == "leg_infantry":
+	if cad_rig.leg:
 		return false
 	return true
 
@@ -1567,7 +1567,7 @@ func _resolve_robot_collisions() -> void:
 						collider.velocity.z -= away.z * (impulse * 0.5)
 
 func _update_tunnel_fold(delta: float) -> void:
-	## Both Guigui roles use the same 0.28 s fold and release transition.
+	## All low-profile builds use the same 0.28 s fold and release transition.
 	if not bool(spec["can_crawl_tunnel"]):
 		tunnel_fold_state = "normal"
 		tunnel_fold_alpha = 0.0
@@ -2621,7 +2621,7 @@ func _try_ai_step_jump(delta: float, desired_dir: Vector3, next_pt: Vector3) -> 
 	if not bool(spec["can_jump"]) or not has_target or jump_cd > 0.0 or desired_dir.length_squared() < 0.25:
 		_ai_wall_block_time = 0.0
 		return
-	if archetype == "leg_infantry" and (spin_top_enabled or leg_spin_down_timer > 0.0):
+	if cad_rig.leg and (spin_top_enabled or leg_spin_down_timer > 0.0):
 		_ai_wall_block_time = 0.0
 		return
 
@@ -2852,9 +2852,9 @@ func _resolve_nav_target_pos(node_idx: int) -> Vector3:
 	return pos
 
 func _sync_wheel_spin_exit_state() -> void:
-	## 4-wheel chassis (Sentry / Tunnel Infantry): exiting spin-top triggers a brief 0.45s translation speed dip
+	## 4-wheel chassis: exiting spin-top triggers a brief 0.45s translation speed dip
 	## and immediate momentum damping as the swerve/mecanum wheels re-align from rotation to linear translation.
-	if archetype == "leg_infantry":
+	if cad_rig.leg:
 		return
 	if spin_top_enabled:
 		_wheel_was_spinning = true
@@ -2866,7 +2866,7 @@ func _sync_wheel_spin_exit_state() -> void:
 		velocity.z *= 0.62
 
 func _leg_spin_down_speed_mult() -> float:
-	if archetype != "leg_infantry" or leg_spin_down_timer <= 0.0:
+	if not cad_rig.leg or leg_spin_down_timer <= 0.0:
 		return 1.0
 	if leg_spin_down_timer > 0.35:
 		return 0.08
@@ -2900,7 +2900,7 @@ func _effective_speed() -> float:
 			spd *= sqrt(chassis_power_limit() / unboosted)
 	# Realistic 4-wheel spin-top power split: translating while spinning loses ~48% linear speed,
 	# and exiting spin-top causes a brief 0.45s translation dip (0.55x -> 1.0x) while wheels re-align.
-	if archetype != "leg_infantry":
+	if not cad_rig.leg:
 		if spin_top_enabled:
 			spd *= 0.52
 		elif _wheel_spin_exit_timer > 0.0:
@@ -2957,14 +2957,8 @@ func _friendly_callsign() -> String:
 	match archetype:
 		"hero":
 			return "%s1·英雄" % side_cn
-		"three_standard":
-			return "%s3·常规四轮" % side_cn
-		"three_tunnel":
-			return "%s3·低姿四轮" % side_cn
-		"leg_infantry":
-			return "%s3·串联腿" % side_cn
-		"tunnel_infantry":
-			return "%s4·龟龟" % side_cn
+		"leg_infantry", "tunnel_infantry":
+			return "%s%s·%s" % [side_cn, spec.armor_glyph, GameConfig.CHASSIS_NAMES[chassis]]
 		"tunnel_sentry":
 			return "%s7·哨兵" % side_cn
 		_:
@@ -3008,6 +3002,7 @@ func serialize_state() -> Dictionary:
 		"id": robot_id,
 		"team": team,
 		"archetype": archetype,
+		"chassis": chassis,
 		"pos": [global_position.x, global_position.y, global_position.z],
 		"spin": spin_top_enabled,
 		"cy": chassis_visual.rotation.y if is_instance_valid(chassis_visual) else 0.0,

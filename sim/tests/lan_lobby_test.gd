@@ -51,17 +51,25 @@ func _server() -> void:
 		expect(false, "Opening test port")
 		return
 	menu.show_room(true)
-	menu.board._chassis_tabs.pick.buttons[1].pressed.emit()
+	menu.board._chassis_tabs[1].pressed.emit()
 	menu.board.edit_lineup(true)
 	menu.board._slots["blue:hero"].pressed.emit()
 	menu.board.edit_lineup(false)
 	print("Waiting for guest")
+	if not await wait_until(func(): return NetworkManager.room_config.get("blue_4_chassis") == "leg", "Guest changing #4 chassis"):
+		return
+	expect(NetworkManager.is_seat_taken("blue", "tunnel_infantry") != 0, "Guest lost #4")
+	menu.board.launch()
+	expect(MatchRules.robots.blue_tunnel_1.control_mode == "remote" and MatchRules.robots.blue_tunnel_1.cad_rig.leg, "Remote #4")
+	expect(controlled_robot.archetype == "leg_infantry" and controlled_robot.chassis == "tunnel", "Guest changed host chassis")
+	await get_tree().create_timer(1.25).timeout
+	_on_return_to_room()
 	if not await wait_until(func(): return NetworkManager.is_seat_taken("blue", "hero") != 0, "Guest selecting hero"):
 		return
 	expect(menu.board._slots["blue:hero"].disabled, "Occupied hero is locked")
 	menu.board.launch()
 	expect(MatchRules.robots.size() == 7, "Wrong roster size")
-	expect(controlled_robot.archetype == "three_tunnel", "Wrong host chassis")
+	expect(controlled_robot.chassis == "tunnel" and MatchRules.robots.blue_tunnel_1.cad_rig.leg, "Room lost chassis")
 	expect(MatchRules.robots.blue_hero.control_mode == "remote", "Hero owner")
 	await get_tree().create_timer(1.25).timeout
 	_on_return_to_room()
@@ -81,13 +89,26 @@ func _guest() -> void:
 	expect(menu.board._start.disabled and menu.board._cards[0].selected, "Guest start or selection")
 	menu.board.choose_team("red")
 	expect(menu.board._cards[0].disabled, "Host seat should be locked")
+	NetworkManager.request_chassis("red", "leg_infantry", "leg")
 	menu.board.choose_team("blue")
+	menu.board.choose(1)
+	if not await wait_until(func(): return NetworkManager.local_member().get("role") == "tunnel_infantry", "Guest selecting #4"):
+		return
+	expect(not menu.board._chassis_tabs[0].disabled, "Guest cannot change own chassis")
+	menu.board._chassis_tabs[0].pressed.emit()
+	if not await wait_until(func(): return is_instance_valid(controlled_robot), "Receiving #4 snapshot"):
+		return
+	expect(controlled_robot == MatchRules.robots.blue_tunnel_1 and controlled_robot.cad_rig.leg, "Guest driving #4")
+	expect(MatchRules.robots.blue_leg_1.cad_rig.leg and not MatchRules.robots.red_tunnel_1.cad_rig.leg, "Other seats changed")
+	if not await wait_until(func(): return lobby_layer.visible, "Return after #4 match"):
+		return
+	expect(menu.board._cards[1].selected and menu.board._nameplate.text == "串联腿步兵", "Lost #4 selection")
 	menu.board.choose(3)
 	if not await wait_until(func(): return is_instance_valid(controlled_robot), "Receiving match snapshot"):
 		return
 	expect(controlled_robot == MatchRules.robots.get("blue_hero"), "Guest control")
 	expect(controlled_robot.archetype == "hero" and MatchRules.robots.size() == 7, "Hero and AI roster")
-	expect(MatchRules.robots.red_leg_1.archetype == "three_tunnel", "Replicated host chassis")
+	expect(MatchRules.robots.red_leg_1.chassis == "tunnel" and MatchRules.robots.blue_tunnel_1.cad_rig.leg, "Replicated chassis")
 	if not await wait_until(func(): return lobby_layer.visible, "Return to room"):
 		return
 	expect(menu.board._cards[3].selected and MatchRules.robots.is_empty(), "Stale match after return")

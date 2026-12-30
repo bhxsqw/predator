@@ -94,8 +94,8 @@ func _visibility() -> void:
 		if _studio:
 			_studio.render_target_update_mode = SubViewport.UPDATE_DISABLED
 
-func display(side: String, kind: String, number: int, accent: Color, animate := true) -> void:
-	var key := side + kind
+func display(side: String, seat: String, chassis: String, number: int, accent: Color, animate := true) -> void:
+	var key := side + seat + chassis
 	if key == _key:
 		return
 	_key = key
@@ -109,10 +109,10 @@ func display(side: String, kind: String, number: int, accent: Color, animate := 
 	if _model:
 		_model.free()
 	_model = DisplayModel.new()
-	var parts := Models.build_robot_visuals(_model, side, GameConfig.vehicle_spec(kind))
+	var parts := Models.build_robot_visuals(_model, side, GameConfig.vehicle_spec(seat, chassis))
 	_studio.add_child(_model)
-	var leg := kind == "leg_infantry"
 	var rig: Models.CadRig = parts.rig
+	var leg := rig.leg
 	rig.update_drive(parts.chassis_visual, Vector3.ZERO, 0.0)
 	parts.gimbal_yaw_node.rotation.y = deg_to_rad({1: 25, 3: 13, 4: -13, 7: -14}[number])
 	parts.gimbal_pitch_node.rotation.x = deg_to_rad(7.0 if number == 1 else 2.0)
@@ -120,7 +120,7 @@ func display(side: String, kind: String, number: int, accent: Color, animate := 
 	_rim.light_color = tint
 	var target := Vector3.UP * (0.23 if leg else 0.158)
 	var elevation := {1: 0.37, 3: 0.48, 4: 0.66, 7: 0.55}
-	_camera.position = target + Vector3(0.0, elevation[number], 1.29 if leg else 1.43)
+	_camera.position = target + Vector3(0.0, 0.48 if leg else elevation[number], 1.29 if leg else 1.43)
 	_camera.look_at(target)
 	_pose = deg_to_rad({1: -124, 3: -133, 4: 138, 7: -145}[number])
 	_turn(_pose - 0.56 if animate else _pose)
