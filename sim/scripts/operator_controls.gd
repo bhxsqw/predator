@@ -124,9 +124,12 @@ func handle_key(e: InputEventKey, r: Node) -> bool:
 		var action := "remote_heal" if key == KEY_1 else "remote_ammo"
 		if key in [KEY_1, KEY_2] and MatchRules.remote_available(r, action):
 			pending = action
-	elif panel == "supply" and key == KEY_ENTER:
+	elif _matches_launcher(r) and key == KEY_ENTER:
 		_begin_purchase(r)
 	return true
+
+func _matches_launcher(r: Node) -> bool:
+	return panel == ("hero" if r.archetype == "hero" else "supply")
 
 func step_rect(index: int) -> Rect2:
 	var dx := 92 + (index - 4) * 64 if index >= 4 else -284 + index * 64
@@ -137,7 +140,7 @@ func click(pos: Vector2, r: Node) -> void:
 		marker = (pos - MAP.position) / MAP.size
 		marker_text = OS.get_keycode_string(marker_key)
 		marker_until = MatchRules.elapsed_s + 8.0
-	elif panel == "supply":
+	elif _matches_launcher(r):
 		if not pending.is_empty():
 			if YES.has_point(pos):
 				_confirm()

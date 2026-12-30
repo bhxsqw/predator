@@ -1,5 +1,5 @@
 extends Node3D
-## A live 17 mm shot has a single scoring impact. Its reflected ball is
+## A live shot has a single scoring impact. Its reflected ball is
 ## handed to the match's visual batch and can never trigger a second hit.
 const Pellets := preload("res://scripts/pellet_field.gd")
 const Ballistics := preload("res://scripts/pellet_physics.gd")
@@ -11,6 +11,8 @@ var velocity: Vector3 = Vector3.ZERO
 var team: String = "red"
 var shooter_id: String = ""
 var damage: float = 20.0
+var structure_damage := 0.0
+var caliber := 17
 var lifetime: float = 8.0 # Allow a high lob to return to the arena.
 var authoritative: bool = true
 var consumed: bool = false
@@ -41,6 +43,10 @@ func _ready() -> void:
 	_previous_pos = global_position
 	_visual = MeshInstance3D.new()
 	_visual.mesh = _ball
+	if caliber == 42:
+		_visual.mesh = _ball.duplicate()
+		_visual.mesh.radius = 0.021
+		_visual.mesh.height = 0.042
 	_visual.layers = 2 # Exclude all fluorescent effects from the industrial camera.
 	_visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_visual)
@@ -56,7 +62,7 @@ func _process(_delta: float) -> void:
 	_visual.global_position = _previous_pos.lerp(global_position, alpha)
 
 func _impact(point: Vector3, normal: Vector3, incoming: Vector3, armor: bool) -> void:
-	if not _visual:
+	if not _visual or caliber != 17:
 		return
 	var root := get_parent()
 	var pellets := root.get_node_or_null("SpentPellets") as Pellets
@@ -184,7 +190,9 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 	var target_team: String = str(plate.get_meta("team", ""))
 	var plate_idx: int = int(plate.get_meta("plate_idx", 0))
 	if target_type == "rune_blade":
-		# All projectiles here are 17 mm. The sensor tests impact speed along the
+		if caliber != 17:
+			return true
+		# The sensor tests impact speed along the
 		# front normal, then radial distance in the moving plate's local plane.
 		var normal_speed := -v_dir.dot(plate.global_basis.z.normalized())
 		if authoritative and target_team == team and normal_speed > MatchRules.Rune.MIN_NORMAL_SPEED:
@@ -197,5 +205,6 @@ func _validate_and_score_armor(plate: Area3D, hit_pos: Vector3, v_dir: Vector3) 
 			var size := Vector2(plate.get_meta("plate_w", 0.135), plate.get_meta("plate_h", 0.110))
 			var xy := Vector2(local_hit.x, local_hit.y) + size * 0.5
 			var factor := MatchRules.armor.score(team, target_team, xy, size)
-			MatchRules.apply_armor_hit(target_owner, target_team, target_type, plate_idx, damage * factor, shooter_id)
+			var impact := structure_damage if target_type != "robot" and structure_damage > 0.0 else damage
+			MatchRules.apply_armor_hit(target_owner, target_team, target_type, plate_idx, impact * factor, shooter_id)
 	return true

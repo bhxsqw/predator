@@ -15,6 +15,9 @@ var rl_bridge: Node
 var aim_bridge: Node
 var ob_camera: Camera3D
 
+const Roster = preload("res://scripts/match_roster.gd")
+var local_room := Roster.new()
+var custom_game := false
 var menu := preload("res://scripts/arena_menu.gd").new()
 var lobby_layer: CanvasLayer
 var ip_edit: LineEdit
@@ -257,6 +260,7 @@ func _apply_and_close_settings() -> void:
 	_close_settings()
 
 func _return_to_lobby() -> void:
+	custom_game = false
 	settings_layer.visible = false
 	mouse_locked_in_match = false
 	is_referee_mode = false
@@ -284,10 +288,12 @@ func _refresh_lobby_status() -> void:
 	status_lbl.text = "%s   ·   RL 协同 %s   ·   外置自瞄 %s   ·   自动飞镖 %s" % [mode, rl_txt, aim_txt, dart_txt]
 
 func _selected_team() -> String:
+	if custom_game:
+		return local_room.team
 	return "red" if team_opt.selected == 0 else "blue"
 
 func _selected_archetype() -> String:
-	return menu.selected_role()
+	return local_room.driver if custom_game else menu.selected_role()
 
 func _restart_current_match() -> void:
 	if lobby_layer.visible or NetworkManager.is_lan_active:
@@ -296,32 +302,31 @@ func _restart_current_match() -> void:
 	_on_start_singleplayer()
 
 func _on_start_singleplayer() -> void:
+	var squad := local_room.filled() if custom_game else Roster.definitions({})
+	if squad.is_empty():
+		return
 	NetworkManager.shutdown()
 	_clear_robots()
 	MatchRules.reset_match()
 
-	# All six cars start under AI control. Only an operator takes a seat.
-	var r_leg := _spawn_robot("red_leg_1", "red", "leg_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, -1.1))
-	var r_tun := _spawn_robot("red_tunnel_1", "red", "tunnel_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, 1.1))
-	var r_sen := _spawn_robot("red_sentry", "red", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("R_SUPPLY") + Vector3(0.7, 0.15, -0.6))
-
-	var b_sen := _spawn_robot("blue_sentry", "blue", "tunnel_sentry", "rl_ai", 1, GameConfig.get_node_godot_pos("B_SUPPLY") + Vector3(-0.7, 0.15, 0.6))
-	var b_leg := _spawn_robot("blue_leg_1", "blue", "leg_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("B_BASE") + Vector3(-1.6, 0.15, 1.1))
-	var b_tun := _spawn_robot("blue_tunnel_1", "blue", "tunnel_infantry", "rl_ai", 1, GameConfig.get_node_godot_pos("B_BASE") + Vector3(-1.6, 0.15, -1.1))
-	for ai_r in [r_leg, r_tun, r_sen, b_sen, b_leg, b_tun]:
-		ai_r.rl_hit_rate = AppSettings.rl_hit_rate
-
 	var my_team := _selected_team()
-	local_test_robots = [r_leg, r_tun, r_sen] if my_team == "red" else [b_leg, b_tun, b_sen]
+	for slot in squad:
+		var car := _spawn_robot(slot.id, slot.team, slot.kind, "rl_ai", 1, slot.pos)
+		car.rl_hit_rate = AppSettings.rl_hit_rate
+		if slot.team == my_team:
+			if custom_game and slot.seat == local_room.driver:
+				local_test_idx = local_test_robots.size()
+			local_test_robots.append(car)
 	var enemy_col := "blue" if my_team == "red" else "red"
 
 	var sel := _selected_archetype()
 	MatchRules.dart_control_mode = "referee" if sel == "referee" else ("auto" if AppSettings.auto_darts else "off")
 	MatchRules.radar_control_mode = "referee" if sel == "referee" else "auto"
-	local_test_idx = menu.selected_seat_index()
+	if not custom_game:
+		local_test_idx = menu.selected_seat_index()
 	if sel == "referee":
 		_enter_match(null, true, true)
-	elif sel == "ob":
+	elif sel == "ob" or local_test_robots.is_empty():
 		_enter_match(null, true, false)
 	else:
 		_select_local_robot(local_test_robots[local_test_idx])
@@ -418,18 +423,9 @@ func _on_room_match_started(assignments: Dictionary, cfg: Dictionary) -> void:
 			if t_k in ["red", "blue"] and r_k in NetworkManager.VEHICLE_ROLES:
 				seat_peer["%s:%s" % [t_k, r_k]] = int(pid)
 
-		var slot_defs := [
-			["red_leg_1", "red", "leg_infantry", GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, -1.1)],
-			["red_tunnel_1", "red", "tunnel_infantry", GameConfig.get_node_godot_pos("R_BASE") + Vector3(1.6, 0.15, 1.1)],
-			["red_sentry", "red", "tunnel_sentry", GameConfig.get_node_godot_pos("R_SUPPLY") + Vector3(0.7, 0.15, -0.6)],
-			["blue_sentry", "blue", "tunnel_sentry", GameConfig.get_node_godot_pos("B_SUPPLY") + Vector3(-0.7, 0.15, 0.6)],
-			["blue_leg_1", "blue", "leg_infantry", GameConfig.get_node_godot_pos("B_BASE") + Vector3(-1.6, 0.15, 1.1)],
-			["blue_tunnel_1", "blue", "tunnel_infantry", GameConfig.get_node_godot_pos("B_BASE") + Vector3(-1.6, 0.15, -1.1)],
-		]
 		var host_robot: Node = null
-		for sdef in slot_defs:
-			var skey := "%s:%s" % [sdef[1], sdef[2]]
-			var owner_pid := int(seat_peer.get(skey, 0))
+		for slot in Roster.definitions(cfg):
+			var owner_pid := int(seat_peer.get(slot.key, 0))
 			if owner_pid == 0 and not fill_ai:
 				continue
 			var mode := "rl_ai"
@@ -440,7 +436,7 @@ func _on_room_match_started(assignments: Dictionary, cfg: Dictionary) -> void:
 			elif owner_pid > 1:
 				mode = "remote"
 				peer_id = owner_pid
-			var r := _spawn_robot(sdef[0], sdef[1], sdef[2], mode, peer_id, sdef[3])
+			var r := _spawn_robot(slot.id, slot.team, slot.kind, mode, peer_id, slot.pos)
 			r.rl_hit_rate = AppSettings.rl_hit_rate
 			if owner_pid == 1:
 				host_robot = r
@@ -451,7 +447,7 @@ func _on_room_match_started(assignments: Dictionary, cfg: Dictionary) -> void:
 			_enter_match(null, true, false)
 		else:
 			_select_local_robot(host_robot)
-			_enter_match(host_robot, false, false)
+			_enter_match(host_robot, false, false, my_team)
 
 		rl_bridge.enabled = AppSettings.enable_rl_bridge
 		rl_bridge.step_accum = rl_bridge.decision_interval_s
@@ -788,6 +784,9 @@ func _input(event: InputEvent) -> void:
 					_set_referee_camera_target("blue_tunnel_1")
 				else:
 					_try_stance("enh_attack")
+			KEY_7, KEY_8:
+				if is_referee_mode:
+					_set_referee_camera_target("red_hero" if match_key == KEY_7 else "blue_hero")
 			KEY_6:
 				if is_referee_mode:
 					_set_referee_camera_target("blue_sentry")

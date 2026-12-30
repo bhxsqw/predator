@@ -118,7 +118,10 @@ func _physics_process(delta: float) -> void:
 	# Instant legal-zone auto-rearm for RL AI Infantry + emergency low-HP defense reflex for RL AI Sentry!
 	for r_ai in MatchRules.get_all_robots():
 		if is_instance_valid(r_ai) and r_ai.control_mode == "rl_ai" and r_ai.is_alive:
-			if r_ai.archetype != "tunnel_sentry":
+			if r_ai.archetype == "hero":
+				if r_ai.ammo < 3 and MatchRules.supply_limit(r_ai) >= 10:
+					MatchRules.try_buy_ammo(r_ai, 10)
+			elif r_ai.archetype != "tunnel_sentry":
 				if int(r_ai.ammo) <= 12 and MatchRules.is_at_legal_ammo_exchange_zone(r_ai):
 					var tg_now := float(MatchRules.team_state[r_ai.team]["gold"])
 					if tg_now >= 80.0 and int(MatchRules.team_state[r_ai.team].get("ammo_17mm_bought", 0)) <= 990:
@@ -213,6 +216,12 @@ func _tick_all_ai_robots() -> void:
 		return _slot_order(a) < _slot_order(b)
 	)
 	for r in ordered:
+		# There is no trained hero policy. Keep custom seats out of the
+		# three fixed ONNX slots instead of sharing the 4th infantry state.
+		if r.archetype in ["hero", "three_tunnel", "three_standard"]:
+			if r.is_alive:
+				_apply_offline_fallback(r)
+			continue
 		if r.is_alive:
 			# Official RMUC 2027 (Option A): Infantry buys 17mm ammo with shared team gold ONLY at legal exchange zones!
 			if r.archetype != "tunnel_sentry" and MatchRules.is_at_legal_ammo_exchange_zone(r):
@@ -255,7 +264,7 @@ func _apply_offline_fallback(r: Node) -> void:
 			return
 		_apply_fallback_patrol(r, SENTRY_FALLBACK_RED if r.team == "red" else SENTRY_FALLBACK_BLUE)
 	else:
-		if r.hp < r.max_hp * 0.35 or r.ammo < 20:
+		if r.hp < r.max_hp * 0.35 or r.ammo < (2 if r.archetype == "hero" else 20):
 			var sup_id := "R_SUPPLY" if r.team == "red" else "B_SUPPLY"
 			if GameConfig.node_by_id.has(sup_id):
 				r.rl_target_node_idx = int(GameConfig.node_by_id[sup_id]["idx"])
@@ -263,8 +272,10 @@ func _apply_offline_fallback(r: Node) -> void:
 			r.rl_fire_intent = "combat"
 			return
 		var route: Array
-		if r.archetype == "tunnel_infantry":
+		if r.archetype in ["tunnel_infantry", "three_tunnel"]:
 			route = TUNNEL_INFANTRY_RED if r.team == "red" else TUNNEL_INFANTRY_BLUE
+		elif r.archetype in ["hero", "three_standard"]:
+			route = ["R_FORTRESS", "R_CENTRAL_BUFF", "B_OUTPOST_SNIPE_W"] if r.team == "red" else ["B_FORTRESS", "B_CENTRAL_BUFF", "R_OUTPOST_SNIPE_E"]
 		else:
 			route = LEG_INFANTRY_RED if r.team == "red" else LEG_INFANTRY_BLUE
 		_apply_fallback_patrol(r, route)

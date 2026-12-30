@@ -74,7 +74,8 @@ func _draw_rune(r: Node) -> void:
 
 func _draw_supply(r: Node) -> void:
 	var infantry := controls.panel == "supply"
-	var limit := MatchRules.supply_limit(r) if infantry else 0
+	var compatible: bool = infantry == (r.archetype != "hero")
+	var limit := MatchRules.supply_limit(r) if compatible else 0
 	var color := WHITE if limit > 0 else DIM
 	art("supply_bg2024", 960, 540, 676.8, 396)
 	art("supply_bgmiddle2024", 960, 540, 633.6, 244.8)
@@ -84,11 +85,11 @@ func _draw_supply(r: Node) -> void:
 		label(960, 509, "%d / %d" % [r.ammo, limit], 28, WHITE, digits)
 	else:
 		var reason := "未在补给区"
-		if not infantry:
-			reason = "未安装 42mm 发射机构"
+		if not compatible:
+			reason = "请按 I 兑换 42mm 弹丸" if infantry else "未安装 42mm 发射机构"
 		elif r.archetype == "tunnel_sentry":
 			reason = "哨兵可在己方补给区领取免费弹丸"
-		elif int(MatchRules.team_state[r.team].gold) < 10:
+		elif int(MatchRules.team_state[r.team].gold) < 10 * MatchRules.round_cost(r):
 			reason = "金币不足，无法兑换"
 		elif MatchRules.ammo_room(r) < 10:
 			reason = "已达到全队兑换上限"
@@ -113,7 +114,7 @@ func _draw_supply(r: Node) -> void:
 	label(960, confirm.get_center().y, "确定", 16, ok, bold)
 	if controls.pending == "buy_ammo":
 		art("Supply_PopupBg", 960, 540, 293, 198)
-		label(960, 504, "此次兑换将消耗 %d 金币，" % controls.quantity, 17)
+		label(960, 504, "此次兑换将消耗 %d 金币，" % (controls.quantity * MatchRules.round_cost(r)), 17)
 		label(960, 530, "请确认是否兑换", 17)
 		for rect: Rect2 in [Actions.YES, Actions.NO]:
 			var pt := rect.get_center()
@@ -166,7 +167,7 @@ func _draw_scores(player: Node, lineups: Dictionary) -> void:
 			draw_rect(Rect2(x - 51, y - 40, 640, 80), Color("ffffff20"), false, 1)
 			label(x, y, str(numbers[i]), 16, WHITE, digits)
 			art(prefix + ("guard" if sentry else "infantry") + ("" if r.is_alive else "_dead"), x + 60, y, 80, 80)
-			label(x + 160, y - 24, "哨兵" if sentry else "Lv.%d  步兵" % r.level, 13, WHITE, bold)
+			label(x + 160, y - 24, "哨兵" if sentry else ("英雄" if r.archetype == "hero" else "Lv.%d  步兵" % r.level), 13, WHITE, bold)
 			art("tab_blood_bg", x + 160, y, 120, 28)
 			meter(prefix + "blood", x + 160, y, 120, 28, r.hp / r.max_hp)
 			label(x + 160, y + 21, "%d / %d" % [ceili(r.hp), r.max_hp] if r.is_alive else "已阵亡", 12)
@@ -179,7 +180,7 @@ func _draw_damage(r: Node) -> void:
 	draw_rect(Rect2(0, 217, 378, 742), Color("08090be8"))
 	label(74, 253, "伤害面板", 22, WHITE, bold)
 	var total: float = r.damage_received + r.other_damage_received
-	var sources := [["17mm 弹丸", r.damage_received], ["其他伤害", r.other_damage_received]]
+	var sources := [["弹丸伤害", r.damage_received], ["其他伤害", r.other_damage_received]]
 	for i in sources.size():
 		var y := 310 + 41 * i
 		var amount: float = sources[i][1]

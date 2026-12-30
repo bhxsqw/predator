@@ -205,10 +205,13 @@ func _draw_slot(team: String, side: int, x: float, number: int, r: Node, own: bo
 	# TeammateAtlas pairs the ground portrait with separate Chinese role art.
 	art(prefix + "avatar_soldier" + suffix, x + side * 2.2, 135.7, 100, 56)
 	var role := "sentry" if sentry else "soldier"
-	art(prefix + "avatar_" + role + "_name" + suffix, x + side * 12.3, 142.8, 72, 40.5)
+	if r.archetype == "hero":
+		label(x + side * 12, 143, "英雄", 15, WHITE, bold)
+	else:
+		art(prefix + "avatar_" + role + "_name" + suffix, x + side * 12.3, 142.8, 72, 40.5)
 	if dead:
 		label(x + side * 9, 132, "%ds" % ceili(r.respawn_timer), 18, WHITE, digits)
-	elif not sentry:
+	elif not sentry and r.archetype != "hero":
 		art("teammate_level_" + str(clampi(r.level, 1, 10)), x - 30 * side, 154, 29, 28)
 	art(team + "bg", bar_x, 169, 82, 14, Color("707070"))
 	var cells := "blood_" + str(clampi(roundi(r.max_hp / 50.0), 3, 8))
@@ -246,7 +249,7 @@ func _draw_sights(r: Node) -> void:
 		if r.overheat_active and not r.weakened:
 			art("crosshair_tip_overheart2025_chs", 960, 441, 200, 62)
 		var reserve := 0
-		if MatchRules.is_at_own_active_fortress(r):
+		if r.archetype != "hero" and MatchRules.is_at_own_active_fortress(r):
 			reserve = int(MatchRules.get_fortress_reserve_remaining(r.team))
 		if reserve > 0:
 			label(1395, 594, "+%d" % reserve, 17, ICE, digits)
@@ -286,7 +289,7 @@ func _draw_vehicle(r: Node) -> void:
 	art(prefix + ("avatar_empty" if sentry else "avatar_infantry"), 120, 900, 180, 152)
 	if sentry:
 		draw_texture_rect(Portraits.portrait(team, r.archetype), Rect2(24, 848, 158, 125), false)
-	else:
+	elif r.archetype != "hero":
 		var level := clampi(r.level, 1, 10)
 		var xp := 1.0
 		if level < 10:
@@ -350,7 +353,7 @@ func _draw_modules(r: Node) -> void:
 		[230, 1060, aim, "green" if _locked(r) else "yellow"],
 		[326, 1060, "小陀螺" if r.spin_top_enabled else "底盘", active],
 		[407, 1060, "折叠" if folded else "云台", "yellow" if folded else active],
-		[488, 1060, "17mm电源", "red" if blocked else active]
+		[488, 1060, "42mm电源" if r.archetype == "hero" else "17mm电源", "red" if blocked else active]
 	]
 	for item in items:
 		art("statusbar_signallamp_" + item[3] + "_single", item[0], item[1], 32, 32)
@@ -445,8 +448,8 @@ func _draw_marker(r: Node, prefix: String, rect: Rect2, zoom: float, offset: Vec
 	canvas_origin(offset)
 	art(prefix + "_map_robot", pt.x, pt.y, 24 * zoom, 24 * zoom)
 	var number: int = Portraits.NUMBERS[r.archetype]
-	if number == 7:
-		label(pt.x, pt.y, "7", roundi(14 * zoom), WHITE, digits)
+	if number in [1, 7]:
+		label(pt.x, pt.y, str(number), roundi(14 * zoom), WHITE, digits)
 	else:
 		art("map_robot_id_" + str(number), pt.x, pt.y, 24 * zoom, 24 * zoom)
 

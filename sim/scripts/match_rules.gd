@@ -52,7 +52,7 @@ func _make_default_team_state(team_name: String) -> Dictionary:
 		"fortress_breach_progress": 0.0, "fortress_breach_retain": 0.0,
 		"fortress_reserve_used": 0.0, "fortress_reserve_ammo": 100.0,
 		"outpost_hp": OUTPOST_MAX_HP, "outpost_owner": team_name, "outpost_ever_destroyed": false,
-		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0,
+		"gold": 800.0, "control": 0.0, "ammo_17mm_bought": 0, "ammo_42mm_bought": 0,
 		"total_damage": 0.0, "robot_damage": 0.0, "kills": 0,
 		"tech_core_level": 0, "tech_core_cap_level": cap_lv,
 		"tech_core_time_mult": time_mult, "tech_core_fail_scale": fail_scale,
@@ -255,6 +255,8 @@ func operator_rune_open(team: String) -> bool:
 	return match_running and rune_state[team].operator_until > elapsed_s
 
 func can_open_rune(robot: Node) -> bool:
+	if is_instance_valid(robot) and robot.archetype == "hero":
+		return false
 	# The simulator maps both infantry F and the sentry's serial request to this action.
 	return match_running and is_instance_valid(robot) and robot.is_alive and rune.can_start(robot.team)
 
@@ -801,14 +803,19 @@ func get_remote_heal_cost() -> int:
 const REMOTE_ROUNDS := 100
 const REMOTE_PRICE := 150
 
+func round_cost(r: Node) -> int:
+	return int(GameConfig.rules_data.economy.ammo_42mm_gold_cost) if r.archetype == "hero" else 1
+
 func ammo_room(r: Node) -> int:
+	if r.archetype == "hero":
+		return maxi(0, int(GameConfig.rules_data.economy.ammo_42mm_team_limit) - int(team_state[r.team].ammo_42mm_bought))
 	# Table 5-7 caps paid allowance per team. Reservations are charged at order time.
 	return maxi(0, 1000 - int(team_state[r.team].ammo_17mm_bought))
 
 func supply_limit(r: Node) -> int:
 	if not is_at_legal_ammo_exchange_zone(r):
 		return 0
-	var available := mini(ammo_room(r), int(team_state[r.team].gold))
+	var available := mini(ammo_room(r), floori(float(team_state[r.team].gold) / round_cost(r)))
 	return available - available % 10
 
 func remote_available(r: Node, action: String) -> bool:
@@ -819,7 +826,7 @@ func remote_available(r: Node, action: String) -> bool:
 		"remote_heal":
 			return r.hp < r.max_hp and r.remote_heal_cd <= 0 and gold >= get_remote_heal_cost()
 		"remote_ammo":
-			return r.ammo_delivery_s <= 0 and ammo_room(r) >= REMOTE_ROUNDS and gold >= REMOTE_PRICE
+			return r.archetype != "hero" and r.ammo_delivery_s <= 0 and ammo_room(r) >= REMOTE_ROUNDS and gold >= REMOTE_PRICE
 	return false
 
 # Both the host keyboard and remote peers use this path. Recheck quantities,
@@ -863,21 +870,21 @@ func try_buy_ammo(robot: Node, want_amount: int = 100) -> bool:
 	if not is_at_legal_ammo_exchange_zone(robot):
 		emit_signal("econ_notice", robot.robot_id, "请前往己方补给区/基地/友方前哨站/制高点买弹", false)
 		return false
-	var bought_so_far: int = int(team_state[t].get("ammo_17mm_bought", 0))
-	var team_cap_rem: int = maxi(0, 1000 - bought_so_far)
-	if team_cap_rem < 10:
-		emit_signal("econ_notice", robot.robot_id, "全队本局 17mm 买弹已达官方上限 (1000发)", false)
+	var remaining := ammo_room(robot)
+	if remaining < 10:
+		emit_signal("econ_notice", robot.robot_id, "全队本局该口径弹丸已达兑换上限", false)
 		return false
-	var avail_gold := int(floor(float(team_state[t]["gold"])))
-	var buy_n := mini(team_cap_rem, mini(want_amount, avail_gold))
+	var buy_n := mini(supply_limit(robot), want_amount)
 	buy_n -= buy_n % 10
 	if buy_n < 10:
-		emit_signal("econ_notice", robot.robot_id, "金币不足，无法买弹 (当前 %d 金币)" % avail_gold, false)
+		emit_signal("econ_notice", robot.robot_id, "金币不足，无法买弹", false)
 		return false
-	team_state[t]["gold"] = maxf(0.0, float(team_state[t]["gold"]) - float(buy_n))
-	team_state[t]["ammo_17mm_bought"] = bought_so_far + buy_n
-	robot.ammo = int(robot.ammo) + buy_n
-	emit_signal("econ_notice", robot.robot_id, "购买 +%d 发 17mm 弹丸 (-%d 金币, 队余上限 %d)" % [buy_n, buy_n, 1000 - (bought_so_far + buy_n)], true)
+	var caliber := 42 if robot.archetype == "hero" else 17
+	var cost := buy_n * round_cost(robot)
+	team_state[t].gold -= cost
+	team_state[t]["ammo_%dmm_bought" % caliber] += buy_n
+	robot.ammo += buy_n
+	econ_notice.emit(robot.robot_id, "购买 +%d 发 %dmm 弹丸 (-%d 金币, 队余上限 %d)" % [buy_n, caliber, cost, remaining - buy_n], true)
 	return true
 
 func try_buyback(robot: Node) -> bool:
@@ -1171,7 +1178,7 @@ const LAN_TEAM_FIELDS := [
 	"base_buff_disabled_s", "outpost_buff_disabled_s", "outpost_hp", "outpost_owner",
 	"fortress_breach_progress", "fortress_reserve_used", "gold", "control",
 	"total_damage", "kills", "tech_core_level", "radar_dbl_active_s", "info_wave_fresh",
-	"outpost_ever_destroyed", "ammo_17mm_bought", "jam_until", "dart_blind_s",
+	"outpost_ever_destroyed", "ammo_17mm_bought", "ammo_42mm_bought", "jam_until", "dart_blind_s",
 	"dart_ammo_rem", "dart_base_hits", "radar_dbl_charges", "radar_dbl_total_earned",
 ]
 

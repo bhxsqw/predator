@@ -222,10 +222,10 @@ func _ready() -> void:
 	name = robot_id
 	ai_aim_slot_id = _next_ai_slot_id
 	_next_ai_slot_id += 1
-	spec = GameConfig.ARCHETYPES.get(archetype, GameConfig.ARCHETYPES["tunnel_infantry"])
+	spec = GameConfig.vehicle_spec(archetype)
 	base_speed_lv1 = float(spec["base_speed"])
-	if archetype == "tunnel_sentry":
-		level = 10
+	if archetype in ["tunnel_sentry", "hero"]:
+		level = 10 if archetype == "tunnel_sentry" else 1
 		xp = 0.0
 		max_hp = float(spec["max_hp"])
 		heat_limit = float(spec["heat_limit"])
@@ -678,6 +678,11 @@ func get_effective_cooling_rate() -> float:
 			zone_cool = maxf(zone_cool, stance_rate)
 	var rate := maxf(cooling_rate * zone_cool, cooling_rate + extra_fort_cool) * scale
 	return floorf(rate) if archetype == "tunnel_sentry" else rate
+
+func shot_heat() -> float:
+	if archetype == "hero":
+		return 100.0
+	return 0.0 if archetype == "tunnel_sentry" and stance == "enh_attack" else 10.0
 
 func add_shot_heat(amount: float) -> void:
 	heat += amount
@@ -2011,7 +2016,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 	var outpost_low_finish := _ai_has_outpost_los and _ai_outpost_site != "" and outpost_hp_now <= 250.0
 	var allow_outpost_fire := false
 	if _ai_has_outpost_los:
-		if archetype == "tunnel_sentry":
+		if archetype in ["tunnel_sentry", "hero"]:
 			allow_outpost_fire = true
 		elif outpost_low_finish:
 			allow_outpost_fire = true
@@ -2250,7 +2255,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			var gate_iv := float(fc["gate_interval"])
 			var fire_spread := float(fc["spread"])
 			var case_id := int(fc["case_id"])
-			var heat_cost := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
+			var heat_cost := shot_heat()
 			var can_afford_heat := (heat + heat_cost <= heat_limit)
 			var fire_window_ok := want_fire
 			if case_id == 1 and not fire_window_ok:
@@ -2287,7 +2292,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		var gate_fb := float(fc_fb["gate_interval"])
 		var spread_fb := float(fc_fb["spread"])
 		var case_fb := int(fc_fb["case_id"])
-		var heat_cost_fb := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
+		var heat_cost_fb := shot_heat()
 		var can_afford_fb := (heat + heat_cost_fb <= heat_limit)
 		if base_siege_fire:
 			if absf(angle_difference(gimbal_yaw, ref_yaw)) < 0.10 and can_afford_fb and rl_ai_fire_accum >= gate_fb:
@@ -2402,15 +2407,17 @@ func try_fire(spread_rad: float = 0.008) -> bool:
 		_emit_player_fire_hint("过洞折叠云台期间禁止开火")
 		return false
 	# Official Sec 5.6.4.9: occupying own active Fortress consumes free reserve ammo BEFORE own hopper!
-	var use_fortress_res := MatchRules.is_at_own_active_fortress(self) and MatchRules.get_fortress_reserve_remaining(team) >= 1.0
+	var use_fortress_res := archetype != "hero" and MatchRules.is_at_own_active_fortress(self) and MatchRules.get_fortress_reserve_remaining(team) >= 1.0
 	if ammo <= 0 and not use_fortress_res:
-		if archetype == "tunnel_sentry":
+		if archetype == "hero":
+			_emit_player_fire_hint("请在己方补给区或基地按 [I] 兑换 42 mm 弹丸")
+		elif archetype == "tunnel_sentry":
 			_emit_player_fire_hint("哨兵弹舱为空！请返回己方补给区领取免费允许发弹量")
 		else:
 			_emit_player_fire_hint("弹舱为空！请在己方补给区/基地/友方前哨站/制高点按 [O] 补弹")
 		return false
 	# Enhanced attack = 0 heat infinite burst!
-	var heat_cost := 0.0 if (archetype == "tunnel_sentry" and stance == "enh_attack") else 10.0
+	var heat_cost := shot_heat()
 	if control_mode == "rl_ai" and heat + heat_cost > heat_limit:
 		return false
 
@@ -2450,6 +2457,9 @@ func spawn_projectile(spawn_pos: Vector3, vel: Vector3, is_auth: bool) -> void:
 	p.team = team
 	p.shooter_id = robot_id
 	p.damage = float(spec["bullet_damage"])
+	if archetype == "hero":
+		p.caliber = 42
+		p.structure_damage = float(spec.structure_damage)
 	p.authoritative = is_auth
 	# The match owns both live and settled balls. F5 and lobby exit
 	# clear this root, while a single robot switching seats has no effect.
@@ -2514,7 +2524,7 @@ func get_effective_damage_mult() -> float:
 	return maxf(0.01, 1.0 - def_bonus + vuln)
 
 func apply_infantry_level_stats(grant_hp_delta: bool = true) -> void:
-	if archetype == "tunnel_sentry":
+	if archetype in ["tunnel_sentry", "hero"]:
 		return
 	var idx: int = clampi(level - 1, 0, 9)
 	var new_max_hp: float = float(GameConfig.INF_POWER_HP[idx])
@@ -2525,7 +2535,7 @@ func apply_infantry_level_stats(grant_hp_delta: bool = true) -> void:
 	heat_limit = float(GameConfig.INF_BURST_HEAT_LIMIT[idx])
 
 func sync_infantry_level(grant_hp_delta: bool = true) -> void:
-	if archetype == "tunnel_sentry":
+	if archetype in ["tunnel_sentry", "hero"]:
 		return
 	var cap: int = MatchRules.get_infantry_level_cap(team)
 	var old_lv: int = level
@@ -2536,7 +2546,7 @@ func sync_infantry_level(grant_hp_delta: bool = true) -> void:
 		MatchRules.emit_signal("econ_notice", robot_id, "%s 升级至 Lv.%d (%d HP / 冷却 %d/s)" % [robot_id, level, int(max_hp), int(cooling_rate)], true)
 
 func grant_xp(raw_xp: float) -> void:
-	if archetype == "tunnel_sentry" or raw_xp <= 0.0:
+	if archetype in ["tunnel_sentry", "hero"] or raw_xp <= 0.0:
 		return
 	var cap := MatchRules.get_infantry_level_cap(team)
 	if level >= cap:
@@ -2945,6 +2955,12 @@ func _check_tunnel_buff_crossing() -> void:
 func _friendly_callsign() -> String:
 	var side_cn := "红" if team == "red" else "蓝"
 	match archetype:
+		"hero":
+			return "%s1·英雄" % side_cn
+		"three_standard":
+			return "%s3·常规四轮" % side_cn
+		"three_tunnel":
+			return "%s3·低姿四轮" % side_cn
 		"leg_infantry":
 			return "%s3·串联腿" % side_cn
 		"tunnel_infantry":

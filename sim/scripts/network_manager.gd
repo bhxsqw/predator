@@ -14,7 +14,8 @@ signal room_returned_to_lobby()
 
 const DEFAULT_PORT := 19826
 const Snapshot = preload("res://scripts/snapshot_codec.gd")
-const VEHICLE_ROLES := ["leg_infantry", "tunnel_infantry", "tunnel_sentry"]
+const Roster = preload("res://scripts/match_roster.gd")
+const VEHICLE_ROLES := Roster.SEATS
 
 var sync_accum: float = 0.0
 var is_lan_active: bool = false
@@ -61,7 +62,7 @@ func host_open_room(initial_team: String = "red", initial_role: String = "leg_in
 		team = "referee"
 	elif role == "ob":
 		team = "ob"
-	elif not team in ["red", "blue"] or not role in VEHICLE_ROLES:
+	elif team not in Roster.TEAMS or not Roster.enabled(room_config, team, role):
 		team = "red"
 		role = "leg_infantry"
 	room_members = {
@@ -120,7 +121,7 @@ func _pick_free_seat(preferred_team: String = "blue") -> Dictionary:
 	var teams := [preferred_team, "red" if preferred_team == "blue" else "blue"]
 	for t in teams:
 		for r in VEHICLE_ROLES:
-			if is_seat_taken(t, r) == 0:
+			if Roster.enabled(room_config, t, r) and is_seat_taken(t, r) == 0:
 				return {"team": t, "role": r}
 	return {"team": "ob", "role": "ob"}
 
@@ -138,8 +139,15 @@ func request_select_seat(team: String, role: String) -> void:
 		rpc_id(1, "server_select_seat", team, role)
 
 func request_update_room_config(cfg: Dictionary) -> void:
-	if not is_lan_active or not room_active or not multiplayer.is_server():
+	if not is_lan_active or not room_active or match_in_progress or not multiplayer.is_server():
 		return
+	for side in Roster.TEAMS:
+		var hero_key: String = side + "_hero"
+		if cfg.has(hero_key) and is_seat_taken(side, "hero") == 0:
+			room_config[hero_key] = bool(cfg[hero_key])
+		var chassis_key: String = side + "_chassis"
+		if cfg.get(chassis_key) in Roster.CHASSIS:
+			room_config[chassis_key] = cfg[chassis_key]
 	if cfg.has("dart_mode") and str(cfg["dart_mode"]) in ["referee", "auto", "off"]:
 		room_config["dart_mode"] = str(cfg["dart_mode"])
 	if cfg.has("radar_mode") and str(cfg["radar_mode"]) in ["referee", "auto", "off"]:
@@ -149,7 +157,7 @@ func request_update_room_config(cfg: Dictionary) -> void:
 	_broadcast_room_state()
 
 func host_start_room_match() -> void:
-	if not is_lan_active or not room_active or not multiplayer.is_server():
+	if not is_lan_active or not room_active or match_in_progress or not multiplayer.is_server():
 		return
 	match_in_progress = true
 	emit_signal("room_match_started", room_members.duplicate(true), room_config.duplicate(true))
@@ -185,7 +193,7 @@ func _apply_seat_selection(peer_id: int, team: String, role: String) -> void:
 		room_members[peer_id]["role"] = "ob"
 		_broadcast_room_state()
 		return
-	if not team in ["red", "blue"] or not role in VEHICLE_ROLES:
+	if team not in Roster.TEAMS or not Roster.enabled(room_config, team, role):
 		return
 	if is_seat_taken(team, role, peer_id) != 0:
 		return
@@ -367,10 +375,10 @@ func server_request_fire(robot_id: String, spawn_pos: Vector3, vel: Vector3) -> 
 		if r.peer_owner_id == multiplayer.get_remote_sender_id():
 			if not r.is_alive or r.weakened or r.buyback_gun_lock_timer > 0.0 or r.tunnel_fold_state != "normal":
 				return
-			var use_fort := MatchRules.is_at_own_active_fortress(r) and MatchRules.get_fortress_reserve_remaining(r.team) >= 1.0
+			var use_fort: bool = r.archetype != "hero" and MatchRules.is_at_own_active_fortress(r) and MatchRules.get_fortress_reserve_remaining(r.team) >= 1.0
 			if int(r.ammo) <= 0 and not use_fort:
 				return
-			var heat_cost := 0.0 if (r.archetype == "tunnel_sentry" and r.stance == "enh_attack") else 10.0
+			var heat_cost: float = r.shot_heat()
 			if r.overheat_active or r.permanent_gun_lock or r.fire_cd > 0.000001:
 				return
 			if use_fort:
@@ -388,7 +396,7 @@ func server_request_fire(robot_id: String, spawn_pos: Vector3, vel: Vector3) -> 
 
 @rpc("authority", "unreliable_ordered")
 func client_sync_snapshot(frame: PackedByteArray) -> void:
-	if multiplayer.is_server():
+	if multiplayer.is_server() or (room_active and not match_in_progress):
 		return
 	var snapshot := Snapshot.decode(frame)
 	if snapshot.is_empty():

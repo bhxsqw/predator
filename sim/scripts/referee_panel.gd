@@ -27,6 +27,8 @@ const CAM_SLOTS := [
 	["蓝3", "blue_leg_1"],
 	["蓝4", "blue_tunnel_1"],
 	["蓝7", "blue_sentry"],
+	["红1", "red_hero"],
+	["蓝1", "blue_hero"],
 ]
 const DART_TARGETS := [
 	["自动 (优先前哨)", "auto"],
@@ -182,7 +184,7 @@ func _build_ui() -> void:
 	_divider(root)
 
 	# Section 1: 3rd-person camera switcher
-	_lbl(root, "第三视角切换 (0 自由 / 1-6 跟随)", 11, MUTED, _bold)
+	_lbl(root, "第三视角切换 (0 自由 / 1–6 跟随 / 7、8 英雄)", 11, MUTED, _bold)
 	var cam_row := _row(root, 4)
 	for slot in CAM_SLOTS:
 		var label_txt: String = slot[0]
@@ -361,6 +363,7 @@ func set_active_camera_id(rid: String) -> void:
 	_active_cam_id = rid
 	for k in _cam_btns:
 		var b: Button = _cam_btns[k]
+		b.visible = not k.ends_with("_hero") or MatchRules.robots.has(k)
 		var active: bool = k == _active_cam_id
 		var tint := GOLD if k == "" else (TEAM_RED if k.begins_with("red") else TEAM_BLUE)
 		b.add_theme_stylebox_override("normal", _box(Color("242b33") if active else SURFACE, tint if active else LINE, 2, 4, 2))
