@@ -19,6 +19,9 @@ func _ready() -> void:
 	AppSettings.default_fpv = true
 	seed(17)
 	super()
+	# Hidden GPU runs supply synthetic input and drive focus changes explicitly.
+	get_window().focus_exited.disconnect(_on_focus_lost)
+	get_window().focus_entered.disconnect(_on_focus_gained)
 	set_process_input(false)
 	print("Viewport ", get_viewport().size, " MSAA=", get_viewport().msaa_3d,
 		" VSync=", DisplayServer.window_get_vsync_mode(), " live=", AppSettings.enable_rl_bridge)
