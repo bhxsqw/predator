@@ -169,6 +169,17 @@ func _check_leg_jump(car, replica) -> void:
 		await get_tree().physics_frame
 		_check_low_legs(car)
 	check(car.is_on_floor(), "Leg car failed to reach the ground")
+	var cues: Array[AudioStream] = []
+	var capture := func(child: Node) -> void:
+		if child is AudioStreamPlayer:
+			cues.append(child.stream)
+	car.child_entered_tree.connect(capture)
+	car.cam_fpv.current = true
+	var enabled := AppSettings.leg_sounds
+	AppSettings.leg_sounds = false
+	car._play_leg_sound(ROBOT_SCRIPT.LEG_CONTACT, 1.0, 1.0)
+	check(cues.is_empty(), "Muted suspension played a sound")
+	AppSettings.leg_sounds = enabled
 	var start_y: float = car.position.y
 	replica.position = car.position
 	car._jump_buffer_timer = 0.1
@@ -219,6 +230,14 @@ func _check_leg_jump(car, replica) -> void:
 			if impact_down < deg_to_rad(-2.5):
 				impact_up = maxf(impact_up, sight)
 	car.set_physics_process(false)
+	car.child_entered_tree.disconnect(capture)
+	var expected := [ROBOT_SCRIPT.LEG_MOTOR, ROBOT_SCRIPT.LEG_STOP, ROBOT_SCRIPT.LEG_CONTACT, ROBOT_SCRIPT.LEG_STOP]
+	check(cues == (expected if enabled else []), "Expected one motor, launch, tire contact and suspension stop in order")
+	# --fixed-fps can advance a whole jump before the mixer drains one clip.
+	var deadline := Time.get_ticks_msec() + 1500
+	while not car.find_children("*", "AudioStreamPlayer", false, false).is_empty() and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	check(car.find_children("*", "AudioStreamPlayer", false, false).is_empty(), "One-shot sound players did not release")
 	_check_low_legs(car)
 	_check_low_legs(replica)
 	check(landed and longest > 0.327 and car.is_on_floor(), "Expected a complete jump and landing")

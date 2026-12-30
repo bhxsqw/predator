@@ -118,6 +118,14 @@ func _ready() -> void:
 	get_window().focus_entered.disconnect(_on_focus_gained)
 	set_process_input(false)
 	await _frame("lobby")
+	_open_settings()
+	await _frame("settings")
+	_check(chk_leg_sounds.is_visible_in_tree() and chk_leg_sounds.button_pressed == AppSettings.leg_sounds, "Missing wheel-leg sound preference")
+	chk_leg_sounds.button_pressed = not AppSettings.leg_sounds
+	_close_settings()
+	_open_settings()
+	_check(chk_leg_sounds.button_pressed == AppSettings.leg_sounds, "Cancel retained a pending sound change")
+	_close_settings()
 	# Neutral camera feed for comparing the disconnected dashboard to the client.
 	lobby_layer.hide()
 	hud_node.begin_match(null, false)

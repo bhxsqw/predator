@@ -103,18 +103,19 @@ func drive_authority() -> float:
 		return 1.0
 	return 1.0 - 0.84 * _impact * (1.0 - smoothstep(0.0, 0.15, _elapsed))
 
-func absorb(delta: float) -> bool:
+func absorb(delta: float) -> float:
 	# The tires stay planted through compression and a single small rebound.
+	# Report the stop impulse once, independently of first tire contact.
 	var compressing := _elapsed < _compression_time
 	_elapsed += delta
 	if _elapsed < _compression_time:
 		var u := _elapsed / _compression_time
 		lift = _contact_travel * (1.0 - u) * (1.0 - 0.6 * u) / TRAVEL
-		return false
+		return 0.0
 	if compressing:
 		# Keep one sample at the stop even when the contact splits a tick.
 		lift = 0.0
-		return true
+		return _impact
 	var t := (_elapsed - _compression_time) / REBOUND_TIME
 	var rebound := minf(REBOUND_TRAVEL * _impact, _contact_travel)
 	lift = rebound * t * exp(1.0 - t) * (1.0 - smoothstep(3.0, 5.0, t)) / TRAVEL
@@ -122,7 +123,7 @@ func absorb(delta: float) -> bool:
 		lift = 0.0
 		body_speed = 0.0
 		phase = Phase.IDLE
-	return false
+	return 0.0
 
 func update_pitch(delta: float, drive_accel: float, pulling: bool, yaw_error: float) -> void:
 	var target := clampf(-0.009 * drive_accel, -0.08, 0.08)

@@ -1045,6 +1045,7 @@ func build_settings(host: Node) -> void:
 	var display := _row(col, 12)
 	host.chk_fpv = _check(display, "默认第一人称")
 	host.chk_fullscreen = _check(display, "全屏显示 (Esc退出)")
+	host.chk_leg_sounds = _check(display, "轮腿机械音效")
 	host.chk_auto_darts = _check(col, "单人自动虚拟飞镖 (关闭可防随机飞镖秒杀前哨)")
 	host.lbl_sens = _label(col, "", 13, MUTED)
 	host.slider_sens = _slider(col, 0.001, 0.008, 0.0002)

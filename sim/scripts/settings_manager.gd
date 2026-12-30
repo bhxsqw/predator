@@ -10,6 +10,7 @@ var enable_auto_aim: bool = true
 var rl_hit_rate: float = 0.42
 var mouse_sensitivity: float = 0.0030
 var default_fpv: bool = true
+var leg_sounds := true
 var fullscreen: bool = false
 var auto_darts: bool = false
 var rl_python_bin: String = ""
@@ -59,6 +60,7 @@ func load_settings() -> void:
 	rl_hit_rate = float(cfg.get_value("gameplay", "rl_hit_rate", rl_hit_rate))
 	mouse_sensitivity = float(cfg.get_value("gameplay", "mouse_sensitivity", mouse_sensitivity))
 	default_fpv = bool(cfg.get_value("gameplay", "default_fpv", default_fpv))
+	leg_sounds = bool(cfg.get_value("gameplay", "leg_sounds", leg_sounds))
 	fullscreen = bool(cfg.get_value("gameplay", "fullscreen", fullscreen))
 	auto_darts = bool(cfg.get_value("gameplay", "auto_darts", auto_darts))
 	apply_window_mode()
@@ -75,6 +77,7 @@ func save_settings() -> void:
 	cfg.set_value("gameplay", "rl_hit_rate", rl_hit_rate)
 	cfg.set_value("gameplay", "mouse_sensitivity", mouse_sensitivity)
 	cfg.set_value("gameplay", "default_fpv", default_fpv)
+	cfg.set_value("gameplay", "leg_sounds", leg_sounds)
 	cfg.set_value("gameplay", "fullscreen", fullscreen)
 	cfg.set_value("gameplay", "auto_darts", auto_darts)
 	cfg.set_value("paths", "aim_script_path", aim_script_path)

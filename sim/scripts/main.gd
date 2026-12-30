@@ -25,6 +25,7 @@ var settings_layer: CanvasLayer
 var chk_rl: CheckBox
 var chk_aim: CheckBox
 var chk_fpv: CheckBox
+var chk_leg_sounds: CheckBox
 var chk_fullscreen: CheckBox
 var chk_auto_darts: CheckBox
 var slider_hit_rate: HSlider
@@ -199,6 +200,7 @@ func _open_settings() -> void:
 	chk_rl.button_pressed = AppSettings.enable_rl_bridge
 	chk_aim.button_pressed = AppSettings.enable_auto_aim
 	chk_fpv.button_pressed = AppSettings.default_fpv
+	chk_leg_sounds.button_pressed = AppSettings.leg_sounds
 	chk_fullscreen.button_pressed = AppSettings.fullscreen
 	if is_instance_valid(chk_auto_darts):
 		chk_auto_darts.button_pressed = AppSettings.auto_darts
@@ -227,6 +229,7 @@ func _apply_and_close_settings() -> void:
 	AppSettings.enable_rl_bridge = chk_rl.button_pressed
 	AppSettings.enable_auto_aim = chk_aim.button_pressed
 	AppSettings.default_fpv = chk_fpv.button_pressed
+	AppSettings.leg_sounds = chk_leg_sounds.button_pressed
 	AppSettings.fullscreen = chk_fullscreen.button_pressed
 	if is_instance_valid(chk_auto_darts):
 		AppSettings.auto_darts = chk_auto_darts.button_pressed

@@ -8,6 +8,9 @@ const PROJECTILE_SCRIPT = preload("res://scripts/projectile.gd")
 const Ballistics = preload("res://scripts/pellet_physics.gd")
 const MESH_BUILDER = preload("res://scripts/robot_mesh_builder.gd")
 const LegMotion = preload("res://scripts/leg_motion.gd")
+const LEG_MOTOR = preload("res://assets/audio/leg_drive.wav")
+const LEG_CONTACT = preload("res://assets/audio/leg_contact.wav")
+const LEG_STOP = preload("res://assets/audio/leg_stop.wav")
 const CALLSIGN_LAYER := 4 # Independent of layer 2 tracers and hit effects.
 # Extra manual depression allows the driver to inspect the front deck.
 const MANUAL_MIN_PITCH := deg_to_rad(-44.0)
@@ -883,6 +886,7 @@ func _drive_player(delta: float) -> void:
 	if not leg_jump_locked and bool(spec["can_jump"]) and _jump_buffer_timer > 0.0 and can_takeoff and jump_cd <= 0.0:
 		stand_high = false
 		_legs.start(stand_lift)
+		_play_leg_sound(LEG_MOTOR, 0.85, lerpf(1.0, 0.82, stand_lift))
 		jump_cd = 0.65
 		velocity.y = 0.0
 		_jump_buffer_timer = 0.0
@@ -905,6 +909,7 @@ func _step_player(delta: float) -> void:
 	_update_player_spin()
 	var prior_velocity := velocity
 	var prior_height := global_position.y + stand_lift * LegMotion.TRAVEL
+	var was_loading := _legs.loading_step
 	if cad_rig.leg:
 		_follow_leg_heading(delta)
 		_legs.loading_step = false
@@ -918,6 +923,8 @@ func _step_player(delta: float) -> void:
 	if spin_top_enabled:
 		_spin_chassis(float(spec["spin_speed"]) * delta)
 	if cad_rig.leg:
+		if _legs.loading_step and not was_loading:
+			_play_leg_sound(LEG_CONTACT, clampf(prior_velocity.length() * 0.28, 0.20, 0.60), 1.16)
 		var yaw := chassis_visual.rotation.y
 		var accel := (velocity - prior_velocity).dot(Vector3.FORWARD.rotated(Vector3.UP, yaw)) / delta
 		# The collision solver moves the tires. Velocity inherited by a shot
@@ -1526,6 +1533,8 @@ func _pull_up(delta: float) -> void:
 		_step_remaining -= dy
 		stand_lift = _step_remaining / _step_height
 		leg_lift = stand_lift
+		if _step_remaining <= 0.0:
+			_play_leg_sound(LEG_STOP, 0.48, 0.94)
 		return
 	var speed := minf(_effective_speed(), _step_distance / delta)
 	velocity = _step_forward * speed
@@ -1541,8 +1550,24 @@ func _begin_ai_jump(speed: float, cooldown: float) -> void:
 	_jump_start_y = global_position.y
 	velocity.y = speed
 
+func _play_leg_sound(clip: AudioStream, gain: float, rate: float) -> void:
+	# Local driver feedback only. The suspension stop overlaps the tire hit.
+	if not AppSettings.leg_sounds or DisplayServer.get_name() == "headless" or gain <= 0.0:
+		return
+	if control_mode != "player" or not (cam_fpv.current or cam_tpv.current):
+		return
+	var voice := AudioStreamPlayer.new()
+	voice.stream = clip
+	voice.volume_db = linear_to_db(gain)
+	voice.pitch_scale = rate
+	voice.finished.connect(voice.queue_free)
+	add_child(voice)
+	voice.play()
+
 func _apply_leg_impact(fall_speed: float) -> void:
-	var retained := 1.0 - LEG_IMPACT_SPEED_LOSS * _legs.impact(fall_speed)
+	var strength := _legs.impact(fall_speed)
+	_play_leg_sound(LEG_CONTACT, 0.88 * strength, lerpf(1.14, 0.96, strength))
+	var retained := 1.0 - LEG_IMPACT_SPEED_LOSS * strength
 	velocity.x *= retained
 	velocity.z *= retained
 
@@ -1557,6 +1582,8 @@ func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 				# No thrust after rolling off an edge or hitting a low ceiling.
 				_reset_leg_motion()
 				return
+			if _legs.phase == LegMotion.Phase.FLIGHT:
+				_play_leg_sound(LEG_STOP, 0.40, 1.15)
 			# A front roller can bear against a step during the push. Reserve
 			# a small forward impulse until the hull clears that very lip.
 			if _legs.phase == LegMotion.Phase.FLIGHT and move_dir != Vector3.ZERO \
@@ -1586,7 +1613,9 @@ func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 					velocity += forward * clipped
 					_lip_drive = Vector3.ZERO
 		LegMotion.Phase.ABSORB:
-			_legs.absorb(delta)
+			var stop := _legs.absorb(delta)
+			if stop > 0.0:
+				_play_leg_sound(LEG_STOP, 0.74 * stop, lerpf(1.10, 0.88, stop))
 			if not is_on_floor():
 				velocity.y -= _gravity * delta
 			_drive_chassis()
