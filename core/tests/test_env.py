@@ -378,13 +378,17 @@ def test_v6_official_rmuc2027_v1_rules():
         ROOT / "configs" / "map_rmuc2027.yaml",
         ROOT / "configs" / "playbooks.yaml",
     )
-    sc = ScenarioConfig(start_mode="full_match", fixed_sentry_ammo=500.0, red_dart_profile="offline", blue_dart_profile="offline")
+    # Measure stance defense without an independent radar mark.
+    sc = ScenarioConfig(
+        start_mode="full_match", fixed_sentry_ammo=500.0, red_dart_profile="offline", blue_dart_profile="offline",
+        blue_radar_profile="offline", red_radar_profile="offline",
+    )
     eng.reset(seed=2027, scenario=sc)
     for r in eng.robots.values():
         r.alive = False
         r.respawn_timer_s = 999.0
 
-    # 1. Official 10,000 Base HP, 1,000 Outpost HP, 0 initial ammo for Infantry/Heavy, 500 free ammo for Sentry
+    # 1. Official 10,000 Base HP, 1,000 Outpost HP, 0 initial ammo for Infantry/Heavy, fixed 500 for this probe
     assert math.isclose(eng.teams["red"].base_max_hp, 10000.0)
     assert math.isclose(eng.teams["red"].outpost_max_hp, 1000.0)
     assert eng.robots["red_infantry_1"].ammo == 0.0
@@ -695,16 +699,24 @@ def test_v71_jam_wave_suppresses_radar_vuln():
     eng.reset(seed=2027, scenario=sc)
     bs = eng.robots["blue_sentry"]
     bs.stance = "defense"
-    # Red has active double vuln on Blue (equal jam levels -> +15% vuln applies)
+    # An active radar multiplier alone cannot apply vulnerability.
     eng.teams["red"].radar_double_vuln_timer_s = 20.0
     eng.teams["red"].jam_wave_level = 1
     eng.teams["blue"].jam_wave_level = 1
+    assert math.isclose(eng._defense_multiplier(bs), 0.5)
+    for _ in range(15):
+        eng._update_mark(bs, 0.0)
+    assert bs.radar_mark == 120
+    assert math.isclose(eng._defense_multiplier(bs), 0.9)
+    eng._update_mark(bs, 2.0)
+    assert math.isclose(bs.radar_mark, 119.2)
     mult_unblocked = eng._defense_multiplier(bs)
+    assert math.isclose(mult_unblocked, 0.8)
 
     # Blue escalates Red's jam wave difficulty to Lv.2 (> Blue's Lv.1) -> Red's radar vuln is SUPPRESSED!
     eng.teams["red"].jam_wave_level = 2
     mult_suppressed = eng._defense_multiplier(bs)
-    assert mult_suppressed < mult_unblocked
+    assert mult_suppressed < mult_unblocked and math.isclose(mult_suppressed, 0.5)
 
 
 def test_v71_team_hit_rate_and_adaptive_armor():
@@ -1195,3 +1207,47 @@ def test_rune_opportunities_and_durations():
         eng._large_rune(ts, hits, 9.5)
         assert ts.rune_buff_timer_s == expected
         assert (ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult) == (3, 0.5, 5)
+
+
+def test_dart_damage_and_timeout_order():
+    eng, _ = _field_probe()
+    red, blue = eng.teams["red"], eng.teams["blue"]
+    red.dart_hit_prob = 1.0
+    blue.outpost_owner = "red"
+    blue.tech_core_level = 4
+    for i in range(4):
+        eng._dart_queue = [(eng.t, "red")]
+        eng._tick_darts()
+        assert blue.base_hp == 10000 - 200 * (i + 1)
+        assert blue.base_buff_disabled_timer_s == 30
+        assert blue.base_armor_open == (i == 3)
+    assert red.dart_damage == 800
+    red.base_hp = 3000
+    eng._check_base_thresholds(red)
+    assert not red.base_armor_open
+    eng.set_match_time(420)
+    eng._check_termination()
+    assert eng.winner == "red" and eng.win_reason == "total_damage_tiebreak"
+    blue.dart_damage = 800
+    eng._check_termination()
+    assert eng.winner == "red" and eng.win_reason == "total_hp_tiebreak"
+
+
+def test_mark_time_is_shared_and_does_not_stack():
+    eng, _ = _field_probe()
+    ts = eng.teams["red"]
+    ts.radar_coverage = 1.0
+    ts.radar_noise_std_m = 0.0
+    for slot in ("infantry_1", "sentry"):
+        r = eng.robots["blue_" + slot]
+        r.alive = True
+        r.radar_mark = 120
+    for _ in range(299):
+        eng._tick_radar_double_vuln(0.2)
+    assert ts.radar_earned == 0
+    eng._tick_radar_double_vuln(0.2)
+    assert ts.radar_earned == 1 and ts.radar_double_vuln_timer_s == 30
+    ts.jam_wave_level = 2
+    for _ in range(30):
+        eng._tick_radar_double_vuln(0.2)
+    assert ts.radar_mark_seconds == 0

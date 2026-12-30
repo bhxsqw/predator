@@ -264,10 +264,8 @@ class RMUC2027Engine:
                 radar_coverage=float(rprof["coverage_prob"]),
                 radar_delay_s=float(rprof["delay_s"]),
                 radar_noise_std_m=float(rprof["pos_noise_std_m"]),
-                radar_double_vuln_charges=int(rprof["double_vuln_triggers"]),
                 radar_double_vuln_bonus=float(rprof.get("double_vuln_bonus", 0.15)),
                 radar_double_vuln_mult=1.0 + float(rprof.get("double_vuln_bonus", 0.15)),
-                radar_next_trigger_s=float(self.rng.uniform(45.0, 95.0)),
                 radar_dropout_t=drop_t,
                 radar_dropout_dur_s=drop_dur,
                 info_wave_profile=iw_name,
@@ -630,7 +628,6 @@ class RMUC2027Engine:
             ts.tech_core_level = int(self.rng.integers(0, cap_now + 1)) if cap_now > 0 else 0
             ts.tech_core_income_per_10s = float(sum(tc_incomes[: ts.tech_core_level]))
             ts.tech_core_cooldown_s = float(self.rng.uniform(0.0, 18.0))
-            ts.radar_next_trigger_s = self.t + float(self.rng.uniform(15.0, 60.0))
             # Realistic midgame gold balance (covers tight and rich RMUC 2027 economy states)
             ts.gold = float(self.rng.uniform(90.0, 950.0))
             ts.gold_earned_total = max(800.0, ts.gold + elapsed * 2.5)
@@ -1299,15 +1296,15 @@ class RMUC2027Engine:
             if ts.radar_double_vuln_timer_s > 0.0:
                 ts.radar_double_vuln_timer_s = max(0.0, ts.radar_double_vuln_timer_s - dt)
             if ts.outpost_buff_disabled_timer_s > 0.0:
-                ts.outpost_buff_disabled_timer_s = max(0.0, ts.outpost_buff_disabled_timer_s - dt)
-            if ts.base_force_open_timer_s > 0.0:
-                ts.base_force_open_timer_s = max(0.0, ts.base_force_open_timer_s - dt)
+                ts.outpost_buff_disabled_timer_s = max(0.0, round(ts.outpost_buff_disabled_timer_s - dt, 9))
+            if ts.base_buff_disabled_timer_s > 0.0:
+                ts.base_buff_disabled_timer_s = max(0.0, round(ts.base_buff_disabled_timer_s - dt, 9))
             if ts.tech_core_cooldown_s > 0.0:
                 ts.tech_core_cooldown_s = max(0.0, ts.tech_core_cooldown_s - dt)
 
         self._tick_faults_and_waves(dt)
         self._tick_economy(dt)
-        self._tick_radar_double_vuln()
+        self._tick_radar_double_vuln(dt)
         self._tick_darts()
 
         for r in self.robots.values():
@@ -1506,33 +1503,48 @@ class RMUC2027Engine:
     def _add_stat(self, key: str, amount: float = 1.0) -> None:
         self.step_stats[key] = self.step_stats.get(key, 0.0) + amount
 
-    def _tick_radar_double_vuln(self) -> None:
-        for team in ("red", "blue"):
-            ts = self.teams[team]
-            opp = "blue" if team == "red" else "red"
-            opp_ts = self.teams[opp]
-            if not self.is_radar_online(team):
+    @staticmethod
+    def _update_mark(r: RobotState, error: float) -> None:
+        if error < 1.6:
+            r.radar_change = max(0.0, r.radar_change) + (1.0 if error < 0.8 else 0.5)
+        else:
+            r.radar_change = min(0.0, r.radar_change) - 0.8
+        r.radar_mark = max(0.0, min(150.0, r.radar_mark + r.radar_change))
+
+    def _tick_radar_double_vuln(self, dt: float) -> None:
+        for team, ts in self.teams.items():
+            other = self.teams["red" if team == "blue" else "blue"]
+            online = self.is_radar_online(team)
+            ts.radar_sample_elapsed += dt
+            while ts.radar_sample_elapsed >= 0.2 - 1e-7:
+                ts.radar_sample_elapsed -= 0.2
+                for r in self.robots.values():
+                    if r.team == team or not r.alive:
+                        continue
+                    # Radial error of an isotropic Gaussian station report.
+                    r.radar_silence += 0.2
+                    if online and self.rng.random() < ts.radar_coverage:
+                        error = 0.0 if r.fault_type == "loc_offline" else self.rng.rayleigh(ts.radar_noise_std_m)
+                        r.radar_silence = 0.0
+                        self._update_mark(r, error)
+                    elif r.radar_silence >= 0.5 - 1e-7:
+                        r.radar_silence -= 0.5
+                        self._update_mark(r, math.inf)
+            if ts.jam_wave_level > other.jam_wave_level:
                 continue
-            # Official RMUC 2027 p.115: when our jam wave difficulty > opponent's, our radar CANNOT accumulate/trigger vuln!
-            # (Note: opp_ts.jam_wave_level is difficulty of opponent's jammer; ts.jam_wave_level is difficulty WE face!)
-            if ts.jam_wave_level > opp_ts.jam_wave_level:
+            if not online or not any(r.team != team and r.alive and r.radar_mark >= 100 for r in self.robots.values()):
                 continue
-            if ts.radar_double_vuln_charges <= 0 or ts.radar_double_vuln_timer_s > 0.0:
-                continue
-            if self.t < ts.radar_next_trigger_s:
-                continue
-            opp_spawn = self.graph.resolve_anchor(opp, "OWN_SUPPLY")
-            exposed = sum(
-                1 for r in self.robots.values() if r.team == opp and r.alive and r.current_node_idx != opp_spawn
-            )
-            if exposed >= 2:
-                prof = self.rules["radar_profiles"][ts.radar_profile]
-                dur = float(prof["double_vuln_duration_s"])
-                if dur > 0.0:
-                    ts.radar_double_vuln_charges -= 1
-                    ts.radar_double_vuln_timer_s = dur
-                    ts.radar_next_trigger_s = self.t + dur + float(self.rng.uniform(45.0, 85.0))
-                    self.step_events.append(f"[{self.t:.0f}s] {team.upper()} 雷达触发双倍易伤 ({dur:.0f}s)")
+            profile = self.rules["radar_profiles"][ts.radar_profile]
+            if ts.radar_earned < profile["double_vuln_triggers"]:
+                ts.radar_mark_seconds += dt
+                if ts.radar_mark_seconds >= 60 - 1e-7:
+                    ts.radar_mark_seconds = 0.0
+                    ts.radar_earned += 1
+                    ts.radar_double_vuln_charges += 1
+            if ts.radar_double_vuln_charges > 0 and ts.radar_double_vuln_timer_s <= 1e-7:
+                ts.radar_double_vuln_charges -= 1
+                ts.radar_double_vuln_timer_s = profile["double_vuln_duration_s"]
+                self.step_events.append(f"[{self.t:.0f}s] {team.upper()} 雷达标记易伤翻倍 30 秒")
 
     def _tick_darts(self) -> None:
         d_cfg = self.rules["darts"]
@@ -1552,12 +1564,12 @@ class RMUC2027Engine:
             hit_outpost = tts.outpost_alive and tts.outpost_owner == target_team and (self.rng.random() < 0.60)
             src_node = self.graph.nodes[self.graph.resolve_anchor(firing_team, "OWN_BASE")]
             if hit_outpost:
-                dmg = float(d_cfg["damage_outpost"])
+                dmg = min(tts.outpost_hp, d_cfg["damage_outpost"])
+                fts.dart_damage += dmg
                 tts.outpost_hp = max(0.0, tts.outpost_hp - dmg)
                 tts.outpost_buff_disabled_timer_s = float(d_cfg["outpost_buff_disable_s"])
                 if tts.outpost_hp <= 0.0:
-                    tts.outpost_alive = False
-                    tts.outpost_ever_destroyed = True
+                    self._resolve_ruins(self.territories[f"{target_team}_outpost_territory"])
                     self.step_events.append(f"[{self.t:.0f}s] {firing_team.upper()} 飞镖击毁 {target_team.upper()} 前哨站!")
                 else:
                     self.step_events.append(
@@ -1568,14 +1580,19 @@ class RMUC2027Engine:
                     ActiveCombatLine(f"{firing_team}_dart", f"{target_team}_outpost", src_node.x, src_node.y, tgt_node.x, tgt_node.y, "dart")
                 )
             else:
-                dmg = float(d_cfg["damage_base"])
-                tts.base_hp = max(0.0, tts.base_hp - dmg)
-                tts.base_force_open_timer_s = max(tts.base_force_open_timer_s, float(d_cfg["base_armor_force_open_s"]))
+                # The training commander uses the fixed base target.
+                dmg = min(tts.base_hp, d_cfg["damage_base"])
+                tts.base_hp -= dmg
+                fts.dart_damage += dmg
+                fts.dart_base_hits += 1
+                tts.base_buff_disabled_timer_s = d_cfg["base_buff_disable_s"]
+                if fts.dart_base_hits == 4:
+                    tts.base_armor_open = True
+                live = [r for r in self.robots.values() if r.team == firing_team and r.alive and r.robot_class == "infantry"]
+                for r in live:
+                    self.grant_infantry_xp(r, 200.0 / len(live))
                 self._check_base_thresholds(tts)
-                if target_team == self.agent_team:
-                    self.step_stats["own_base_dmg"] += dmg
-                else:
-                    self.step_stats["enemy_base_dmg"] += dmg
+                self._add_stat("own_base_dmg" if target_team == self.agent_team else "enemy_base_dmg", dmg)
                 self.step_events.append(f"[{self.t:.0f}s] {firing_team.upper()} 飞镖命中 {target_team.upper()} 基地 (-{dmg:.0f} HP)")
                 tgt_node = self.graph.nodes[self.graph.resolve_anchor(target_team, "OWN_BASE")]
                 self.active_combat_lines.append(
@@ -2091,12 +2108,11 @@ class RMUC2027Engine:
             _, _, s_def, s_vuln, _ = self._sentry_stance_stats(r)
             max_def = max(max_def, s_def)
             max_vuln = max(max_vuln, s_vuln)
-        opp_radar_can_vuln = self.is_radar_online(opp_ts.team) and (opp_ts.jam_wave_level <= ts.jam_wave_level)
-        if opp_radar_can_vuln and opp_ts.radar_double_vuln_timer_s > 0.0:
-            max_vuln = max(max_vuln, opp_ts.radar_double_vuln_bonus)
-        # Official Sec 5.1.5.4: positioning module offline -> enemy radar marks ALWAYS accurate (+20% vuln!)
-        if opp_radar_can_vuln and r.fault_type == "loc_offline" and r.fault_timer_s > 0.0:
-            max_vuln = max(max_vuln, 0.20)
+        radar = 0.20 if r.radar_mark >= 120 else (0.15 if r.radar_mark >= 100 else 0.0)
+        if r.fault_type == "loc_offline" and r.fault_timer_s > 0 and self.is_radar_online(opp_ts.team):
+            radar = 0.20
+        if opp_ts.jam_wave_level <= ts.jam_wave_level and self.is_radar_online(opp_ts.team):
+            max_vuln = max(max_vuln, radar * (2 if opp_ts.radar_double_vuln_timer_s > 0 else 1))
         if self.is_breaching_enemy_fortress(r):
             max_vuln = max(max_vuln, float(self.rules["structures"].get("fortress_breach_enemy_vuln", 1.00)))
 

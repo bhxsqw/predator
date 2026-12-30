@@ -63,10 +63,10 @@ darts:
   total_darts_per_match: 4          # Hard cap: 4 darts total per team per match
   window_range_s: [65.0, 340.0]     # Random launch window(s) across the match (1x4 or 2x2)
   salvo_interval_s: 2.0
-  damage_base: 500.0                # Scaled for 10,000 HP base
-  damage_outpost: 350.0             # Damage per dart hit on 1,000 HP outpost
+  damage_base: 200.0                # Virtual commander uses the fixed target
+  damage_outpost: 1000.0             # Damage per dart hit on 1,000 HP outpost
   outpost_buff_disable_s: 30.0      # Official Sec 5.7.3: dart hit disables outpost/base buff for 30s
-  base_armor_force_open_s: 30.0     # Dart hit exposes base armor
+  base_buff_disable_s: 30.0
   quality_profiles:
     offline: {hit_prob: 0.0, weight: 0.45}
     weak:    {hit_prob: 0.25, weight: 0.18}
@@ -418,8 +418,8 @@ radar_profiles:
     coverage_prob: 0.45
     delay_s: 2.2
     pos_noise_std_m: 1.4
-    double_vuln_triggers: 1
-    double_vuln_duration_s: 15.0
+    double_vuln_triggers: 2
+    double_vuln_duration_s: 30.0
     double_vuln_bonus: 0.15         # Official Sec 5.6.4.1 radar mark vulnerability (+15%)
   medium:
     label: "中等雷达"
@@ -428,7 +428,7 @@ radar_profiles:
     delay_s: 1.0
     pos_noise_std_m: 0.75
     double_vuln_triggers: 2
-    double_vuln_duration_s: 20.0
+    double_vuln_duration_s: 30.0
     double_vuln_bonus: 0.15
   strong:
     label: "强雷达"

@@ -150,7 +150,7 @@ class MissionQueueController:
             return np.array([node_idx, STANCES.index("mobile"), FIRE_INTENTS.index("combat"), 0], dtype=np.int64)
 
         if cur.task == "DESTROY_ENEMY_OUTPOST":
-            if not opp_ts.outpost_alive:
+            if not opp_ts.outpost_alive or opp_ts.outpost_owner == team:
                 self._advance(eng.t, "enemy_outpost_destroyed")
                 return self._current_action_or_rl(env, rl_act_np)
             node_idx = eng.graph.resolve_anchor(team, "ENEMY_OUTPOST")
@@ -158,7 +158,7 @@ class MissionQueueController:
             return np.array([node_idx, STANCES.index(stance), FIRE_INTENTS.index("siege"), 0], dtype=np.int64)
 
         if cur.task == "BREACH_ENEMY_FORTRESS":
-            if opp_ts.base_armor_open or opp_ts.base_force_open_timer_s > 0.0:
+            if opp_ts.base_armor_open:
                 self._advance(eng.t, "enemy_base_armor_opened")
                 return self._current_action_or_rl(env, rl_act_np)
             node_idx = eng.graph.resolve_anchor(team, "ENEMY_FORTRESS")

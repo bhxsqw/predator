@@ -42,10 +42,9 @@
       340.0
     ],
     "salvo_interval_s": 2.0,
-    "damage_base": 500.0,
-    "damage_outpost": 350.0,
+    "damage_base": 200.0,
+    "damage_outpost": 1000.0,
     "outpost_buff_disable_s": 30.0,
-    "base_armor_force_open_s": 30.0,
     "quality_profiles": {
       "offline": {
         "hit_prob": 0.0,
@@ -63,7 +62,8 @@
         "hit_prob": 0.78,
         "weight": 0.2
       }
-    }
+    },
+    "base_buff_disable_s": 30.0
   },
   "energy_mechanism": {
     "enabled": true,
@@ -581,8 +581,8 @@
       "coverage_prob": 0.45,
       "delay_s": 2.2,
       "pos_noise_std_m": 1.4,
-      "double_vuln_triggers": 1,
-      "double_vuln_duration_s": 15.0,
+      "double_vuln_triggers": 2,
+      "double_vuln_duration_s": 30.0,
       "double_vuln_bonus": 0.15
     },
     "medium": {
@@ -592,7 +592,7 @@
       "delay_s": 1.0,
       "pos_noise_std_m": 0.75,
       "double_vuln_triggers": 2,
-      "double_vuln_duration_s": 20.0,
+      "double_vuln_duration_s": 30.0,
       "double_vuln_bonus": 0.15
     },
     "strong": {

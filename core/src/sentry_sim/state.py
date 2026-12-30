@@ -31,6 +31,9 @@ class RobotState:
     first_cards: set[str] = field(default_factory=set)
     breach_progress_s: float = 0.0
     breach_pause_s: float = 0.0
+    radar_silence: float = 0.0
+    radar_mark: float = 0.0
+    radar_change: float = 0.0
     edge_grants_buff: bool = False
     edge_crossing_buff_type: str = "none"
     is_moving: bool = False
@@ -158,7 +161,6 @@ class TeamState:
     base_max_hp: float = 10000.0
     base_min_hp: float = 10000.0
     base_armor_open: bool = False
-    base_force_open_timer_s: float = 0.0
     base_buff_disabled_timer_s: float = 0.0
     dart_base_hits: int = 0
     dart_damage: float = 0.0
@@ -224,11 +226,13 @@ class TeamState:
     radar_coverage: float = 0.75
     radar_delay_s: float = 1.0
     radar_noise_std_m: float = 0.75
-    radar_double_vuln_charges: int = 2
+    radar_double_vuln_charges: int = 0
+    radar_mark_seconds: float = 0.0
+    radar_sample_elapsed: float = 0.0
+    radar_earned: int = 0
     radar_double_vuln_timer_s: float = 0.0    # Active vulnerability placed ON enemy team
     radar_double_vuln_mult: float = 1.15
     radar_double_vuln_bonus: float = 0.15
-    radar_next_trigger_s: float = 70.0
     radar_last_packet_t: float = -99.0
     radar_dropout_t: float = -1.0
     radar_dropout_dur_s: float = 0.0
