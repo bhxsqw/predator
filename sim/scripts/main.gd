@@ -56,6 +56,9 @@ func _ready() -> void:
 	NetworkManager.connection_failed_signal.connect(_on_connection_failed)
 
 func _setup_environment() -> void:
+	# Keep subpixel bevels and team markings longer in the player's view.
+	# The separate aiming viewport retains its own sampling settings.
+	get_viewport().mesh_lod_threshold = 0.5
 	# Match the field's midtones on Godot 4.3's sRGB compatibility path.
 	# Avoid reducing emissive targets or the HUD via a global exposure change.
 	var compatibility := RenderingServer.get_rendering_device() == null

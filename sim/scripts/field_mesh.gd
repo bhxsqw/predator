@@ -3,6 +3,7 @@ extends RefCounted
 ## projection so a polygon straddling the pitch never bridges the two slopes.
 const F = preload("res://scripts/field_layout.gd")
 const SURFACE = preload("res://scripts/arena_surface.gdshader")
+static var _grain_map: ImageTexture
 var shapes: Array = []
 var blue := false
 var paint := "red"
@@ -14,6 +15,18 @@ var _render := DisplayServer.get_name() != "headless"
 func _init() -> void:
 	if not _render:
 		return
+	# One seamless texture shared by all finishes. Filter along the viewing
+	# direction without also blurring across the track at low camera angles.
+	if _grain_map == null:
+		var noise := FastNoiseLite.new()
+		noise.seed = 2027
+		noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		noise.frequency = 0.025
+		noise.fractal_octaves = 5
+		noise.fractal_gain = 0.70
+		var pixels := noise.get_seamless_image(512, 512)
+		pixels.generate_mipmaps()
+		_grain_map = ImageTexture.create_from_image(pixels)
 	# Albedo, sheet width in metres (zero for unjointed finishes), grain, sheen.
 	for spec in [
 		["pvc", "393c41", 2.0, 0.50, 0.39], ["deck", "6e6f70", 1.22, 0.86, 0.18],
@@ -25,6 +38,7 @@ func _init() -> void:
 	]:
 		var mat := ShaderMaterial.new()
 		mat.shader = SURFACE
+		mat.set_shader_parameter("grain_map", _grain_map)
 		mat.set_shader_parameter("tint", Color(spec[1]))
 		mat.set_shader_parameter("panel", spec[2])
 		mat.set_shader_parameter("grain", spec[3])
