@@ -38,6 +38,10 @@ func _ready() -> void:
 		await _check_wall_approach(GameConfig.rm_to_godot(9.52, 7.5, 0.23), angle, false)
 	for angle in [-30, 25, 30, 31]:
 		await _check_wall_approach(GameConfig.rm_to_godot(8.42, 7.5, 0.03), angle, true)
+	for blue in [false, true]:
+		for from_west in [false, true]:
+			await _jump_over_beam(blue, from_west, false)
+			await _jump_over_beam(blue, from_west, true)
 	print("Leg jump checks complete, failures=", failures)
 	get_tree().quit(1 if failures else 0)
 
@@ -287,4 +291,59 @@ func _check_wall_approach(spawn: Vector3, angle: float, stand: bool, approach_ti
 	var crossed := car.is_on_floor() and car.position.x > start.x + 0.30 and car.position.y > start.y + 0.07
 	_check(started == expected, label + " trigger mismatch")
 	_check(crossed == expected, label + " crossing mismatch")
+	car.queue_free()
+
+func _jump_over_beam(blue: bool, from_west: bool, braced: bool) -> void:
+	# The double-arrow outer lane has a thin roof 27 cm above a 20 cm road.
+	# The wheels can land on the beam, but must roll off onto the opposite road.
+	var center := GameConfig.Field.side(Vector2(GameConfig.Field.FAR_X, 0.57), blue)
+	var dx := 1.0 if from_west else -1.0
+	var car := Robot.new()
+	car.archetype = "leg_infantry"
+	car.gimbal_yaw = -dx * PI * 0.5
+	car.position = GameConfig.rm_to_godot(center.x - dx * 1.43, center.y, 0.23)
+	add_child(car)
+	var hz := Engine.physics_ticks_per_second
+	for i in roundi(0.4 * hz):
+		await get_tree().physics_frame
+	var label := "Beam at %s, direction %d, braced %s" % [center, dx, braced]
+	var forward := Vector3.RIGHT * dx
+	_check(car._leg_beam_rise(forward) == 0.0, label + " boosted too far from the mouth")
+	if blue:
+		car.toggle_stand()
+		for i in roundi(0.3 * hz):
+			await get_tree().physics_frame
+	_key(KEY_W, true)
+	for i in roundi(1.15 * hz):
+		await get_tree().physics_frame
+		if not braced and (center.x - car.position.x) * dx < 0.85:
+			break
+	_check(car._braced_against_step(forward) == braced, label + " approach failed")
+	_check(car._leg_beam_rise(-forward) == 0.0 and car._leg_beam_rise(Vector3.ZERO) == 0.0, label + " boosted without forward drive")
+	_check(car._leg_beam_rise(forward.rotated(Vector3.UP, deg_to_rad(21))) == 0.0, label + " boosted across the lane")
+	var start := car.position.y
+	var peak := 0.0
+	_key(KEY_SPACE, true)
+	for i in roundi(1.6 * hz):
+		await get_tree().physics_frame
+		if i == 0:
+			_key(KEY_SPACE, false)
+		peak = maxf(peak, car.position.y - start)
+		if (car.position.x - center.x) * dx > 0.95:
+			break
+	_key(KEY_W, false)
+	_check(peak > 0.32 and peak < 0.37, label + " unexpected clearance " + str(peak))
+	_check((car.position.x - center.x) * dx > 0.9 and car.is_on_floor() and absf(car.position.y - start) < 0.03, label + " did not reach the far side")
+	_check(car.active_crossing_types.has("vault_tunnel"), label + " missing crossing credit")
+	# The same robot must revert to its normal stroke once across.
+	for i in roundi(0.5 * hz):
+		await get_tree().physics_frame
+	start = car.position.y
+	peak = 0.0
+	_key(KEY_SPACE, true)
+	for i in roundi(0.5 * hz):
+		await get_tree().physics_frame
+		peak = maxf(peak, car.position.y - start)
+	_key(KEY_SPACE, false)
+	_check(peak > 0.22 and peak < 0.255, label + " normal jump changed on exit")
 	car.queue_free()

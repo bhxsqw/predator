@@ -9,9 +9,11 @@ const HIGH_LOAD_TIME := 0.11
 const PUSH_TIME := 0.14
 const RETRACT_TIME := 0.10
 const STEP_RETRACT_TIME := 0.06
+const BRACE_TIME := 0.11
 const TUCK := (0.150 - Rig.LEG_MIN) / TRAVEL
 const BRACE := (0.230 - Rig.LEG_MIN) / TRAVEL
 const RELEASE_SPEED := 1.08 # m/s after extending the legs, not from the low stop.
+const BEAM_CLEARANCE := 0.07 # Wheel clearance above the roof before extending to land.
 const DESCENT_SCALE := 2.25 # Shorten the drop after the apex of a powered jump only.
 const STEP_TRIGGER := deg_to_rad(-5.5)
 const HARD_LANDING_SPEED := 2.6
@@ -29,15 +31,25 @@ var step_ahead := false
 var _elapsed := 0.0
 var _start_lift := 0.0
 var _load_time := 0.0
+var _release_speed := RELEASE_SPEED
+var _brace_time := BRACE_TIME
 var _contact_travel := 0.0
 var _compression_time := 0.0
 var _pitch_rate := 0.0
 var _stabilized := 0.0
 var _impact := 0.0
 
-func start(stand: float) -> void:
+func start(stand: float, beam_rise: float, gravity: float) -> void:
 	phase = Phase.PUSH
-	step_ahead = false
+	step_ahead = beam_rise > 0.0
+	_release_speed = RELEASE_SPEED
+	_brace_time = BRACE_TIME
+	if step_ahead:
+		# The linkage supplies the first part of wheel clearance. Only the
+		# remaining height needs ballistic lift. Keep the wheels tucked to apex.
+		var rise := beam_rise + BEAM_CLEARANCE - (1.0 - TUCK) * TRAVEL
+		_release_speed = sqrt(2.0 * gravity * rise)
+		_brace_time = _release_speed / gravity
 	_elapsed = 0.0
 	_start_lift = stand
 	_load_time = lerpf(LOAD_TIME, HIGH_LOAD_TIME, stand)
@@ -54,12 +66,12 @@ func push(delta: float) -> void:
 		return
 	var duration := PUSH_TIME * sqrt(1.0 - base)
 	var u := clampf((_elapsed - _load_time) / duration, 0.0, 1.0)
-	lift = lerpf(base, 1.0, smoothstep(0.0, 1.0, u)) + u * u * (u - 1.0) * RELEASE_SPEED * duration / TRAVEL
+	lift = lerpf(base, 1.0, smoothstep(0.0, 1.0, u)) + u * u * (u - 1.0) * _release_speed * duration / TRAVEL
 	if is_equal_approx(u, 1.0):
 		lift = 1.0
 		phase = Phase.FLIGHT
 		_elapsed = 0.0
-		body_speed = RELEASE_SPEED
+		body_speed = _release_speed
 
 func flight(delta: float, gravity: float) -> float:
 	# Subtract the change of leg length from body displacement. Retracting
@@ -70,7 +82,7 @@ func flight(delta: float, gravity: float) -> float:
 	if _elapsed <= retract_time:
 		lift = lerpf(1.0, TUCK, smoothstep(0.0, retract_time, _elapsed))
 	else:
-		lift = lerpf(TUCK, BRACE, smoothstep(0.11, 0.20, _elapsed))
+		lift = lerpf(TUCK, BRACE, smoothstep(_brace_time, _brace_time + 0.09, _elapsed))
 	# Split the tick at the apex. Preserve takeoff speed and clearance,
 	# then accelerate the descent without a discontinuity in velocity.
 	var rise_time := clampf(body_speed / gravity, 0.0, delta)

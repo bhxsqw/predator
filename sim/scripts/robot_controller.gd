@@ -25,6 +25,7 @@ const LEG_SWITCH_ANGLE := deg_to_rad(140.0)
 const LEG_JUMP_ALIGNMENT := cos(deg_to_rad(20.0)) - 0.00001
 const LEG_STEP_ALIGNMENT := cos(deg_to_rad(30.0)) - 0.00001
 const LEG_STEP_MIN_RISE := 0.075
+const LEG_BEAM_APPROACH := 1.15 # Axle to beam centre, including the powered stroke.
 const LEG_YAW_SPEED := 11.0
 const LEG_YAW_ACCEL := 110.0
 
@@ -841,7 +842,10 @@ func _leg_drive_velocity(drive: Vector2, target: Vector2, delta: float) -> Vecto
 		# The wheels can drive during extension. No reverse torque mid-stroke.
 		if drive.is_zero_approx() and not _leg_front_ready(Vector3(target.x, 0, target.y).normalized()):
 			return drive
-		return drive.move_toward(target, 5.0 * delta) if drive.dot(target) >= drive.length_squared() else drive
+		# Keep normal wheel torque on the approach to a beam. Once the tires
+		# leave the road, the same no-air-control rule applies to both jumps.
+		var push_accel := LEG_DRIVE_ACCEL if _legs.step_ahead else 5.0
+		return drive.move_toward(target, push_accel * delta) if drive.dot(target) >= drive.length_squared() else drive
 	var accel := LEG_BRAKE_ACCEL if target.is_zero_approx() or drive.dot(target) < 0.0 else LEG_DRIVE_ACCEL
 	if not target.is_zero_approx():
 		accel = minf(accel, drive.distance_to(target) * 11.5)
@@ -894,7 +898,7 @@ func _drive_player(delta: float) -> void:
 	var can_takeoff := is_on_floor() and get_floor_normal().y >= 0.90 and _legs.phase == LegMotion.Phase.IDLE
 	if not leg_motion_locked and bool(spec["can_jump"]) and _jump_buffer_timer > 0.0 and can_takeoff and jump_cd <= 0.0:
 		stand_high = false
-		_legs.start(stand_lift)
+		_legs.start(stand_lift, _leg_beam_rise(move_dir), _gravity)
 		_play_leg_sound(LEG_MOTOR, 0.85, lerpf(1.0, 0.82, stand_lift))
 		jump_cd = 0.65
 		velocity.y = 0.0
@@ -1592,6 +1596,44 @@ func _braced_against_step(direction: Vector3, alignment := LEG_JUMP_ALIGNMENT) -
 			return true
 	return false
 
+func _leg_beam_rise(direction: Vector3) -> float:
+	# Select the stronger push only when driving into a tunnel mouth.
+	if direction.is_zero_approx():
+		return 0.0
+	var p := GameConfig.godot_to_rm(global_position)
+	var pos := Vector2(p.x, p.y)
+	var drive := Vector2(direction.x, -direction.z)
+	for portal in GameConfig.Field.PORTALS:
+		var center := GameConfig.Field.side(portal.p, p.y > GameConfig.Field.SIZE.y * 0.5)
+		var width_axis: Vector2 = portal.across
+		var offset := pos - center
+		if absf(offset.dot(width_axis)) > 0.4:
+			continue
+		var normal := width_axis.orthogonal()
+		var depth := offset.dot(normal)
+		if absf(depth) <= portal.depth * 0.5 or absf(depth) > LEG_BEAM_APPROACH:
+			continue
+		normal *= signf(depth)
+		if not _faces_step(Vector2(normal.x, -normal.y), direction, LEG_JUMP_ALIGNMENT):
+			continue
+		var target := pos + drive * (absf(depth) / -drive.dot(normal))
+		if absf((target - center).dot(width_axis)) > 0.4:
+			continue
+		# Probe down through the roof. A horizontal step ray can pass above
+		# or below the thin beam. The approach may descend to the tunnel floor.
+		var underside := GameConfig.rm_to_godot(target.x, target.y, portal.soffit)
+		if global_position.y >= underside.y:
+			continue
+		var query := PhysicsRayQueryParameters3D.create(underside + Vector3.UP * 0.22, underside - Vector3.UP * 0.01, 1)
+		var hit := get_world_3d().direct_space_state.intersect_ray(query)
+		if hit.is_empty() or hit.normal.y < 0.95 or not hit.collider is StaticBody3D:
+			continue
+		var road := GameConfig.rm_to_godot(target.x, target.y, portal.floor)
+		var rise: float = hit.position.y - minf(road.y, global_position.y - safe_margin)
+		if rise >= 0.24 and rise <= 0.45:
+			return rise
+	return 0.0
+
 func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 	match _legs.phase:
 		LegMotion.Phase.PUSH:
@@ -1607,7 +1649,8 @@ func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 			if _legs.phase == LegMotion.Phase.FLIGHT:
 				_play_leg_sound(LEG_STOP, 0.40, 1.15)
 				braced = braced or _braced_against_step(move_dir)
-				if not move_dir.is_zero_approx() and _leg_front_ready(move_dir) and _can_climb_ahead(move_dir, 0.48, braced):
+				if not move_dir.is_zero_approx() and _leg_front_ready(move_dir) \
+						and (_legs.step_ahead or _can_climb_ahead(move_dir, 0.48, braced)):
 					_legs.step_ahead = true
 					# Only a roller bearing against the riser can push off from
 					# rest. A free takeoff can recover at most its own momentum.
@@ -1709,9 +1752,11 @@ func _leg_front_contact_persists() -> bool:
 	var wall := _wall_normals[0]
 	if not _faces_step(wall, Vector3.ZERO, LEG_STEP_ALIGNMENT):
 		return false
-	if not test_move(global_transform, Vector3.ZERO, _wall_probe, safe_margin * 2.0 + 0.002, true, 16):
-		return false
 	var normal := Vector3(wall.x, 0, wall.y)
+	# Sweep into the face. An overlap alone can miss the thin horizontal
+	# strip between the tunnel ceiling and the top of the beam.
+	if not test_move(global_transform, -normal * (safe_margin + 0.005), _wall_probe, safe_margin, true, 16):
+		return false
 	for i in _wall_probe.get_collision_count():
 		if _wall_probe.get_normal(i).dot(normal) > 0.9999 and _wall_probe.get_collider(i) is StaticBody3D:
 			return true
