@@ -4,7 +4,7 @@ const Portraits = preload("res://scripts/robot_portraits.gd")
 const SLOTS := [1, 2, 3, 4, 6, 7]
 const MAP := Rect2(1460, 772.5, 400, 215)
 const LOWER_OFFSET := Vector2(0, 0.5)
-const KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_Q, KEY_B, KEY_R, KEY_G,
+const KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_SHIFT, KEY_B, KEY_R, KEY_G,
 	KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_V, KEY_TAB, KEY_H]
 
 var system_messages: Array = []

@@ -95,12 +95,18 @@ func server_request_econ_action(robot_id: String, action: String) -> void:
 				"remote_heal": MatchRules.try_remote_heal(r)
 
 @rpc("any_peer", "unreliable_ordered")
-func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy: float, gp: float, stance_str: String) -> void:
+func server_push_player_transform(robot_id: String, pos: Vector3, cy: float, gy: float, gp: float, stance_str: String, spinning := false) -> void:
 	if not multiplayer.is_server():
 		return
 	if MatchRules.robots.has(robot_id) and is_instance_valid(MatchRules.robots[robot_id]):
 		var r: Node = MatchRules.robots[robot_id]
 		if r.peer_owner_id == multiplayer.get_remote_sender_id() and r.is_alive:
+			# Keep the remote interpolation targets in sync with the received pose.
+			r.net_target_pos = pos
+			r.net_target_chassis_yaw = cy
+			r.net_target_gimbal_yaw = gy
+			r.net_target_gimbal_pitch = gp
+			r.spin_top_enabled = spinning and r.tunnel_fold_state == "normal"
 			r.global_position = pos
 			if is_instance_valid(r.chassis_visual):
 				r.chassis_visual.rotation.y = cy

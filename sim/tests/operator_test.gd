@@ -12,9 +12,10 @@ func _check(ok: bool, message: String) -> void:
 		_failures += 1
 		push_error(message)
 
-func _key(code: Key) -> void:
+func _key(code: Key, pressed := true, ctrl := false) -> void:
 	var event := InputEventKey.new()
-	event.pressed = true
+	event.pressed = pressed
+	event.ctrl_pressed = ctrl
 	event.keycode = code
 	_input(event)
 
@@ -76,6 +77,14 @@ func _ready() -> void:
 	_key(KEY_F3)
 	_check_view(false)
 	_check(hud_node.help_panel.visible, "Operator lost help preference")
+	for i in 75:
+		if controlled_robot.is_on_floor():
+			break
+		await get_tree().physics_frame
+	_key(KEY_SHIFT)
+	_check(controlled_robot.spin_top_enabled, "Grounded leg infantry cannot spin")
+	_key(KEY_SHIFT, false)
+	_check(not controlled_robot.spin_top_enabled, "Leg chassis kept spinning on release")
 	_return_to_lobby()
 	await _frame("back")
 	_check(lobby_layer.visible and menu.preview.current and not hud_node.visible, "Lobby did not recover")
@@ -94,6 +103,21 @@ func _ready() -> void:
 	_check_view(false)
 	_check(controlled_robot == MatchRules.robots.blue_tunnel_1, "Blue infantry selection ignored")
 	_check(not hud_node.help_panel.visible, "New match kept old help state")
+	_key(KEY_Q)
+	_check(not controlled_robot.spin_top_enabled, "Legacy Q toggle is still active")
+	_key(KEY_SHIFT)
+	await get_tree().physics_frame
+	_check(controlled_robot.spin_top_enabled, "Shift should maintain spin while held")
+	_key(KEY_SHIFT, false)
+	_check(not controlled_robot.spin_top_enabled, "Shift release should stop spin immediately")
+	_key(KEY_SHIFT)
+	_on_focus_lost()
+	_check(not controlled_robot.spin_top_enabled, "Window focus loss left spin on")
+	_sync_player_input()
+	_key(KEY_SHIFT)
+	_open_settings()
+	_check(not controlled_robot.spin_top_enabled, "Opening settings left spin on")
+	_close_settings()
 	_key(KEY_B)
 	_check(controlled_robot.ammo == 100 and hud_node.toast_timer > 0, "Failed to buy 100 rounds")
 	_check(controlled_robot.try_fire(0.0) and controlled_robot.ammo == 99, "Player cannot shoot")
@@ -101,14 +125,18 @@ func _ready() -> void:
 	_check(hud_node.operator._heat_color(controlled_robot) == hud_node.operator.GOLD, "Heat warning missing")
 	hud_node.operator.queue_redraw()
 	await _frame("firing")
+	_key(KEY_SHIFT)
 	_key(KEY_TAB)
+	_check(not controlled_robot.spin_top_enabled and not MatchRules.robots.blue_tunnel_1.spin_top_enabled, "Seat handover carried spin over")
 	_check(controlled_robot == MatchRules.robots.blue_sentry and hud_node.toast_timer == 0, "Handover kept the previous car's message")
 	_check_view(false)
 	controlled_robot.hp = 50
 	controlled_robot.heat = controlled_robot.heat_limit * 0.85
 	_check(hud_node.operator._heat_color(controlled_robot) == hud_node.operator.ALERT, "High heat warning missing")
 	await _frame("sentry")
+	_key(KEY_SHIFT)
 	controlled_robot.apply_damage(9999)
+	_check(not controlled_robot.spin_top_enabled, "Death left spin on")
 	hud_node.operator.queue_redraw()
 	await _frame("dead")
 	_check(not controlled_robot.is_alive and controlled_robot.respawn_timer > 0, "Missing respawn countdown")

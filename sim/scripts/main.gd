@@ -48,6 +48,8 @@ func _ready() -> void:
 	_build_lobby_ui()
 	_build_settings_ui()
 	_refresh_lobby_status()
+	get_window().focus_exited.connect(_on_focus_lost)
+	get_window().focus_entered.connect(_sync_player_input)
 
 	NetworkManager.peer_spawn_requested.connect(_on_peer_spawn_requested)
 	NetworkManager.snapshot_received.connect(_on_snapshot_received)
@@ -165,11 +167,13 @@ func _open_settings() -> void:
 	lbl_sens.text = "鼠标灵敏度    %.4f" % AppSettings.mouse_sensitivity
 	edit_aim_script.text = AppSettings.aim_script_path
 	settings_layer.visible = true
+	_sync_player_input()
 	mouse_locked_in_match = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func _close_settings() -> void:
 	settings_layer.visible = false
+	_sync_player_input()
 	if not lobby_layer.visible:
 		mouse_locked_in_match = true
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -374,6 +378,7 @@ func _on_snapshot_received(robots_data: Array, _match_data: Dictionary) -> void:
 				r.level = int(rd.get("level", r.level))
 				r.ammo = int(rd.get("ammo", r.ammo))
 				if was_alive and not r.is_alive:
+					r.set_player_spin(false)
 					var lam_c := MatchRules.get_logistics_lambda(r.team)
 					var raw_rc := 10.0 + MatchRules.elapsed_s / 10.0 + 20.0 * float(r.buyback_count)
 					r.respawn_timer = clampf(roundf(raw_rc / maxf(0.5, lam_c)), 10.0, 90.0)
@@ -411,6 +416,8 @@ func _spawn_robot(rid: String, team: String, archetype: String, mode: String, ow
 	return r
 
 func _clear_robots() -> void:
+	if is_instance_valid(controlled_robot) and controlled_robot.control_mode == "player":
+		controlled_robot.block_player_input(true)
 	controlled_robot = null
 	local_test_robots.clear()
 	local_test_idx = 0
@@ -423,6 +430,7 @@ func _clear_robots() -> void:
 
 func _select_local_robot(r: Node) -> void:
 	if is_instance_valid(controlled_robot) and controlled_robot != r:
+		controlled_robot.block_player_input(true)
 		controlled_robot.set_active_camera(false)
 		if local_test_robots.has(controlled_robot):
 			# Return the previous teammate to AI control.
@@ -430,6 +438,8 @@ func _select_local_robot(r: Node) -> void:
 	controlled_robot = r
 	if is_instance_valid(controlled_robot):
 		controlled_robot.control_mode = "player"
+		controlled_robot.set_player_spin(false)
+		_sync_player_input()
 		controlled_robot.first_person = AppSettings.default_fpv
 		controlled_robot.set_active_camera(not is_ob_mode)
 		hud_node.controlled_robot = controlled_robot
@@ -439,6 +449,7 @@ func _enter_match(robot: Node, ob: bool) -> void:
 	lobby_layer.visible = false
 	settings_layer.visible = false
 	is_ob_mode = ob
+	_sync_player_input()
 	hud_node.begin_match(robot, ob, _selected_team())
 	ob_camera.current = ob or not is_instance_valid(robot)
 	if is_instance_valid(robot) and not ob:
@@ -450,7 +461,19 @@ func _capture_mouse_deferred() -> void:
 	if not lobby_layer.visible and not settings_layer.visible:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
+func _on_focus_lost() -> void:
+	if is_instance_valid(controlled_robot) and controlled_robot.control_mode == "player":
+		controlled_robot.block_player_input(true)
+
+func _sync_player_input() -> void:
+	if is_instance_valid(controlled_robot) and controlled_robot.control_mode == "player":
+		controlled_robot.block_player_input(is_ob_mode or settings_layer.visible)
+
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.keycode == KEY_SHIFT:
+		if not event.echo and not is_ob_mode and is_instance_valid(controlled_robot):
+			controlled_robot.set_player_spin(event.pressed)
+		return
 	# Global Fullscreen shortcut (F11 or Alt+Enter) works everywhere!
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_F11 or (event.keycode == KEY_ENTER and event.alt_pressed):
@@ -501,6 +524,7 @@ func _input(event: InputEvent) -> void:
 					_select_local_robot(local_test_robots[local_test_idx])
 				is_ob_mode = not is_ob_mode
 				hud_node.is_ob_mode = is_ob_mode
+				_sync_player_input()
 				if is_ob_mode:
 					if is_instance_valid(controlled_robot):
 						controlled_robot.set_active_camera(false)
@@ -512,13 +536,12 @@ func _input(event: InputEvent) -> void:
 					ob_camera.current = false
 					if not NetworkManager.is_lan_active and local_test_robots.has(controlled_robot):
 						controlled_robot.control_mode = "player"
+					controlled_robot.set_player_spin(false)
+					_sync_player_input()
 					controlled_robot.set_active_camera(true)
 			KEY_V:
 				if not is_ob_mode and is_instance_valid(controlled_robot):
 					controlled_robot.toggle_camera_view()
-			KEY_Q:
-				if not is_ob_mode and is_instance_valid(controlled_robot) and controlled_robot.is_alive and controlled_robot.tunnel_fold_state == "normal":
-					controlled_robot.spin_top_enabled = not controlled_robot.spin_top_enabled
 			KEY_B:
 				_request_econ_action("buy_ammo")
 			KEY_R:
@@ -613,5 +636,6 @@ func _physics_process(delta: float) -> void:
 				cy,
 				controlled_robot.gimbal_yaw,
 				controlled_robot.gimbal_pitch,
-				controlled_robot.stance
+				controlled_robot.stance,
+				controlled_robot.spin_top_enabled
 			)

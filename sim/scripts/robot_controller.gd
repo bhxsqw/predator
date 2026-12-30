@@ -70,6 +70,9 @@ var gimbal_pitch: float = 0.0
 var gimbal_yaw_rate: float = 0.0
 var gimbal_pitch_rate: float = 0.0
 var spin_top_enabled: bool = false
+var player_input_blocked := false
+var _spin_held := false
+var _wait_mouse_release := false
 var leg_spin_down_timer: float = 0.0
 var _leg_was_spinning: bool = false
 var _wheel_was_spinning: bool = false
@@ -709,38 +712,46 @@ func _step_heat_settlement(delta: float) -> void:
 		heat = maxf(0.0, heat - cool_step)
 		overheat_active = (heat > heat_limit + 0.5)
 
+func set_player_spin(pressed: bool) -> void:
+	_spin_held = pressed and control_mode == "player" and not player_input_blocked and is_alive and tunnel_fold_state == "normal"
+	_update_player_spin()
+
+func _update_player_spin() -> void:
+	spin_top_enabled = _spin_held and tunnel_fold_state == "normal"
+	if archetype != "leg_infantry":
+		return
+	# Shift takes priority over locomotion on the ground. Re-engaging the
+	# motors cancels braking, but leaving spin still limits speed and jumps.
+	spin_top_enabled = spin_top_enabled and is_on_floor()
+	if spin_top_enabled:
+		_jump_buffer_timer = 0.0
+		leg_spin_down_timer = 0.0
+	elif _leg_was_spinning:
+		leg_spin_down_timer = 1.20
+	_leg_was_spinning = spin_top_enabled
+
+func block_player_input(blocked: bool) -> void:
+	player_input_blocked = blocked
+	if blocked:
+		set_player_spin(false)
+		_jump_buffer_timer = 0.0
+		auto_aim_active = false
+	# A click that closes a panel must not fire the gun on the following tick.
+	_wait_mouse_release = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+
 func _step_player(delta: float) -> void:
 	var move_in := Vector2.ZERO
-	if Input.is_key_pressed(KEY_W): move_in.y -= 1.0
-	if Input.is_key_pressed(KEY_S): move_in.y += 1.0
-	if Input.is_key_pressed(KEY_A): move_in.x -= 1.0
-	if Input.is_key_pressed(KEY_D): move_in.x += 1.0
+	if not player_input_blocked:
+		if Input.is_key_pressed(KEY_W): move_in.y -= 1.0
+		if Input.is_key_pressed(KEY_S): move_in.y += 1.0
+		if Input.is_key_pressed(KEY_A): move_in.x -= 1.0
+		if Input.is_key_pressed(KEY_D): move_in.x += 1.0
 
+	_update_player_spin()
 	var want_move := move_in.length_squared() > 0.001
-	var want_jump := Input.is_key_pressed(KEY_SPACE)
+	var want_jump := not player_input_blocked and not spin_top_enabled and Input.is_key_pressed(KEY_SPACE)
 	if want_jump:
 		_jump_buffer_timer = 0.12
-	# Official wheel-leg physics: 2-wheel-leg robots CANNOT translate or jump while spinning in place,
-	# and leaving spin triggers a 1.20s mechanical spin-down / re-stabilization lockout!
-	if archetype == "leg_infantry":
-		if leg_spin_down_timer > 0.0:
-			spin_top_enabled = false
-			_leg_was_spinning = false
-		elif spin_top_enabled:
-			if want_move or want_jump or not is_on_floor():
-				spin_top_enabled = false
-				if _leg_was_spinning:
-					_leg_was_spinning = false
-					leg_spin_down_timer = 1.20
-			else:
-				_leg_was_spinning = true
-		elif _leg_was_spinning:
-			_leg_was_spinning = false
-			leg_spin_down_timer = 1.20
-
-	if tunnel_fold_state != "normal":
-		spin_top_enabled = false
-
 	_sync_wheel_spin_exit_state()
 
 	var speed := _effective_speed()
@@ -789,7 +800,12 @@ func _step_player(delta: float) -> void:
 		chassis_visual.rotate_y(float(spec["spin_speed"]) * delta)
 
 	# Auto-Aim takeover when holding RMB (external SZU bridge if present, else built-in 3D ballistic tracker!)
-	auto_aim_active = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and (tunnel_fold_state == "normal") and (not weakened) and (buyback_gun_lock_timer <= 0.0)
+	var left := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	var right_button := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	if not left and not right_button:
+		_wait_mouse_release = false
+	var allow_mouse := not player_input_blocked and not _wait_mouse_release
+	auto_aim_active = allow_mouse and right_button and (tunnel_fold_state == "normal") and (not weakened) and (buyback_gun_lock_timer <= 0.0)
 	_player_builtin_aim_locked = false
 	if auto_aim_active and ext_aim_valid:
 		var wn := 22.0
@@ -809,7 +825,7 @@ func _step_player(delta: float) -> void:
 	elif auto_aim_active:
 		_step_player_builtin_autoaim(delta)
 		# Official RoboMaster operator UX: RMB = smooth auto-aim lock/track; LMB = fire (with anti-spin window gating!)
-		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		if allow_mouse and left:
 			if (not _player_builtin_aim_locked) or _player_aim_fire_window_ok:
 				try_fire(0.004)
 	else:
@@ -817,7 +833,7 @@ func _step_player(delta: float) -> void:
 		_player_aim_fire_window_ok = true
 		gimbal_yaw_rate = 0.0
 		gimbal_pitch_rate = 0.0
-		if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		if allow_mouse and left:
 			try_fire()
 
 func _step_rl_ai(delta: float) -> void:
@@ -2504,6 +2520,7 @@ func apply_damage(raw_dmg: float) -> void:
 		velocity = Vector3.ZERO
 		auto_aim_active = false
 		ext_aim_valid = false
+		_spin_held = false
 		spin_top_enabled = false
 		leg_spin_down_timer = 0.0
 		_leg_was_spinning = false
@@ -2556,6 +2573,7 @@ func _respawn_in_place(is_buyback: bool = false) -> void:
 	_ai_wall_block_time = 0.0
 	_ai_unstuck_timer = 0.0
 	_ai_unstuck_dir = Vector3.ZERO
+	_spin_held = false
 	spin_top_enabled = false
 	leg_spin_down_timer = 0.0
 	_leg_was_spinning = false
@@ -2702,6 +2720,7 @@ func serialize_state() -> Dictionary:
 		"team": team,
 		"archetype": archetype,
 		"pos": [global_position.x, global_position.y, global_position.z],
+		"spin": spin_top_enabled,
 		"cy": chassis_visual.rotation.y if is_instance_valid(chassis_visual) else 0.0,
 		"gy": gimbal_yaw,
 		"gp": gimbal_pitch,
@@ -2720,6 +2739,7 @@ func serialize_state() -> Dictionary:
 func apply_network_state(d: Dictionary) -> void:
 	var p: Array = d.get("pos", [0.0, 0.0, 0.0])
 	net_target_pos = Vector3(float(p[0]), float(p[1]), float(p[2]))
+	spin_top_enabled = bool(d.get("spin", false))
 	net_target_chassis_yaw = float(d.get("cy", 0.0))
 	net_target_gimbal_yaw = float(d.get("gy", 0.0))
 	net_target_gimbal_pitch = float(d.get("gp", 0.0))
