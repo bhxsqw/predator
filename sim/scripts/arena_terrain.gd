@@ -40,6 +40,8 @@ func build(parent: Node3D) -> void:
 				section.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var model: Node3D = load(FIELD).instantiate()
 		Finishes.apply(model)
+		# DrivingSurface contains the raised roads, ramps, highland and fortress.
+		# The continuous PVC below them is the only ground-level sheet.
 		var paved: MeshInstance3D = model.find_child("DrivingSurface")
 		paved.material_override = _materials["deck"]
 		var structure: MeshInstance3D = model.find_child("Architecture")

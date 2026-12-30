@@ -23,6 +23,7 @@ func _ready() -> void:
 	print("Viewport ", get_viewport().size, " MSAA=", get_viewport().msaa_3d,
 		" VSync=", DisplayServer.window_get_vsync_mode(), " live=", AppSettings.enable_rl_bridge)
 	await _measure("lobby")
+	_check_field_contrast()
 	arch_opt.select(0)
 	var start := Time.get_ticks_usec()
 	_on_start_singleplayer()
@@ -65,6 +66,38 @@ func _ready() -> void:
 		get_tree().quit(1)
 		return
 	get_tree().quit(1 if _failed else 0)
+
+func _check_field_contrast() -> void:
+	# Sample unpainted regions through the real lobby camera after tone mapping.
+	# Keep the single GPU readback outside the timed frames.
+	const F = preload("res://scripts/field_layout.gd")
+	var img := get_viewport().get_texture().get_image()
+	var camera := get_viewport().get_camera_3d()
+	var scale_px := Vector2(img.get_size()) / get_viewport().get_visible_rect().size
+	var surfaces := {
+		"pvc": Vector3(7.5, 9.4, 0.0), "trapezoid": Vector3(5.1, 12.25, 0.2),
+		"road": Vector3(4.63, 2.87, 0.2),
+		"highland": Vector3(12.0, 5.6, F.DECK_HEIGHT), "fort": Vector3(F.FORT.x, F.FORT.y, 0.15)
+	}
+	for blue in [false, true]:
+		var luma := {}
+		for key in surfaces:
+			var sample: Vector3 = surfaces[key]
+			var p := F.side(Vector2(sample.x, sample.y), blue)
+			var total := 0.0
+			for dx in [-0.12, 0.0, 0.12]:
+				for dy in [-0.12, 0.0, 0.12]:
+					var world := GameConfig.rm_to_godot(p.x + dx, p.y + dy, sample.z)
+					var px := Vector2i(camera.unproject_position(world) * scale_px)
+					total += img.get_pixelv(px).get_luminance()
+			luma[key] = total / 9.0
+		print("Field luma ", "blue" if blue else "red", " ", luma)
+		# Allow for the two renderers and camera sizes while protecting the
+		# contrast against the floor and leaving headroom for white markings.
+		for key in ["road", "trapezoid", "highland", "fort"]:
+			if luma[key] - luma.pvc < 0.17 or luma[key] > 0.85:
+				push_error("Field contrast out of range for %s %s" % ["blue" if blue else "red", key])
+				_failed = true
 
 func _drive(pressed: bool) -> void:
 	var forward := InputEventKey.new()

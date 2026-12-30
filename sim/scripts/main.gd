@@ -56,6 +56,10 @@ func _ready() -> void:
 	NetworkManager.connection_failed_signal.connect(_on_connection_failed)
 
 func _setup_environment() -> void:
+	# Match the field's midtones on Godot 4.3's sRGB compatibility path.
+	# Avoid reducing emissive targets or the HUD via a global exposure change.
+	var compatibility := RenderingServer.get_rendering_device() == null
+	var light_scale := 0.56 if compatibility else 1.0
 	var world_env := WorldEnvironment.new()
 	var env := Environment.new()
 	var sky := Sky.new()
@@ -65,28 +69,28 @@ func _setup_environment() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_white = 1.85
-	# Neutral light from the rest of the hall fills the shaded faces.
+	env.tonemap_white = 1.75
+	# Low neutral fill keeps the unlit faces of robots and risers readable.
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("e2e7ef")
-	env.ambient_light_energy = 0.385
+	env.ambient_light_color = Color("e1e6ef")
+	env.ambient_light_energy = 0.34 * light_scale
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.glow_enabled = true
 	env.glow_bloom = 0.0
-	env.glow_intensity = 0.36
-	env.glow_hdr_threshold = 1.12
-	env.glow_hdr_scale = 0.80
+	env.glow_intensity = 0.27
+	env.glow_hdr_threshold = 1.22
+	env.glow_hdr_scale = 0.68
 	for level in 7:
-		env.set_glow_level(level, 0.45 if level == 1 else (0.22 if level == 2 else 0.0))
+		env.set_glow_level(level, 0.32 if level == 1 else (0.14 if level == 2 else 0.0))
 	# Small, local contact shading under wheels and along the bases of steps.
-	env.ssao_enabled = true
-	env.ssao_radius = 0.43
-	env.ssao_intensity = 1.5
-	env.ssao_power = 1.18
-	env.ssao_detail = 0.28
+	env.ssao_enabled = not compatibility
+	env.ssao_radius = 0.32
+	env.ssao_intensity = 1.85
+	env.ssao_power = 1.25
+	env.ssao_detail = 0.40
 	env.ssao_horizon = 0.07
 	env.ssao_sharpness = 0.65
-	env.ssao_light_affect = 0.54
+	env.ssao_light_affect = 0.80
 	world_env.environment = env
 	add_child(world_env)
 
@@ -94,22 +98,37 @@ func _setup_environment() -> void:
 	# cross-lighting of an indoor arena with no long diagonal silhouettes.
 	var overhead := DirectionalLight3D.new()
 	overhead.rotation_degrees = Vector3(-85.0, 25.0, 0.0)
-	overhead.light_color = Color("fffdf9")
-	overhead.light_energy = 0.49
+	overhead.light_color = Color("fffcf8")
+	overhead.light_energy = 0.50 * light_scale
 	overhead.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	overhead.directional_shadow_max_distance = 38.0
 	overhead.shadow_enabled = true
-	overhead.shadow_opacity = 0.48
-	overhead.shadow_blur = 1.35
-	overhead.light_angular_distance = 3.5
+	overhead.shadow_opacity = 0.44
+	overhead.shadow_blur = 1.6
+	overhead.light_angular_distance = 4.5
 	add_child(overhead)
 	for angle in [35.0, -145.0]:
 		var fill := DirectionalLight3D.new()
 		fill.rotation_degrees = Vector3(-33.0, angle, 0.0)
 		fill.light_color = Color("edf3ff")
-		fill.light_energy = 0.20
+		fill.light_energy = 0.16 * light_scale
 		fill.shadow_enabled = false
 		add_child(fill)
+
+	# Broad pools of light along the playing area fall off before the stands.
+	# Keep the main bank as the only source of shadow maps.
+	var center := GameConfig.Field.SIZE * 0.5
+	for dx in [-8.0, 0.0, 8.0]:
+		var bank := SpotLight3D.new()
+		bank.position = Vector3(center.x + dx, 7.0, center.y)
+		bank.rotation_degrees.x = -90.0
+		bank.light_color = Color("f2f6ff")
+		bank.light_energy = (2.65 if dx == 0.0 else 1.95) * light_scale
+		bank.light_specular = 0.35
+		bank.spot_attenuation = 1.0
+		bank.spot_angle = 63.0
+		bank.spot_range = 14.0
+		add_child(bank)
 
 func _setup_subsystems() -> void:
 	arena_node = Node3D.new()
