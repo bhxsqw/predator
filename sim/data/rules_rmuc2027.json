@@ -7,8 +7,6 @@
   },
   "structures": {
     "base_max_hp": 10000.0,
-    "base_armor_open_hp": 4000.0,
-    "base_armor_open_vuln_mult": 1.25,
     "base_outpost_invuln": true,
     "base_full_control_def_buff": 1.0,
     "base_logistics_divisor": 20000.0,
@@ -17,7 +15,7 @@
     "fortress_breach_retain_s": 3.0,
     "fortress_breach_enemy_vuln": 1.0,
     "fortress_breach_duration_s": 420.0,
-    "fortress_breach_radius_m": 2.0,
+    "fortress_breach_radius_m": 1.28,
     "fortress_reserve_ammo_base": 100.0,
     "fortress_reserve_ammo_max": 500.0,
     "fortress_reserve_ammo_div": 15.0,
@@ -25,7 +23,8 @@
     "fortress_cooling_max_w": 75.0,
     "outpost_max_hp": 1000.0,
     "outpost_rebuild_enabled": true,
-    "outpost_rebuild_hp": 500.0
+    "outpost_rebuild_hp": 500.0,
+    "respawn_accel_hp": 4000.0
   },
   "territory": {
     "capture_time_s": 5.0,
@@ -195,7 +194,7 @@
     "lv4_fail_penalty_duration_s": 0.0
   },
   "supply_and_respawn": {
-    "supply_radius_m": 2.2,
+    "supply_radius_m": 2.4,
     "out_of_combat_delay_s": 6.0,
     "supply_base_heal_frac_per_s": 0.1,
     "supply_ooc_4min_time_s": 240.0,
@@ -209,10 +208,10 @@
     "respawn_base_s": 10.0,
     "respawn_elapsed_div": 10.0,
     "respawn_buyback_penalty_s": 20.0,
-    "respawn_max_s": 90.0,
     "respawn_accel_mult": 4.0,
     "respawn_invuln_s": 30.0,
-    "respawn_min_invuln_after_cure_s": 10.0
+    "respawn_min_invuln_after_cure_s": 10.0,
+    "base_radius_m": 2.3
   },
   "economy": {
     "enabled": true,
@@ -241,8 +240,11 @@
     "remote_heal_min_step_cost": 20.0,
     "remote_heal_hp_frac": 0.6,
     "remote_heal_delay_s": 6.0,
-    "remote_heal_cooldown_s": 30.0,
-    "remote_heal_max_uses": 5
+    "ammo_17mm_team_limit": 1000,
+    "ammo_42mm_team_limit": 100,
+    "remote_ammo_17mm_rounds": 100,
+    "remote_ammo_17mm_price": 150,
+    "remote_ammo_delay_s": 6.0
   },
   "combat": {
     "close_elev_dist_m": 3.8,

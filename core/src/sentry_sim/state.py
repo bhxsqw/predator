@@ -87,7 +87,8 @@ class RobotState:
     weakened_invuln_elapsed_s: float = 0.0
     buyback_speed_boost_timer_s: float = 0.0
     buyback_count: int = 0
-    remote_heal_cooldown_s: float = 0.0
+    buyback_lock_s: float = 0.0
+    remote_ammo_pending_s: float = 0.0
     remote_heal_pending_s: float = 0.0
     remote_heal_uses: int = 0
     time_since_combat_s: float = 10.0
@@ -193,6 +194,8 @@ class TeamState:
     gold: float = 800.0
     gold_earned_total: float = 800.0
     gold_spent_ammo: float = 0.0
+    ammo_17mm_bought: float = 0.0
+    ammo_42mm_bought: float = 0.0
     gold_spent_buyback: float = 0.0
     gold_spent_remote_heal: float = 0.0
     next_gold_grant_idx: int = 0

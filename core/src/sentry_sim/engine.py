@@ -932,7 +932,7 @@ class RMUC2027Engine:
     def is_respawn_accelerated(self, r: RobotState) -> bool:
         """Official Sec 5.3.2: 4x respawn progress at OWN_SUPPLY or when own base HP < 4000."""
         ts = self.teams[r.team]
-        if ts.base_hp < float(self.rules["structures"]["base_armor_open_hp"]):
+        if ts.base_hp < float(self.rules["structures"].get("respawn_accel_hp", 4000.0)):
             return True
         own_supply = self.graph.nodes[self.graph.resolve_anchor(r.team, "OWN_SUPPLY")]
         rad = float(self.rules["supply_and_respawn"]["supply_radius_m"])
@@ -991,10 +991,8 @@ class RMUC2027Engine:
         return float(mins * float(ec.get("buyback_min_step_cost", 80.0)) + level * float(ec.get("buyback_level_cost", 20.0)))
 
     def remote_heal_cost_for(self, r: RobotState) -> float:
-        """Official Table 5-7: 50 + ceil(elapsed / 60) * 20."""
-        ec = self.rules.get("economy", {})
-        mins = max(1, math.ceil(max(1.0, self.t) / 60.0))
-        return float(ec.get("remote_heal_base_cost", 50.0)) + float(mins * float(ec.get("remote_heal_min_step_cost", 20.0)))
+        ec = self.rules["economy"]
+        return ec["remote_heal_base_cost"] + math.ceil(self.t * ec["remote_heal_min_step_cost"] / 60.0 - 1e-7)
 
     def is_radar_online(self, team: str) -> bool:
         ts = self.teams[team]
@@ -1025,14 +1023,25 @@ class RMUC2027Engine:
             return False
         if r.remote_heal_pending_s > 0.0:
             return False
-        if r.hp / r.max_hp >= 0.78:
+        return r.hp < r.max_hp and self.teams[r.team].gold >= self.remote_heal_cost_for(r)
+
+    def execute_remote_ammo(self, r: RobotState) -> bool:
+        """Explicit command for 100 rounds. The three-action policy interface is unchanged."""
+        ec = self.rules["economy"]
+        ts = self.teams[r.team]
+        count, cost = ec["remote_ammo_17mm_rounds"], ec["remote_ammo_17mm_price"]
+        if (not ec["enabled"] or r.robot_class == "heavy" or r.weakened or r.fault_type == "main_offline"
+                or not self.is_out_of_combat(r) or r.remote_ammo_pending_s > 0 or ts.gold < cost
+                or ts.ammo_17mm_bought + count > ec["ammo_17mm_team_limit"]):
             return False
-        if r.remote_heal_cooldown_s > 0.0 or r.remote_heal_uses >= int(ec.get("remote_heal_max_uses", 5)):
-            return False
-        return self.teams[r.team].gold >= self.remote_heal_cost_for(r)
+        ts.gold -= cost
+        ts.gold_spent_ammo += cost
+        ts.ammo_17mm_bought += count
+        r.remote_ammo_pending_s = ec["remote_ammo_delay_s"]
+        return True
 
     def execute_buyback(self, r: RobotState) -> bool:
-        """Official 0x0120 Buyback: 100% HP in-place, NO Weakened, 3s invuln, 4s double power."""
+        """Official 0x0120 Buyback: 100% HP in-place, 3s weakened and invulnerable, 4s power boost."""
         if not self.can_buyback(r):
             return False
         ec = self.rules["economy"]
@@ -1042,7 +1051,8 @@ class RMUC2027Engine:
         ts.gold_spent_buyback += cost
 
         r.alive = True
-        r.weakened = False
+        r.weakened = True
+        r.buyback_lock_s = float(ec["buyback_invuln_s"])
         r.hp = r.max_hp
         r.respawn_timer_s = 0.0
         r.invuln_timer_s = float(ec.get("buyback_invuln_s", 3.0))
@@ -1059,12 +1069,12 @@ class RMUC2027Engine:
         r.target_node_idx = nearest_idx
 
         if r.robot_id == f"{self.agent_team}_sentry":
-            self.step_stats["sentry_buyback"] += 1.0
-        self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 花费 {cost:.0f} 金币立即买活 (满血无虚弱)!")
+            self._add_stat("sentry_buyback")
+        self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 花费 {cost:.0f} 金币立即买活 (满血，虚弱 3 秒)!")
         return True
 
     def execute_remote_heal(self, r: RobotState) -> bool:
-        """Official 0x0120 Remote Heal: deducts gold now (50+ceil(t/60)*20), heals 60%*lambda after 6s delay."""
+        """Official 0x0120 Remote Heal: deducts gold now (50+ceil(t/3)), heals 60%*lambda after 6s delay."""
         if not self.can_remote_heal(r):
             return False
         ec = self.rules["economy"]
@@ -1074,10 +1084,9 @@ class RMUC2027Engine:
         ts.gold_spent_remote_heal += cost
 
         r.remote_heal_pending_s = float(ec.get("remote_heal_delay_s", 6.0))
-        r.remote_heal_cooldown_s = float(ec.get("remote_heal_cooldown_s", 30.0))
         r.remote_heal_uses += 1
         if r.robot_id == f"{self.agent_team}_sentry":
-            self.step_stats["sentry_remote_heal"] += 1.0
+            self._add_stat("sentry_remote_heal")
         self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 花费 {cost:.0f} 金币发起远程回血 ({r.remote_heal_pending_s:.0f}s延迟)!")
         return True
 
@@ -1135,6 +1144,8 @@ class RMUC2027Engine:
                 self.execute_buyback(agent_sentry)
             elif sentry_econ_cmd == 2:
                 self.execute_remote_heal(agent_sentry)
+            elif sentry_econ_cmd == 3:
+                self.execute_remote_ammo(agent_sentry)
             if sentry_target_node_idx is not None:
                 if agent_sentry.target_node_idx != sentry_target_node_idx:
                     self.step_stats["switched_target"] = 1.0
@@ -1150,6 +1161,8 @@ class RMUC2027Engine:
                 self.execute_buyback(enemy_sentry)
             elif e_econ == 2:
                 self.execute_remote_heal(enemy_sentry)
+            elif e_econ == 3:
+                self.execute_remote_ammo(enemy_sentry)
             enemy_sentry.target_node_idx = int(e_node)
             self.apply_sentry_stance(enemy_sentry, e_stance)
             if e_intent in ("combat", "siege", "interact"):
@@ -1170,6 +1183,8 @@ class RMUC2027Engine:
                     self.execute_buyback(r_obj)
                 elif o_econ == 2:
                     self.execute_remote_heal(r_obj)
+                elif o_econ == 3:
+                    self.execute_remote_ammo(r_obj)
                 r_obj.target_node_idx = int(o_node)
                 if r_obj.robot_class == "sentry" and o_stance is not None:
                     self.apply_sentry_stance(r_obj, o_stance)
@@ -1554,12 +1569,18 @@ class RMUC2027Engine:
         ts = self.teams[r.team]
 
         if r.invuln_timer_s > 0.0:
-            r.invuln_timer_s = max(0.0, r.invuln_timer_s - dt)
+            r.invuln_timer_s = max(0.0, round(r.invuln_timer_s - dt, 9))
             r.weakened_invuln_elapsed_s += dt
         if r.buyback_speed_boost_timer_s > 0.0:
             r.buyback_speed_boost_timer_s = max(0.0, r.buyback_speed_boost_timer_s - dt)
-        if r.remote_heal_cooldown_s > 0.0:
-            r.remote_heal_cooldown_s = max(0.0, r.remote_heal_cooldown_s - dt)
+        if r.buyback_lock_s > 0.0:
+            r.buyback_lock_s = max(0.0, round(r.buyback_lock_s - dt, 9))
+            if r.buyback_lock_s == 0.0:
+                r.weakened = False
+        if r.remote_ammo_pending_s > 0.0:
+            r.remote_ammo_pending_s = max(0.0, round(r.remote_ammo_pending_s - dt, 9))
+            if r.remote_ammo_pending_s == 0.0:
+                r.ammo += ec["remote_ammo_17mm_rounds"]
         if r.stance_switch_cd_s > 0.0:
             r.stance_switch_cd_s = max(0.0, r.stance_switch_cd_s - dt)
         if r.crossing_buff_timer_s > 0.0:
@@ -1578,11 +1599,11 @@ class RMUC2027Engine:
 
         # Official RMUC 2027 0x0120 pending Remote Heal (6s delay, scaled by base logistics lambda)
         if r.alive and r.remote_heal_pending_s > 0.0:
-            r.remote_heal_pending_s = max(0.0, r.remote_heal_pending_s - dt)
+            r.remote_heal_pending_s = max(0.0, round(r.remote_heal_pending_s - dt, 9))
             if r.remote_heal_pending_s <= 0.0:
                 lam = self.base_logistics_lambda(r.team)
                 heal_frac = float(ec.get("remote_heal_hp_frac", 0.60)) * lam
-                r.hp = min(r.max_hp, r.hp + r.max_hp * heal_frac)
+                r.hp = min(r.max_hp, r.hp + math.floor(r.max_hp * heal_frac + 0.5))
                 self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 远程回血生效 (+{heal_frac*100:.0f}% HP)!")
 
         # Official Table 5-4 Main Control Offline: chassis/gimbal/shooter powered down, -5% maxHP/s to 0, respawn bar frozen!
@@ -1592,15 +1613,12 @@ class RMUC2027Engine:
             r.edge_v_idx = None
             r.tech_core_progress_s = 0.0
             r.rune_attempt_progress_s = 0.0
-            r.remote_heal_pending_s = 0.0
             if r.alive:
                 drain = 0.05 * r.max_hp * dt
                 r.hp = max(0.0, r.hp - drain)
                 ts.team_hp_loss_ema += drain / max(1e-3, dt) * (dt / 15.0)
                 if r.hp <= 0.0:
-                    r.alive = False
-                    r.deaths += 1
-                    r.respawn_timer_s = max(r.respawn_timer_s, 15.0)
+                    self._start_respawn(r)
             return
 
         if not r.alive:
@@ -1615,7 +1633,7 @@ class RMUC2027Engine:
                 r.is_moving = False
                 if sr.get("respawn_in_place", True):
                     # Official RMUC: revive IN PLACE at 10% HP in Weakened state (30s invuln, cure at OWN_SUPPLY)
-                    r.hp = r.max_hp * float(sr.get("respawn_hp_frac", 0.10))
+                    r.hp = math.floor(r.max_hp * float(sr.get("respawn_hp_frac", 0.10)) + 0.5)
                     r.weakened = True
                     r.barrel_heat = 0.0
                     excl_tags = (f"forbidden_{r.team}",)
@@ -1808,7 +1826,7 @@ class RMUC2027Engine:
                             r.crossing_buff_source = ctype
                             r.special_edges_used += 1
                             if r.robot_id == f"{self.agent_team}_sentry":
-                                self.step_stats["special_edge_used"] += 1.0
+                                self._add_stat("special_edge_used")
                     r.edge_u_idx = None
                     r.edge_v_idx = None
                     r.edge_type = "idle"
@@ -1826,14 +1844,17 @@ class RMUC2027Engine:
         at_base_buff = ts.base_buff_disabled_timer_s <= 0.0 and self._on_card(r, side + "_BASE")
         at_vantage = self.is_at_own_vantage(r)
         at_outpost_buff = self.is_at_active_friendly_outpost_buff(r)
-        if r.weakened and (at_supply or at_base_buff or at_outpost_buff):
+        if r.weakened and r.buyback_lock_s == 0.0 and (at_supply or at_base_buff or at_outpost_buff):
             r.weakened = False
             min_inv = float(sr.get("respawn_min_invuln_after_cure_s", 10.0))
             r.invuln_timer_s = min(r.invuln_timer_s, max(0.0, min_inv - r.weakened_invuln_elapsed_s))
             if r.robot_id == f"{self.agent_team}_sentry":
-                self.step_stats["sentry_cured_weakened"] += 1.0
+                self._add_stat("sentry_cured_weakened")
                 cure_loc = "补给区" if at_supply else ("基地" if at_base_buff else "前哨站")
                 self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 在{cure_loc}解除虚弱状态")
+
+        if r.weakened:
+            return
 
         def _purchase_ammo_with_team_gold(rate_per_s: float) -> None:
             if r.finite_match_ammo:
@@ -1849,7 +1870,14 @@ class RMUC2027Engine:
                 return
             unit_cost = float(ec["ammo_42mm_gold_cost"]) if r.robot_class == "heavy" else float(ec["ammo_17mm_gold_cost"])
             affordable = ts.gold / max(0.01, unit_cost)
-            bought = min(want, affordable)
+            heavy = r.robot_class == "heavy"
+            room = (ec["ammo_42mm_team_limit"] - ts.ammo_42mm_bought if heavy
+                    else ec["ammo_17mm_team_limit"] - ts.ammo_17mm_bought)
+            bought = min(want, affordable, room)
+            if heavy:
+                ts.ammo_42mm_bought += bought
+            else:
+                ts.ammo_17mm_bought += bought
             if bought > 0.0:
                 r.ammo += bought
                 spent = bought * unit_cost
@@ -1864,9 +1892,9 @@ class RMUC2027Engine:
 
         if at_supply:
             r.hp = min(r.max_hp, r.hp + r.max_hp * supply_heal_frac * dt)
-            # Official Sec 5.4.2 (p.78): Sentry claims accumulated free +100/min ammo at OWN_SUPPLY (0 gold, capped by hopper!)
-            if r.robot_class == "sentry" and r.sentry_free_ammo_bank > 0.5 and r.ammo < r.ammo_max - 0.5:
-                claim = min(r.sentry_free_ammo_bank, r.ammo_max - r.ammo)
+            # Free firing allowance is separate from the physical hopper.
+            if r.robot_class == "sentry" and r.sentry_free_ammo_bank > 0.5:
+                claim = r.sentry_free_ammo_bank
                 r.ammo += claim
                 r.sentry_free_ammo_bank -= claim
                 self.step_events.append(f"[{self.t:.0f}s] {r.robot_id} 在补给区免费领取 {claim:.0f} 发允许发弹量!")
@@ -2261,10 +2289,6 @@ class RMUC2027Engine:
                 dmg = min(e.hp, dmg)
                 e.hp -= dmg
                 e.time_since_combat_s = 0.0
-                # Official RMUC: taking damage interrupts pending remote heal with NO gold refund!
-                if e.remote_heal_pending_s > 0.0:
-                    e.remote_heal_pending_s = 0.0
-                    self.step_events.append(f"[{self.t:.0f}s] {e.robot_id} 受击导致远程回血失效 (金币不退)!")
                 r.damage_dealt_robots += dmg
                 e.damage_taken_robots += dmg
                 # Multi-scale legal telemetry (dps_dealt_ema strictly gated by Info Wave in Actor obs!)
@@ -2374,10 +2398,15 @@ class RMUC2027Engine:
                     ActiveCombatLine(r.robot_id, f"{opp_team}_base", r.x, r.y, bnode.x, bnode.y, "siege")
                 )
 
-    def _handle_robot_death(self, victim: RobotState, killer: RobotState) -> None:
+    def _start_respawn(self, victim: RobotState) -> None:
         sr = self.rules["supply_and_respawn"]
         victim.alive = False
+        victim.hp = 0.0
         victim.card_until.clear()
+        victim.barrel_heat = 0.0
+        victim.edge_u_idx = victim.edge_v_idx = None
+        victim.is_moving = False
+        victim.buyback_lock_s = victim.invuln_timer_s = victim.buyback_speed_boost_timer_s = 0.0
         victim.deaths += 1
         if victim.robot_class != "sentry":
             self.teams[victim.team].team_ally_deaths_60s_ema += 1.0
@@ -2396,7 +2425,10 @@ class RMUC2027Engine:
             + float(sr.get("respawn_buyback_penalty_s", 20.0)) * victim.buyback_count
         )
         lam = self.base_logistics_lambda(victim.team)
-        victim.respawn_timer_s = float(min(float(sr["respawn_max_s"]), round(raw_respawn / max(0.5, lam))))
+        victim.respawn_timer_s = float(math.floor(raw_respawn / lam + 0.5))
+
+    def _handle_robot_death(self, victim: RobotState, killer: RobotState) -> None:
+        self._start_respawn(victim)
         killer.kills += 1
         # Official Table 5-14: Kill XP = 50 * victim_lvl * (1 + 0.2 * max(0, victim_lvl - killer_lvl))
         xp_cfg = self.rules.get("experience_system", {})
@@ -2410,9 +2442,9 @@ class RMUC2027Engine:
         if victim.team == self.agent_team:
             self.step_stats["team_deaths"] = self.step_stats.get("team_deaths", 0.0) + 1.0
         if killer.robot_id == f"{self.agent_team}_sentry":
-            self.step_stats["sentry_kills"] += 1.0
+            self._add_stat("sentry_kills")
         if victim.robot_id == f"{self.agent_team}_sentry":
-            self.step_stats["sentry_died"] += 1.0
+            self._add_stat("sentry_died")
         self.step_events.append(f"[{self.t:.0f}s] {killer.robot_id} 击毁 {victim.robot_id}")
 
     def _resolve_ruins(self, terr: TerritoryState) -> None:

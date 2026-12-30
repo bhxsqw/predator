@@ -291,7 +291,7 @@ def test_official_economy_buyback_and_outpost_frontline_supply():
     assert ri.ammo > 100.0
     assert eng.teams["red"].gold < gold_before
 
-    # 2. Official 0x0120 Buyback: ceil(t/60)*80 + 20, revives IN PLACE at 100% HP, NO Weakened!
+    # 2. Official 0x0120 Buyback: ceil(t/60)*80 + 20, revives IN PLACE at 100% HP, weakened for the first 3s!
     rs = eng.robots["red_sentry"]
     rs.alive = False
     rs.hp = 0.0
@@ -419,7 +419,7 @@ def test_v6_official_rmuc2027_v1_rules():
     eng.step(sentry_target_node_idx=r_foot.idx, sentry_stance="enh_defense")
     assert rs.stance == "defense"  # Auto-downgraded after 15s budget!
 
-    # 3. Official OOC (6s) & 4-min 25%/s Supply Heal + Remote Heal (50 + ceil(t/60)*20)
+    # 3. Official OOC (6s) & 4-min 25%/s Supply Heal + Remote Heal (50 + ceil(t/3))
     r_sup = eng.graph.node_by_id["R_SUPPLY"]
     rs.x, rs.y, rs.z = r_sup.x, r_sup.y, r_sup.z
     rs.current_node_idx = r_sup.idx
@@ -1047,7 +1047,75 @@ def test_v80_central_highland_strict_enclosure_and_highway_gates():
     assert leg_edges[0].edge_type == "drop_step2"
 
 
+def _field_probe():
+    eng = RMUC2027Engine(*(ROOT / "configs" / name for name in (
+        "rules_rmuc2027.yaml", "map_rmuc2027.yaml", "playbooks.yaml"
+    )))
+    eng.reset(seed=2027, scenario=ScenarioConfig(start_mode="full_match", disable_random_faults=True))
+    for car in eng.robots.values():
+        car.alive = False
+        car.respawn_timer_s = 999.0
+    r = eng.robots["red_sentry"]
+    r.alive = True
+    node = eng.graph.node_by_id["R_CENTRAL_FOOT"]
+    r.current_node_idx = r.target_node_idx = node.idx
+    r.x, r.y, r.z = node.x, node.y, node.z
+    return eng, r
 
 
+def test_delayed_exchanges_and_buyback():
+    eng, r = _field_probe()
+    ts = eng.teams["red"]
+    eng.set_match_time(30.0)
+    ts.gold = 1000
+    r.max_hp, r.hp, r.ammo = 400, 40, 0
+    r.remote_heal_uses = 5
+    r.time_since_combat_s = 6.0
+    assert eng.execute_remote_heal(r) and ts.gold == 940
+    assert not eng.execute_remote_heal(r)
+    assert eng.execute_remote_ammo(r) and ts.gold == 790
+    assert not eng.execute_remote_ammo(r)
+    r.time_since_combat_s = 0
+    eng._tick_robot_lifecycle_and_move(r, 5.99)
+    assert r.hp == 40 and r.ammo == 0
+    ts.base_hp = 6000
+    eng._tick_robot_lifecycle_and_move(r, 0.01)
+    assert r.hp == 232 and r.ammo == 100
+    assert ts.ammo_17mm_bought == 100
+    assert eng.execute_remote_heal(r)
+    eng.set_match_time(300)
+    r.buyback_count = 2
+    r.barrel_heat = 200
+    eng._start_respawn(r)
+    assert r.respawn_timer_s == 100 and r.barrel_heat == 0
+    assert r.remote_heal_pending_s == 0 and ts.gold == 730
+    assert eng.execute_buyback(r)
+    eng._tick_robot_lifecycle_and_move(r, 2.99)
+    assert r.weakened and r.invuln_timer_s > 0
+    eng._tick_robot_lifecycle_and_move(r, 0.01)
+    assert not r.weakened and r.invuln_timer_s == 0
+    assert math.isclose(r.buyback_speed_boost_timer_s, 1)
 
 
+def test_sentry_allowance_and_territory_grace():
+    eng, r = _field_probe()
+    eng.set_match_time(390)
+    r.ammo = 0
+    n = eng.graph.node_by_id["R_SUPPLY"]
+    r.x, r.y, r.z = n.x, n.y, n.z
+    eng._tick_faults_and_waves(0.2)
+    eng._tick_robot_lifecycle_and_move(r, 0.2)
+    assert r.ammo == 600 and r.sentry_free_ammo_bank == 0
+    n = eng.graph.node_by_id["B_BASE"]
+    r.x, r.y, r.z = n.x, n.y, n.z
+    eng._tick_territories_and_outpost_rebuild(4)
+    r.x = 8
+    eng.t += 1
+    eng._tick_territories_and_outpost_rebuild(1)
+    terr = eng.territories["blue_base_territory"]
+    assert terr.controller == "red" and terr.status == "temp_control"
+    eng.t += 2
+    eng._tick_territories_and_outpost_rebuild(4.99)
+    assert terr.controller == "red"
+    eng._tick_territories_and_outpost_rebuild(0.01)
+    assert terr.controller == "blue" and terr.status == "full_control"

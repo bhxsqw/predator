@@ -25,8 +25,7 @@ match:
 
 structures:
   base_max_hp: 10000.0              # Official RMUC 2027 V1.0.0 Sec 5.6.1
-  base_armor_open_hp: 4000.0        # Official Sec 5.3.2: base < 4000 triggers 4x respawn acceleration
-  base_armor_open_vuln_mult: 1.25
+  respawn_accel_hp: 4000.0        # Official Sec 5.3.2: base < 4000 triggers 4x respawn acceleration
   base_outpost_invuln: true         # Official Sec 5.6.1: 100% base def while own Outpost Territory is in FULL control
   base_full_control_def_buff: 1.00  # 100% defense while own Outpost Territory is fully controlled
   base_logistics_divisor: 20000.0   # Official Table 5-19: lambda = 1 - Delta / 20000
@@ -35,7 +34,7 @@ structures:
   fortress_breach_retain_s: 3.0     # Official Sec 5.6.4.9: progress pauses/retained 3s on leave/death
   fortress_breach_enemy_vuln: 1.00  # Official Sec 5.6.4.9: +100% vulnerability while breaching enemy fortress
   fortress_breach_duration_s: 420.0 # Permanent base armor unfold once breached
-  fortress_breach_radius_m: 2.0
+  fortress_breach_radius_m: 1.28
   fortress_reserve_ammo_base: 100.0 # Official Sec 5.6.4.9: N = min(500, 100 + floor(Delta/15))
   fortress_reserve_ammo_max: 500.0
   fortress_reserve_ammo_div: 15.0
@@ -147,7 +146,8 @@ tech_core:
   lv4_fail_penalty_duration_s: 0.0
 
 supply_and_respawn:
-  supply_radius_m: 2.2
+  base_radius_m: 2.3
+  supply_radius_m: 2.4
   outpost_buff_radius_m: 1.45       # Strict Central Highland on-deck Outpost heal/cure radius (z >= 0.30m!)
   # Official Sec 5.3.1 Healing Rules (scaled by base logistics coefficient lambda = 1 - Delta/20000):
   out_of_combat_delay_s: 6.0
@@ -165,7 +165,6 @@ supply_and_respawn:
   respawn_base_s: 10.0
   respawn_elapsed_div: 10.0
   respawn_buyback_penalty_s: 20.0
-  respawn_max_s: 90.0
   respawn_accel_mult: 4.0                  # Official Sec 5.3.2: 4x speed at OWN_SUPPLY or base_hp < 4000
   respawn_invuln_s: 30.0                   # 30s invuln (min 10s even after curing Weakened)
   respawn_min_invuln_after_cure_s: 10.0
@@ -186,13 +185,16 @@ economy:
   buyback_invuln_s: 3.0                    # 3s weak+invuln, 100% HP, 4s 2x power (<=200W)
   buyback_speed_boost_s: 4.0
   buyback_speed_boost_mult: 1.35
-  # Official Table 5-7 Remote Heal: 50 + ceil(elapsed/60)*20, heals 60%*lambda HP after 6s OOC delay
+  # Table 5-7. Confirm while out of combat. Pay 50 + ceil(elapsed/3) and receive 60% * lambda after 6s.
   remote_heal_base_cost: 50.0
   remote_heal_min_step_cost: 20.0
   remote_heal_hp_frac: 0.60
   remote_heal_delay_s: 6.0
-  remote_heal_cooldown_s: 30.0
-  remote_heal_max_uses: 5
+  ammo_17mm_team_limit: 1000
+  ammo_42mm_team_limit: 100
+  remote_ammo_17mm_rounds: 100
+  remote_ammo_17mm_price: 150
+  remote_ammo_delay_s: 6.0
 
 combat:
   close_elev_dist_m: 3.8
