@@ -419,7 +419,8 @@ class SecondOrderPositionMPC {
 // 4. Native 250 Hz Isomorphic Auto-Aim Pool (Real IPPE + V-APF + Idea-5 + RK2 + MPC)
 // ============================================================================
 constexpr double kGravity = 9.81;
-constexpr double kBulletDragOverM = (0.5 * 1.225 * 0.22516 * vapf::kPi * 0.0085 * 0.0085) / 0.0032;
+// Keep the optional Linux predictor aligned with scripts/pellet_physics.gd.
+constexpr double kBulletDragOverM = (0.5 * 1.225 * 0.47 * vapf::kPi * 0.0084 * 0.0084) / 0.0032;
 
 inline Eigen::Vector3d godot_to_flu(double gx, double gy, double gz) noexcept {
   return Eigen::Vector3d(-gz, -gx, gy);

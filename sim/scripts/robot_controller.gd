@@ -5,6 +5,7 @@ extends CharacterBody3D
 ## - leg_infantry (wheel-leg with deterministic jump over 200mm/400mm steps & tunnel vaults)
 
 const PROJECTILE_SCRIPT = preload("res://scripts/projectile.gd")
+const Ballistics = preload("res://scripts/pellet_physics.gd")
 const MESH_BUILDER = preload("res://scripts/robot_mesh_builder.gd")
 const CALLSIGN_LAYER := 4 # Independent of layer 2 tracers and hit effects.
 # Extra manual depression allows the driver to inspect the front deck.
@@ -1455,7 +1456,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 		if score < best_score:
 			best_score = score
 			best_id = other.robot_id
-			var tof: float = clampf(dist / bullet_spd, 0.0, 0.70)
+			var tof := minf(Ballistics.flight_time(dist, bullet_spd), 0.70)
 			var ev: Vector3 = other.velocity
 			var rel_v: Vector3 = ev - velocity * 0.75
 			rel_v.y = 0.0
@@ -1495,7 +1496,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 					if best_op_dot > 0.20 and (space == null or space.intersect_ray(PhysicsRayQueryParameters3D.create(cam_origin, best_op_pt, 1)).is_empty()):
 						# Track Outpost rotor front plane smoothly and predict plate rotation over bullet TOF!
 						var to_me_h := Vector3(cam_origin.x - o_ctr.x, 0.0, cam_origin.z - o_ctr.z).normalized()
-						var tof_o: float = clampf(dist_o / bullet_spd, 0.0, 0.70)
+						var tof_o := minf(Ballistics.flight_time(dist_o, bullet_spd), 0.70)
 						var rot_dir_o := -1.0 if post_owner == "red" else 1.0
 						var lead_angle_o := rot_dir_o * 0.8 * PI * tof_o
 						var best_fut_dot_o := -1.0
@@ -1527,7 +1528,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 				if dist_b <= 15.0 and ang_b <= deg_to_rad(38.0) and ang_b < building_angle:
 					if space == null or space.intersect_ray(PhysicsRayQueryParameters3D.create(cam_origin, bp_pt, 1)).is_empty():
 						building_angle = ang_b
-						var tof_b: float = clampf(dist_b / bullet_spd, 0.0, 0.70)
+						var tof_b := minf(Ballistics.flight_time(dist_b, bullet_spd), 0.70)
 						best_pt = bp_pt - Vector3(velocity.x, 0.0, velocity.z) * (0.75 * tof_b)
 						best_id = "base:" + opp
 						best_fire_window = true
@@ -1545,8 +1546,7 @@ func _step_player_builtin_autoaim(delta: float) -> bool:
 	var dv_f: Vector3 = best_pt - muzzle_pos
 	var horiz: float = Vector2(dv_f.x, dv_f.z).length()
 	var target_yaw: float = atan2(-dv_f.x, -dv_f.z)
-	var drop_comp: float = 0.5 * 9.81 * pow(horiz / bullet_spd, 2.0)
-	var target_pitch: float = clampf(atan2(dv_f.y + drop_comp, maxf(horiz, 0.01)), deg_to_rad(-28.0), deg_to_rad(44.0))
+	var target_pitch := clampf(Ballistics.aim_pitch(horiz, dv_f.y, bullet_spd), deg_to_rad(-28.0), deg_to_rad(44.0))
 	# Critically-damped silky gimbal tracking (zeta=1.0 -> zero overshoot or snap-jitter in FPV!)
 	_drive_gimbal_smooth(target_yaw, target_pitch, delta, 20.0, 1.0, 10.5, 8.5)
 	var yaw_err := absf(angle_difference(gimbal_yaw, target_yaw))
@@ -1664,11 +1664,10 @@ func _track_rune(delta: float) -> Dictionary:
 	var flight := offset.length() / speed
 	# Refine flight time using the projectile's quadratic drag and chassis velocity.
 	# During flight the plate moves on an arc, with the shared shaft's actual phase.
-	const K := PROJECTILE_SCRIPT.DRAG_PER_M
 	for i in 3:
 		var distance := offset.length()
-		flight = (exp(K * distance) - 1.0) / (K * speed)
-		var drop := 0.5 * PROJECTILE_SCRIPT.GRAVITY * flight * flight * (1.0 - K * distance / 3.0)
+		flight = Ballistics.flight_time(distance, speed)
+		var drop := Ballistics.drop(distance, speed)
 		offset = rotor.global_position + radius.rotated(axis, MatchRules.rune.travel(flight)) - origin
 		offset += Vector3.UP * drop - velocity * (distance / speed)
 	# Lead the damped gimbal by its response time. Gate shots against the actual
@@ -1917,7 +1916,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 						best_pd = d_f
 						ref_pt = pp
 			var dist_est: float = (ref_pt - muzzle_node.global_position).length()
-			var tof: float = clampf(dist_est / maxf(10.0, float(spec["bullet_speed"])), 0.0, 0.65)
+			var tof := minf(Ballistics.flight_time(dist_est, float(spec.bullet_speed)), 0.65)
 			var enemy_v: Vector3 = locked_enemy.velocity
 			var rel_v: Vector3 = enemy_v - velocity * 0.65
 			rel_v.y = 0.0
@@ -1933,7 +1932,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 			var to_me_op := Vector3(cam_op.x - _ai_outpost_pt.x, 0.0, cam_op.z - _ai_outpost_pt.z)
 			var to_me_op_n := to_me_op.normalized() if to_me_op.length_squared() > 1e-4 else Vector3.BACK
 			var dist_op := (cam_op - _ai_outpost_pt).length()
-			var tof_op := clampf(dist_op / maxf(10.0, float(spec["bullet_speed"])), 0.0, 0.65)
+			var tof_op := minf(Ballistics.flight_time(dist_op, float(spec.bullet_speed)), 0.65)
 			if to_me_op.length_squared() > 1e-4:
 				ref_pt = _ai_outpost_pt + to_me_op_n * 0.2765 - Vector3(velocity.x, 0.0, velocity.z) * (0.65 * tof_op)
 			var site_owner: String = str(MatchRules.team_state.get(_ai_outpost_site, {}).get("outpost_owner", _ai_outpost_site))
@@ -1967,8 +1966,7 @@ func _step_ai_isomorphic_autoaim(delta: float) -> void:
 		var dv := ref_pt - muzzle_node.global_position
 		var horiz := Vector2(dv.x, dv.z).length()
 		ref_yaw = atan2(-dv.x, -dv.z)
-		var drop_comp := 0.5 * 9.81 * pow(horiz / float(spec["bullet_speed"]), 2.0)
-		ref_pitch = clampf(atan2(dv.y + drop_comp, maxf(horiz, 0.01)), deg_to_rad(-28.0), deg_to_rad(44.0))
+		ref_pitch = clampf(Ballistics.aim_pitch(horiz, dv.y, float(spec.bullet_speed)), deg_to_rad(-28.0), deg_to_rad(44.0))
 
 	# 3. Pack live 250 Hz world positions & outward normals of ONLY the SINGLE locked target for C++ IPPE + V-APF/OutpostEKF + MPC!
 	if native_accel != null and (_ai_active_target_kind == "robot" or _ai_active_target_kind == "outpost") and has_ref:
@@ -2219,6 +2217,8 @@ func try_fire(spread_rad: float = 0.008) -> bool:
 	# Inherit chassis linear velocity just like Daedalus projectile.rs:80
 	var vel := velocity + dir * float(spec["bullet_speed"])
 	if multiplayer.has_multiplayer_peer() and not MatchRules.is_authority():
+		# The server echo is only rendered for other players.
+		spawn_projectile(spawn_pos, vel, false)
 		NetworkManager.rpc_id(1, "server_request_fire", robot_id, spawn_pos, vel)
 	else:
 		spawn_projectile(spawn_pos, vel, true)
@@ -2227,23 +2227,24 @@ func try_fire(spread_rad: float = 0.008) -> bool:
 	return true
 
 func spawn_projectile(spawn_pos: Vector3, vel: Vector3, is_auth: bool) -> void:
-	var p := Node3D.new()
-	p.set_script(PROJECTILE_SCRIPT)
+	var p := PROJECTILE_SCRIPT.new()
 	p.velocity = vel
 	p.team = team
 	p.shooter_id = robot_id
 	p.damage = float(spec["bullet_damage"])
 	p.authoritative = is_auth
-	get_tree().current_scene.add_child(p)
-	p.global_position = spawn_pos
+	# The match owns both live and settled balls. F5 and lobby exit
+	# clear this root, while a single robot switching seats has no effect.
+	var root := get_parent() as Node3D
+	p.position = root.to_local(spawn_pos)
+	root.add_child(p)
 	if DisplayServer.get_name() != "headless":
 		_recoil_offset = 0.004
 		if is_instance_valid(barrel_visual):
 			barrel_visual.position.z = _recoil_offset
 		if is_instance_valid(muzzle_flash):
 			muzzle_flash.visible = true
-			muzzle_flash.rotation.z = randf() * TAU
-			_muzzle_flash_timer = 0.036
+			_muzzle_flash_timer = 0.018
 
 func is_stance_decayed() -> bool:
 	return archetype == "tunnel_sentry" and normal_stance_used.has(stance) and float(normal_stance_used[stance]) >= 180.0

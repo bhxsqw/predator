@@ -33,7 +33,7 @@ static var _armor_mat_cache: Dictionary = {}
 static var _glb_scene_cache: Dictionary = {}
 static var _loading_models: Dictionary = {}
 static var _chassis_shadow_cache: Dictionary = {}
-static var _muzzle_flash_mesh: ArrayMesh = null
+static var _muzzle_flash_mesh: TorusMesh
 static var _monitor_lid: ArrayMesh
 
 
@@ -83,24 +83,14 @@ static func _apply_glb_materials(node: Node, mat_overrides: Dictionary, accent_o
 	for ch in node.get_children():
 		_apply_glb_materials(ch, mat_overrides, accent_out)
 
-static func _get_muzzle_flash_mesh() -> ArrayMesh:
-	if _muzzle_flash_mesh != null:
-		return _muzzle_flash_mesh
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var q1 := BoxMesh.new()
-	q1.size = Vector3(0.070, 0.010, 0.010)
-	st.append_from(q1, 0, Transform3D.IDENTITY)
-	var q2 := BoxMesh.new()
-	q2.size = Vector3(0.010, 0.070, 0.010)
-	st.append_from(q2, 0, Transform3D.IDENTITY)
-	var cone := CylinderMesh.new()
-	cone.radial_segments = 8
-	cone.top_radius = 0.003
-	cone.bottom_radius = 0.018
-	cone.height = 0.075
-	st.append_from(cone, 0, Transform3D(Basis.from_euler(Vector3(PI * 0.5, 0.0, 0.0)), Vector3(0.0, 0.0, -0.032)))
-	_muzzle_flash_mesh = st.commit()
+static func _get_muzzle_flash_mesh() -> TorusMesh:
+	# Brief light on the inner lip of the 17 mm speed monitor.
+	if not _muzzle_flash_mesh:
+		_muzzle_flash_mesh = TorusMesh.new()
+		_muzzle_flash_mesh.inner_radius = 0.0085
+		_muzzle_flash_mesh.outer_radius = 0.0105
+		_muzzle_flash_mesh.rings = 20
+		_muzzle_flash_mesh.ring_segments = 6
 	return _muzzle_flash_mesh
 
 static func _add_shadow(chassis: Node3D, key: String, plates: Array) -> void:
@@ -250,9 +240,10 @@ static func build_robot_visuals(robot: Node3D, team: String, spec: Dictionary) -
 	if rig.barrel:
 		_add_monitor_detail(rig)
 		flash.mesh = _get_muzzle_flash_mesh()
-		var color := Color(1.0, 0.72, 0.28) if team == "red" else Color(0.38, 0.88, 1.0)
-		flash.material_override = _get_cached_unshaded("mflash_" + team, color)
-		flash.position.z = muzzle.position.z - 0.01
+		flash.rotation.x = PI * 0.5
+		flash.layers = 2
+		flash.material_override = _get_cached_unshaded("mflash", Color("abf636"))
+		flash.position.z = muzzle.position.z - 0.001
 		rig.barrel.add_child(flash)
 	else:
 		muzzle.add_child(flash)
