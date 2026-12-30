@@ -108,6 +108,9 @@ func handle_key(e: InputEventKey, r: Node) -> bool:
 		return true
 	if panel.is_empty():
 		match key:
+			KEY_R:
+				r.toggle_stand()
+				return true
 			KEY_Q, KEY_E:
 				r.set_rune_mode(key == KEY_Q)
 				return true

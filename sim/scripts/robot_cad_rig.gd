@@ -154,10 +154,12 @@ func _set_legs(lift: float) -> void:
 		_joints[j].basis = rotation
 		_joints[LEG_JOINTS.size() + j].basis = rotation
 
-func update_drive(chassis: Node3D, velocity: Vector3, delta: float, lift := 0.0) -> void:
+func update_drive(chassis: Node3D, velocity: Vector3, delta: float, lift := 0.0, stand := 0.0) -> void:
 	if leg:
-		# Lean around the wheel axle so both legs can stay at the lower stop.
-		chassis.position = Basis(Vector3.UP, chassis.rotation.y) * LEG_AXLE - chassis.basis * LEG_AXLE
+		# The controller origin follows the floor when standing and the body
+		# during a jump. Lean around the axle at the current standing height.
+		var axle := LEG_AXLE - Vector3.UP * (LEG_TRAVEL * stand)
+		chassis.position = Basis(Vector3.UP, chassis.rotation.y) * LEG_AXLE - chassis.basis * axle
 	if wheels.is_empty():
 		return
 	var travel := chassis.basis.transposed() * Vector3(velocity.x, 0, velocity.z) * delta

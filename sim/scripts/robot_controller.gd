@@ -91,6 +91,12 @@ var _wheel_spin_exit_timer: float = 0.0
 var jump_cd: float = 0.0
 var leg_lift := 0.0 # Fraction of the mechanical travel, zero at the lower stop.
 var _jump_start_y := NAN
+var stand_high := false
+var stand_lift := 0.0 # Grounded part of leg_lift which raises the body above the wheels.
+var _step_height := 0.0
+var _step_remaining := 0.0
+var _step_forward := Vector3.ZERO
+var _step_distance := 0.0
 var fire_cd: float = 0.0
 var _fire_hint_cd: float = 0.0
 var first_person: bool = true
@@ -170,6 +176,7 @@ var _dead_droop_alpha: float = 0.0
 # Network interpolation state (for "remote" mode)
 var net_target_pos: Vector3 = Vector3.ZERO
 var net_target_leg_lift := 0.0
+var net_target_stand_lift := 0.0
 var net_target_chassis_yaw: float = 0.0
 var net_target_gimbal_yaw: float = 0.0
 var net_target_gimbal_pitch: float = 0.0
@@ -260,6 +267,7 @@ static func configure_chassis(body: CharacterBody3D, dimensions: Dictionary) -> 
 	box.size = Vector3(dimensions["chassis_width"] * 0.96, dimensions["chassis_height"],
 		dimensions["chassis_length"] * 0.96)
 	var cs := CollisionShape3D.new()
+	cs.name = "ChassisCollider"
 	cs.shape = box
 	cs.position.y = box.size.y * 0.5
 	body.add_child(cs)
@@ -463,6 +471,8 @@ func _physics_process(delta: float) -> void:
 			_previous_player_position = global_position
 			_step_player(delta)
 		"rl_ai":
+			if stand_high or stand_lift > 0.0 or climbing_step():
+				_reset_stand()
 			_step_rl_ai(delta)
 		"remote":
 			_step_remote(delta)
@@ -474,7 +484,17 @@ func _physics_process(delta: float) -> void:
 func _record_chassis_visual_pose(delta: float) -> void:
 	if not is_instance_valid(chassis_visual):
 		return
-	cad_rig.update_drive(chassis_visual, velocity, delta, leg_lift)
+	cad_rig.update_drive(chassis_visual, velocity, delta, leg_lift, stand_lift)
+	if cad_rig.leg:
+		var rise := stand_lift * MESH_BUILDER.CadRig.LEG_TRAVEL
+		var collider: CollisionShape3D = $ChassisCollider
+		var box: BoxShape3D = collider.shape
+		var height := float(spec.chassis_height) + rise
+		if not is_equal_approx(box.size.y, height):
+			box.size.y = height
+			collider.position.y = height * 0.5
+			if is_instance_valid(hp_label_3d):
+				hp_label_3d.position.y = height + 0.36
 	_chassis_visual_physics_position = chassis_visual.position
 	_chassis_visual_physics_rotation = chassis_visual.rotation
 	cad_rig.update_gimbal(chassis_visual, gimbal_yaw_node, gimbal_pitch_node, tunnel_fold_alpha, delta)
@@ -687,7 +707,7 @@ func _update_player_spin() -> void:
 		return
 	# Shift takes priority over locomotion on the ground. Re-engaging the
 	# motors cancels braking, but leaving spin still limits speed and jumps.
-	spin_top_enabled = spin_top_enabled and is_on_floor()
+	spin_top_enabled = spin_top_enabled and is_on_floor() and not climbing_step()
 	if spin_top_enabled:
 		_jump_buffer_timer = 0.0
 		leg_spin_down_timer = 0.0
@@ -725,7 +745,7 @@ func block_player_input(blocked: bool) -> void:
 	# A click that closes a panel must not fire the gun on the following tick.
 	_wait_mouse_release = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 
-func _step_player(delta: float) -> void:
+func _drive_player(delta: float) -> void:
 	var move_in := Vector2.ZERO
 	if not player_input_blocked:
 		if Input.is_key_pressed(KEY_W): move_in.y -= 1.0
@@ -733,7 +753,6 @@ func _step_player(delta: float) -> void:
 		if Input.is_key_pressed(KEY_A): move_in.x -= 1.0
 		if Input.is_key_pressed(KEY_D): move_in.x += 1.0
 
-	_update_player_spin()
 	var want_move := move_in.length_squared() > 0.001
 	var want_jump := not player_input_blocked and not spin_top_enabled and Input.is_key_pressed(KEY_SPACE)
 	if want_jump:
@@ -777,6 +796,17 @@ func _step_player(delta: float) -> void:
 		velocity.y -= grav * delta
 
 	_drive_chassis()
+	if cad_rig.leg and is_nan(_jump_start_y):
+		_update_stand(delta)
+		if stand_high and stand_lift >= 1.0 and move_in.y < 0.0 and is_on_wall() and is_on_floor() and not leg_jump_locked:
+			_try_pull_up(move_dir)
+
+func _step_player(delta: float) -> void:
+	_update_player_spin()
+	if climbing_step():
+		_pull_up(delta)
+	else:
+		_drive_player(delta)
 	_check_tunnel_buff_crossing()
 
 	if spin_top_enabled:
@@ -1296,7 +1326,92 @@ func _is_standing_on_robot() -> bool:
 			return true
 	return false
 
+func toggle_stand() -> void:
+	if cad_rig.leg and is_alive and control_mode == "player" and not player_input_blocked \
+			and not climbing_step() and is_nan(_jump_start_y) and penalty.chassis_s <= 0.0:
+		stand_high = not stand_high
+
+func climbing_step() -> bool:
+	return _step_distance > 0.0
+
+func _reset_stand() -> void:
+	stand_high = false
+	stand_lift = 0.0
+	leg_lift = 0.0
+	_step_distance = 0.0
+	_step_remaining = 0.0
+
+func _update_stand(delta: float) -> void:
+	if penalty.chassis_s > 0.0:
+		stand_high = false
+	var target := 1.0 if stand_high else 0.0
+	var next := move_toward(stand_lift, target, delta / 0.22)
+	if next > stand_lift:
+		var up := Vector3.UP * ((next - stand_lift) * MESH_BUILDER.CadRig.LEG_TRAVEL)
+		if not is_on_floor() or test_move(global_transform, up, null, 0.001):
+			return
+	stand_lift = next
+	leg_lift = next
+
+func _try_pull_up(forward: Vector3) -> void:
+	# The physical hull has already struck a riser. Confirm a flat tread
+	# behind the contact and enough room for the whole car to clear the lip.
+	if get_floor_normal().y < 0.95 or penalty.chassis_s > 0.0:
+		return
+	var space := get_world_3d().direct_space_state
+	for i in get_slide_collision_count():
+		var contact := get_slide_collision(i)
+		var n := contact.get_normal()
+		if not contact.get_collider() is StaticBody3D or absf(n.y) > 0.2 or -n.dot(forward) < 0.65:
+			continue
+		var reach := (chassis_half_size.dot(Vector2(n.x, n.z).abs()) + safe_margin) / -n.dot(forward)
+		var distance := reach + 0.055
+		var point := global_position + forward * distance
+		var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
+			point + Vector3.UP * 0.32, point + Vector3.UP * 0.055, 1))
+		if hit.is_empty() or hit.collider != contact.get_collider() or hit.normal.y < 0.95:
+			continue
+		# Allow the 200 mm field step with the 194.5 mm linkage stroke.
+		var height: float = hit.position.y - global_position.y + safe_margin
+		if height < 0.075 or height > MESH_BUILDER.CadRig.LEG_TRAVEL + 0.020:
+			continue
+		var rise := Vector3.UP * (height + 0.009)
+		if test_move(global_transform, rise, null, 0.001) or test_move(global_transform.translated(rise), forward * distance, null, 0.001):
+			continue
+		stand_high = false
+		_step_height = rise.y
+		_step_remaining = rise.y
+		_step_forward = forward
+		_step_distance = distance
+		_jump_buffer_timer = 0.0
+		velocity = Vector3.ZERO
+		return
+
+func _pull_up(delta: float) -> void:
+	# Pull the wheels up to the bumper, then roll the axle just over the
+	# edge. Both phases use real collision sweeps, including moving traffic.
+	if penalty.chassis_s > 0.0:
+		_reset_stand()
+		return
+	if _step_remaining > 0.0:
+		var dy := minf(_step_remaining, 1.8 * delta)
+		if move_and_collide(Vector3.UP * dy, false, 0.001):
+			_reset_stand()
+			return
+		_step_remaining -= dy
+		stand_lift = _step_remaining / _step_height
+		leg_lift = stand_lift
+		return
+	var speed := minf(_effective_speed(), _step_distance / delta)
+	velocity = _step_forward * speed
+	_drive_chassis()
+	_step_distance = maxf(0.0, _step_distance - speed * delta)
+	if is_on_wall() or _step_distance < 0.0001:
+		_step_distance = 0.0
+		apply_floor_snap()
+
 func _begin_jump(speed: float, cooldown: float) -> void:
+	stand_high = false
 	_jump_start_y = global_position.y
 	velocity.y = speed
 	jump_cd = cooldown
@@ -1313,13 +1428,14 @@ func _drive_chassis() -> void:
 	if not is_nan(_jump_start_y):
 		if is_on_floor() or velocity.y <= 0.0:
 			_jump_start_y = NAN
-			leg_lift = 0.0
+			_reset_stand()
 		else:
 			# Keep the tires on the launch plane through the push. Once clear,
 			# retract smoothly over the final ~90 ms of ascent (22 m/s²).
 			var rise := global_position.y - _jump_start_y
 			var push := clampf(rise / MESH_BUILDER.CadRig.LEG_TRAVEL, 0.0, 1.0)
-			leg_lift = push * smoothstep(0.0, 2.0, velocity.y)
+			stand_lift = minf(stand_lift, 1.0 - push)
+			leg_lift = (push + stand_lift) * smoothstep(0.0, 2.0, velocity.y)
 
 func _enforce_above_walkable_floor() -> void:
 	## Anti-floor-clipping guard for hollow ConcavePolygonShape3D raised decks (0.20m Trapezoid/Highway, 0.30m Highland):
@@ -2175,7 +2291,10 @@ func _interpolate_remote_pose(delta: float) -> void:
 	global_position = global_position.lerp(net_target_pos, weight)
 	# Blend the push with the body rise so a new packet cannot drive the
 	# wheels below the launch plane. A folded snapshot clears all travel.
-	leg_lift = lerpf(leg_lift, net_target_leg_lift, weight) if net_target_leg_lift > 0.0 else 0.0
+	stand_lift = lerpf(stand_lift, net_target_stand_lift, weight)
+	if stand_lift < 0.001:
+		stand_lift = 0.0
+	leg_lift = lerpf(leg_lift, net_target_leg_lift, weight) if net_target_leg_lift > 0.0 else stand_lift
 	chassis_visual.rotation.y = lerp_angle(chassis_visual.rotation.y, net_target_chassis_yaw, weight)
 	gimbal_yaw = lerp_angle(gimbal_yaw, net_target_gimbal_yaw, minf(1.0, delta * 22.0))
 	gimbal_pitch = lerpf(gimbal_pitch, net_target_gimbal_pitch, minf(1.0, delta * 22.0))
@@ -2528,7 +2647,7 @@ func _step_powered_off(delta: float) -> void:
 func _set_dead_collision(dead: bool) -> void:
 	_rune_shot_pending = false
 	_jump_start_y = NAN
-	leg_lift = 0.0
+	_reset_stand()
 	collision_layer = 0 if dead else 2
 	for p in armor_plates:
 		if is_instance_valid(p):
@@ -2836,6 +2955,8 @@ func serialize_state() -> Dictionary:
 		state["terrain"] = [crossing_def_timer, tunnel_cooling_timer, active_crossing_types.keys()]
 	if leg_lift > 0.0:
 		state["lift"] = leg_lift
+	if stand_lift > 0.0:
+		state["stand"] = stand_lift
 	if ammo_delivery_s > 0.0:
 		state["delivery"] = ammo_delivery_s
 	if buyback_boost_timer > 0.0:
@@ -2907,6 +3028,7 @@ func apply_network_state(d: Dictionary) -> void:
 	if control_mode == "player":
 		return
 	net_target_leg_lift = float(d.get("lift", 0.0)) if is_alive else 0.0
+	net_target_stand_lift = clampf(float(d.get("stand", 0.0)), 0.0, net_target_leg_lift)
 	spin_top_enabled = is_alive and penalty.chassis_s <= 0.0 and bool(d.get("spin", false))
 	net_target_chassis_yaw = float(d.get("cy", 0.0))
 	net_target_gimbal_yaw = float(d.get("gy", 0.0))

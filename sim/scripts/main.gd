@@ -674,4 +674,4 @@ func _send_player_pose(delta: float) -> void:
 		var cy: float = controlled_robot.chassis_visual.rotation.y if is_instance_valid(controlled_robot.chassis_visual) else 0.0
 		NetworkManager.rpc_id(1, "server_push_player_transform", controlled_robot.robot_id,
 			controlled_robot.global_position, cy, controlled_robot.gimbal_yaw, controlled_robot.gimbal_pitch,
-			controlled_robot.stance, controlled_robot.spin_top_enabled, controlled_robot.leg_lift)
+			controlled_robot.stance, controlled_robot.spin_top_enabled, controlled_robot.leg_lift, controlled_robot.stand_lift)
