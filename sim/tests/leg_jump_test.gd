@@ -25,8 +25,19 @@ func _ready() -> void:
 	await _jump(KEY_NONE)
 	await _jump(KEY_S)
 	await _jump(KEY_D)
-	await _jump_onto_step()
+	await _jump_onto_step(8.0, 7.0, 0.0)
+	# Vary contact timing. The front rollers meet the wall during extension
+	# and the next Space press can coincide with a sliding contact.
+	await _jump_onto_step(8.05, 7.29, 10.0)
+	await _jump_onto_step(8.05, 7.82, -15.0)
+	await _jump_onto_step(8.05, 7.10, 19.0)
 	await _jump_short_of_step()
+	# Sliding along the seam of the first riser must not knock the nose away.
+	await _check_wall_approach(GameConfig.rm_to_godot(8.42, 7.686, 0.03), -20, false, 0.85)
+	for angle in [-20, 3, 20, 21]:
+		await _check_wall_approach(GameConfig.rm_to_godot(9.52, 7.5, 0.23), angle, false)
+	for angle in [-30, 25, 30, 31]:
+		await _check_wall_approach(GameConfig.rm_to_godot(8.42, 7.5, 0.03), angle, true)
 	print("Leg jump checks complete, failures=", failures)
 	get_tree().quit(1 if failures else 0)
 
@@ -39,6 +50,11 @@ func _check_heading() -> void:
 	var hz := Engine.physics_ticks_per_second
 	for i in roundi(0.3 * hz):
 		await get_tree().physics_frame
+	var heading := car.gimbal_yaw
+	for angle in [-21, -20, 20, 21]:
+		car.gimbal_yaw = heading + deg_to_rad(angle)
+		_check(car._leg_front_ready(Vector3.ZERO) == (abs(angle) <= 20), "Jump yaw limit at %d degrees" % angle)
+	car.gimbal_yaw = heading
 	# Same final sight heading for both turns. Only the flick should switch ends.
 	for i in hz * 2:
 		car.apply_mouse_look(Vector2(PI / hz, 0), 1.0)
@@ -181,11 +197,11 @@ func _jump(air_key: Key) -> void:
 	_check(car.velocity.length() < 0.01, "Chassis kept sliding after braking")
 	car.queue_free()
 
-func _jump_onto_step() -> void:
+func _jump_onto_step(x: float, y: float, angle: float) -> void:
 	var car := Robot.new()
 	car.archetype = "leg_infantry"
-	car.gimbal_yaw = -PI * 0.5
-	car.position = GameConfig.rm_to_godot(8.0, 7.0, 0.03)
+	car.gimbal_yaw = -PI * 0.5 + deg_to_rad(angle)
+	car.position = GameConfig.rm_to_godot(x, y, 0.03)
 	add_child(car)
 	var hz := Engine.physics_ticks_per_second
 	for i in roundi(hz * 0.32):
@@ -200,8 +216,15 @@ func _jump_onto_step() -> void:
 		await get_tree().physics_frame
 		_check(not car.climbing_step(), "Low jump used standing pull-up")
 	_key(KEY_SPACE, false)
+	await get_tree().physics_frame
+	_check(car.position.x > 9.2 and car.position.y > 0.15 and car.is_on_floor(), "First step or Space hold failed at %d degrees" % angle)
+	_key(KEY_SPACE, true)
+	await get_tree().physics_frame
+	_key(KEY_SPACE, false)
+	for i in roundi(hz * 0.85):
+		await get_tree().physics_frame
 	_key(KEY_W, false)
-	_check(car.position.x > 9.2 and car.position.y > 0.15 and car.is_on_floor(), "Jump blocked by the riser or repeated on hold")
+	_check(car.position.x > 10.2 and car.position.y > 0.27 and car.is_on_floor(), "Highland curb blocked jump at %d degrees" % angle)
 	car.queue_free()
 
 func _jump_short_of_step() -> void:
@@ -232,4 +255,36 @@ func _jump_short_of_step() -> void:
 			break
 		fastest = maxf(fastest, car.velocity.x)
 	_check(absf(fastest - takeoff_speed) < 0.01, "Step probe added forward speed without contact")
+	car.queue_free()
+
+func _check_wall_approach(spawn: Vector3, angle: float, stand: bool, approach_time := 0.5) -> void:
+	var expected := absf(angle) <= (30.0 if stand else 20.0)
+	var car := Robot.new()
+	car.archetype = "leg_infantry"
+	car.gimbal_yaw = -PI * 0.5 + deg_to_rad(angle)
+	car.position = spawn
+	add_child(car)
+	var hz := Engine.physics_ticks_per_second
+	for i in roundi(0.3 * hz):
+		await get_tree().physics_frame
+	_key(KEY_W, true)
+	for i in roundi(approach_time * hz):
+		await get_tree().physics_frame
+	var label := "%s at %d degrees" % ["Stand" if stand else "Space", angle]
+	_check(not car._wall_normals.is_empty() and absf(car.velocity.z) > 0.1, label + " did not start sliding along the wall")
+	var start := car.position
+	if stand:
+		car.toggle_stand()
+	else:
+		_key(KEY_SPACE, true)
+	var started := false
+	for i in roundi(0.9 * hz):
+		await get_tree().physics_frame
+		if i == 0:
+			_key(KEY_SPACE, false)
+		started = started or (car.climbing_step() if stand else car.jump_cd > 0.0)
+	_key(KEY_W, false)
+	var crossed := car.is_on_floor() and car.position.x > start.x + 0.30 and car.position.y > start.y + 0.07
+	_check(started == expected, label + " trigger mismatch")
+	_check(crossed == expected, label + " crossing mismatch")
 	car.queue_free()

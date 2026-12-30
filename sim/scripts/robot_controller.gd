@@ -20,7 +20,11 @@ const LEG_DRIVE_ACCEL := 10.0
 const LEG_BRAKE_ACCEL := 14.0
 const LEG_IMPACT_SPEED_LOSS := 0.30
 const LEG_SWITCH_ANGLE := deg_to_rad(140.0)
-const LEG_FRONT_TOLERANCE := deg_to_rad(15.0)
+# Minimum alignment of the nose, sight and (when braced) approach to the wall.
+# Allow for float precision in chassis transforms and contact normals at the limit.
+const LEG_JUMP_ALIGNMENT := cos(deg_to_rad(20.0)) - 0.00001
+const LEG_STEP_ALIGNMENT := cos(deg_to_rad(30.0)) - 0.00001
+const LEG_STEP_MIN_RISE := 0.075
 const LEG_YAW_SPEED := 11.0
 const LEG_YAW_ACCEL := 110.0
 
@@ -769,16 +773,22 @@ func _follow_leg_heading(delta: float) -> void:
 		turn = error
 		_leg_yaw_rate = 0.0
 	_spin_chassis(turn)
-	if absf(error - turn) < LEG_FRONT_TOLERANCE:
+	if cos(error - turn) >= LEG_JUMP_ALIGNMENT:
 		leg_returning = false
 
-func _leg_front_ready(direction: Vector3) -> bool:
-	if leg_reversed or leg_returning or absf(angle_difference(chassis_visual.rotation.y, gimbal_yaw)) > LEG_FRONT_TOLERANCE:
+func _leg_front_ready(direction: Vector3, alignment := LEG_JUMP_ALIGNMENT) -> bool:
+	var yaw := chassis_visual.rotation.y
+	if leg_reversed or leg_returning or cos(yaw - gimbal_yaw) < alignment:
 		return false
-	var front := Vector3.FORWARD.rotated(Vector3.UP, chassis_visual.rotation.y)
+	var front := Vector3.FORWARD.rotated(Vector3.UP, yaw)
+	if not direction.is_zero_approx() and direction.dot(front) <= 0.7:
+		return false
 	var motion := Vector3(velocity.x, 0, velocity.z)
-	return (direction.is_zero_approx() or direction.dot(front) > 0.7) \
-		and (motion.length_squared() < 0.01 or motion.normalized().dot(front) > 0.7)
+	if motion.length_squared() < 0.01 or motion.normalized().dot(front) > 0.7:
+		return true
+	# A real front contact clips the inward velocity, leaving only the slide
+	# along the riser. Do not mistake that for a strafe during the push.
+	return motion.dot(front) >= -0.1 and _braced_against_step(direction, alignment)
 
 func _update_player_spin() -> void:
 	spin_top_enabled = _spin_held and tunnel_fold_state == "normal" and penalty.chassis_s <= 0.0
@@ -874,16 +884,15 @@ func _drive_player(delta: float) -> void:
 	velocity.x = drive.x
 	velocity.z = drive.y
 
-	var standing_on_robot := _is_standing_on_robot()
-	var leg_jump_locked := leg_spin_locked or leg_spin_down_timer > 0.0 or _landing_jump_lock > 0.0 or standing_on_robot
+	var leg_disabled := leg_spin_locked or penalty.chassis_s > 0.0
+	var leg_motion_locked := leg_disabled or leg_spin_down_timer > 0.0 or _landing_jump_lock > 0.0 or _is_standing_on_robot()
 	if cad_rig.leg:
-		if not _leg_front_ready(move_dir) or penalty.chassis_s > 0.0 or spin_top_enabled:
+		if leg_disabled or not _leg_front_ready(move_dir):
 			_jump_buffer_timer = 0.0
-			leg_jump_locked = true
 		elif want_jump:
 			_jump_buffer_timer = 0.12
 	var can_takeoff := is_on_floor() and get_floor_normal().y >= 0.90 and _legs.phase == LegMotion.Phase.IDLE
-	if not leg_jump_locked and bool(spec["can_jump"]) and _jump_buffer_timer > 0.0 and can_takeoff and jump_cd <= 0.0:
+	if not leg_motion_locked and bool(spec["can_jump"]) and _jump_buffer_timer > 0.0 and can_takeoff and jump_cd <= 0.0:
 		stand_high = false
 		_legs.start(stand_lift)
 		_play_leg_sound(LEG_MOTOR, 0.85, lerpf(1.0, 0.82, stand_lift))
@@ -902,7 +911,7 @@ func _drive_player(delta: float) -> void:
 			# Driving off a ledge also loads the tires, without a powered stroke.
 			_apply_leg_impact(fall_speed)
 		_update_stand(delta)
-		if stand_high and stand_lift >= 1.0 and move_in.y < 0.0 and not _wall_normals.is_empty() and is_on_floor() and not leg_jump_locked:
+		if stand_high and stand_lift >= 1.0 and move_in.y < 0.0 and not _wall_normals.is_empty() and is_on_floor() and not leg_motion_locked:
 			_try_pull_up(move_dir)
 
 func _step_player(delta: float) -> void:
@@ -1482,28 +1491,29 @@ func _update_stand(delta: float) -> void:
 func _try_pull_up(forward: Vector3) -> void:
 	# The physical hull has already struck a riser. Confirm a flat tread
 	# behind the contact and enough room for the whole car to clear the lip.
-	if not _leg_front_ready(forward) or get_floor_normal().y < 0.95 or penalty.chassis_s > 0.0:
+	if not _leg_front_ready(forward, LEG_STEP_ALIGNMENT) or get_floor_normal().y < 0.95:
 		return
 	var space := get_world_3d().direct_space_state
 	# Once drive into a wall is clipped, slide contacts can disappear between
 	# ticks. The persistent static normals are rechecked by _update_wall_contacts.
 	for wall in _wall_normals:
-		var n := Vector3(wall.x, 0, wall.y)
-		if -n.dot(forward) < 0.85:
+		if not _faces_step(wall, forward, LEG_STEP_ALIGNMENT):
 			continue
-		var reach := (chassis_half_size.dot(Vector2(n.x, n.z).abs()) + safe_margin) / -n.dot(forward)
-		var distance := reach + 0.055
-		var point := global_position + forward * distance
+		# Pull the axle across the contacted face. Projecting along the sight
+		# can miss the tread at an oblique approach near a tapered edge.
+		var pull_dir := -Vector3(wall.x, 0, wall.y)
+		var distance := chassis_half_size.dot(wall.abs()) + safe_margin + 0.055
+		var point := global_position + pull_dir * distance
 		var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
 			point + Vector3.UP * 0.32, point + Vector3.UP * 0.055, 1))
 		if hit.is_empty() or not hit.collider is StaticBody3D or hit.normal.y < 0.95:
 			continue
 		# Allow the 200 mm field step with the 194.5 mm linkage stroke.
 		var height: float = hit.position.y - global_position.y + safe_margin
-		if height < 0.075 or height > MESH_BUILDER.CadRig.LEG_TRAVEL + 0.020:
+		if height < LEG_STEP_MIN_RISE or height > MESH_BUILDER.CadRig.LEG_TRAVEL + 0.020:
 			continue
 		var rise := Vector3.UP * (height + 0.009)
-		if test_move(global_transform, rise, null, 0.001) or test_move(global_transform.translated(rise), forward * distance, null, 0.001):
+		if test_move(global_transform, rise, null, 0.001) or test_move(global_transform.translated(rise), pull_dir * distance, null, 0.001):
 			continue
 		# As on the 20 cm climb profile, drive the nose into the step and
 		# wait for measured body pitch before commanding leg retraction.
@@ -1513,7 +1523,7 @@ func _try_pull_up(forward: Vector3) -> void:
 		stand_high = false
 		_step_height = rise.y
 		_step_remaining = rise.y
-		_step_forward = forward
+		_step_forward = pull_dir
 		_step_distance = distance
 		_jump_buffer_timer = 0.0
 		velocity = Vector3.ZERO
@@ -1571,9 +1581,14 @@ func _apply_leg_impact(fall_speed: float) -> void:
 	velocity.x *= retained
 	velocity.z *= retained
 
-func _braced_against_step(direction: Vector3) -> bool:
+func _faces_step(wall: Vector2, direction: Vector3, alignment: float) -> bool:
+	var yaw := chassis_visual.rotation.y
+	return wall.dot(Vector2(sin(yaw), cos(yaw))) >= alignment \
+		and (direction.is_zero_approx() or -wall.dot(Vector2(direction.x, direction.z)) >= alignment)
+
+func _braced_against_step(direction: Vector3, alignment := LEG_JUMP_ALIGNMENT) -> bool:
 	for wall in _wall_normals:
-		if wall.dot(Vector2(direction.x, direction.z)) <= -0.85:
+		if _faces_step(wall, direction, alignment):
 			return true
 	return false
 
@@ -1591,12 +1606,13 @@ func _drive_leg_jump(delta: float, move_dir: Vector3) -> void:
 				return
 			if _legs.phase == LegMotion.Phase.FLIGHT:
 				_play_leg_sound(LEG_STOP, 0.40, 1.15)
-				if not move_dir.is_zero_approx() and _leg_front_ready(move_dir) and _can_climb_ahead(move_dir, 0.48):
+				braced = braced or _braced_against_step(move_dir)
+				if not move_dir.is_zero_approx() and _leg_front_ready(move_dir) and _can_climb_ahead(move_dir, 0.48, braced):
 					_legs.step_ahead = true
 					# Only a roller bearing against the riser can push off from
 					# rest. A free takeoff can recover at most its own momentum.
 					var reserve := clampf(velocity.dot(move_dir) * 0.55, 0.0, 1.15)
-					if braced or _braced_against_step(move_dir):
+					if braced:
 						reserve = maxf(reserve, 0.65)
 					_lip_drive = move_dir * reserve
 		LegMotion.Phase.FLIGHT:
@@ -1649,7 +1665,7 @@ func _drive_chassis() -> void:
 		var floor_n := get_floor_normal()
 		velocity.y = minf(0.005, -velocity.dot(floor_n) / floor_n.y)
 		following_rise = velocity.y > 0.0
-		floor_snap_length = safe_margin
+		floor_snap_length = safe_margin * 2.0 if _legs.phase == LegMotion.Phase.PUSH else safe_margin
 	move_and_slide()
 	if following_rise:
 		# Positive velocity disables automatic floor snap, even for tiny rises.
@@ -1679,9 +1695,27 @@ func _update_wall_contacts() -> void:
 	elif not _wall_normals.is_empty():
 		# Parallel travel sometimes reports only the floor. Recheck the box
 		# at rest to distinguish that case from driving past the wall's end.
+		if _leg_front_contact_persists():
+			return
 		_wall_normals.clear()
 		if test_move(global_transform, Vector3.ZERO, _wall_probe, safe_margin + 0.002, true, 16):
 			_add_wall_contacts(_wall_probe)
+
+func _leg_front_contact_persists() -> bool:
+	# An oblique sweep can stop one margin short of the resting gap. Confirm
+	# only the original face here. Extra normals at mesh seams deflect a slide.
+	if control_mode != "player" or not cad_rig.leg or not is_on_floor() or climbing_step() or _wall_normals.size() != 1:
+		return false
+	var wall := _wall_normals[0]
+	if not _faces_step(wall, Vector3.ZERO, LEG_STEP_ALIGNMENT):
+		return false
+	if not test_move(global_transform, Vector3.ZERO, _wall_probe, safe_margin * 2.0 + 0.002, true, 16):
+		return false
+	var normal := Vector3(wall.x, 0, wall.y)
+	for i in _wall_probe.get_collision_count():
+		if _wall_probe.get_normal(i).dot(normal) > 0.9999 and _wall_probe.get_collider(i) is StaticBody3D:
+			return true
+	return false
 
 func _add_wall_contacts(hit: KinematicCollision3D) -> void:
 	var floor_y := cos(floor_max_angle)
@@ -2755,12 +2789,12 @@ func grant_xp(raw_xp: float) -> void:
 	xp = minf(ceiling, xp + raw_xp + extra)
 	sync_infantry_level(true)
 
-func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:
+func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68, braced := false) -> bool:
 	## Strict physical climbability check for Wheel-Leg jumps:
 	## 1) Must hit a TRUE vertical step riser (abs(normal.y) < 0.25) -> NEVER jumps on ramps or uneven slopes!
 	## 2) Landing point must NOT be on/near Base (1.55m) or Outpost (0.85m)!
 	## 3) Peak clearance at y=0.50m & y=0.78m MUST be clear (rejects >0.45m walls/pillars)
-	## 4) Landing deck MUST be flat (normal.y >= 0.90) and a real step height (dy in [0.15, 0.42])!
+	## 4) Require a flat deck and a real rise. Only a braced player can use a lower tread.
 	var space := get_world_3d().direct_space_state
 	if space == null or dir.length_squared() < 0.01:
 		return false
@@ -2802,9 +2836,12 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:
 		q_clr.collide_with_areas = false
 		if not space.intersect_ray(q_clr).is_empty():
 			return false
+	# A front roller on the highland curb can push onto the deck just 10 cm
+	# above the first tread. Include the same collider margin as a pull-up.
+	var min_rise := LEG_STEP_MIN_RISE - safe_margin if braced else 0.15
 	var q_land := PhysicsRayQueryParameters3D.create(
 		ahead_pt + Vector3(0.0, 0.52, 0.0),
-		ahead_pt + Vector3(0.0, 0.08, 0.0),
+		ahead_pt + Vector3(0.0, 0.055, 0.0),
 		1
 	)
 	q_land.collide_with_areas = false
@@ -2812,7 +2849,7 @@ func _can_climb_ahead(dir: Vector3, probe_dist: float = 0.68) -> bool:
 	if land_hit.is_empty():
 		return false
 	var dy := float(land_hit["position"].y) - global_position.y
-	return float(land_hit["normal"].y) >= 0.90 and dy >= 0.15 and dy <= 0.42
+	return float(land_hit["normal"].y) >= 0.90 and dy >= min_rise and dy <= 0.42
 
 func _try_ai_step_jump(delta: float, desired_dir: Vector3, next_pt: Vector3) -> void:
 	## Wheel-leg AI jumps ONLY over verified climbable 200mm/400mm steps & low tunnel beams (NEVER into unjumpable walls/pillars!).
