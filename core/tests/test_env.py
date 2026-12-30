@@ -1165,3 +1165,33 @@ def test_fortress_rate_and_stance_budget():
     r.stance_mobile_used_s = 170
     eng._tick_robot_lifecycle_and_move(r, 15)
     assert r.stance == "mobile" and r.stance_mobile_used_s == 185
+
+
+def test_rune_opportunities_and_durations():
+    eng, r = _field_probe()
+    eng.scenario.runes_enabled = True
+    ts = eng.teams[r.team]
+    for t, kind, idx in ((0, "small", 0), (90, "small", 1), (180, "large", 0),
+                         (255, "large", 1), (330, "large", 2)):
+        eng.set_match_time(t)
+        assert eng.current_rune_window() == (kind, idx)
+    n = eng.graph.node_by_id["R_RUNE_ZONE"]
+    r.current_node_idx = r.target_node_idx = n.idx
+    r.x, r.y, r.z = n.x, n.y, n.z
+    ts.rune_skill = 0.0
+    eng.set_match_time(90)
+    eng._tick_robot_lifecycle_and_move(r, 0.1)
+    assert ts.rune_operator_until == 110
+    eng.set_match_time(110)
+    eng._advance_rune_attempt(ts)
+    assert ts.rune_initiator == "" and eng.is_rune_unclaimed_for("red")
+    eng.set_match_time(179)
+    eng._tick_robot_lifecycle_and_move(r, 0.1)
+    assert ts.rune_attempt_kind == "small"
+    eng.set_match_time(180)
+    eng._advance_rune_attempt(ts)
+    assert ts.rune_initiator == "" and eng.is_rune_unclaimed_for("red")
+    for hits, expected in enumerate((30, 35, 40, 45, 50, 60), start=5):
+        eng._large_rune(ts, hits, 9.5)
+        assert ts.rune_buff_timer_s == expected
+        assert (ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult) == (3, 0.5, 5)

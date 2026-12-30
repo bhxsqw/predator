@@ -209,6 +209,9 @@ class TeamState:
     rune_cooling_mult: float = 1.0
     small_rune_bonus_xp_remaining: float = 0.0
     rune_skill: float = 0.65
+    rune_operator_until: float = 0.0
+    rune_attempt_kind: str = ""
+    rune_initiator: str = ""
 
     # Dart System (max 4 darts total per match)
     dart_profile: str = "medium"

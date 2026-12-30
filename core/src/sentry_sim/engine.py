@@ -797,7 +797,7 @@ class RMUC2027Engine:
         for rtype in ("small", "large"):
             key = f"{rtype}_rune"
             for idx, (t0, t1) in enumerate(em[key]["windows_s"]):
-                if float(t0) <= self.t <= float(t1):
+                if float(t0) <= self.t < float(t1):
                     return rtype, idx
         return None
 
@@ -805,7 +805,28 @@ class RMUC2027Engine:
         rw = self.current_rune_window()
         if rw is None:
             return False
-        return (team, rw[0], rw[1]) not in self._rune_claimed_windows
+        ts = self.teams[team]
+        if ts.rune_buff_timer_s > 0:
+            return False
+        if ts.rune_attempt_kind == rw[0] and self.t < ts.rune_operator_until:
+            return True
+        return any((team, rw[0], idx) not in self._rune_claimed_windows for idx in range(rw[1] + 1))
+
+    def _advance_rune_attempt(self, ts: TeamState) -> None:
+        if not ts.rune_initiator:
+            return
+        window = self.current_rune_window()
+        if not window or window[0] != ts.rune_attempt_kind or self.t >= ts.rune_operator_until:
+            self.robots[ts.rune_initiator].rune_attempt_progress_s = 0.0
+            ts.rune_initiator = ""
+            ts.rune_operator_until = 0.0
+
+    def _large_rune(self, ts: TeamState, hits: int, rings: float) -> None:
+        durations = self.rules["energy_mechanism"]["large_rune"]["duration_by_hits_s"]
+        ts.rune_buff_timer_s = durations[hits - 5]
+        ts.rune_atk_mult = 3.0 if rings > 9 else (2.0 if rings > 7 else 1.5)
+        ts.rune_def_bonus = 0.50 if rings > 9 else 0.25
+        ts.rune_cooling_mult = 5.0 if rings > 9 else (3.0 if rings > 8 else (2.0 if rings > 3 else 1.0))
 
     def is_out_of_combat(self, r: RobotState) -> bool:
         """Official RMUC: alive and >= 6 consecutive seconds without firing OR taking damage."""
@@ -1265,8 +1286,9 @@ class RMUC2027Engine:
 
         for team in ("red", "blue"):
             ts = self.teams[team]
+            self._advance_rune_attempt(ts)
             if ts.rune_buff_timer_s > 0.0:
-                ts.rune_buff_timer_s = max(0.0, ts.rune_buff_timer_s - dt)
+                ts.rune_buff_timer_s = max(0.0, round(ts.rune_buff_timer_s - dt, 9))
                 if ts.rune_buff_timer_s <= 0.0:
                     ts.rune_active_type = None
                     ts.rune_atk_mult = 1.0
@@ -1974,20 +1996,28 @@ class RMUC2027Engine:
             and r.current_node_idx == own_rune_idx
             and not r.is_moving
             and r.ammo > 15.0
-            and (r.team, rw[0], rw[1]) not in self._rune_claimed_windows
+            and self.is_rune_unclaimed_for(r.team)
+            and ts.rune_initiator in ("", r.robot_id)
         ):
             rtype, widx = rw
+            if not ts.rune_initiator:
+                idx = next(i for i in range(widx + 1) if (r.team, rtype, i) not in self._rune_claimed_windows)
+                self._rune_claimed_windows.add((r.team, rtype, idx))
+                ts.rune_attempt_kind = rtype
+                ts.rune_initiator = r.robot_id
+                ts.rune_operator_until = self.t + self.rules["energy_mechanism"]["operator_window_s"]
             rcfg = self.rules["energy_mechanism"][f"{rtype}_rune"]
             rate = 1.15 if r.fire_intent == "interact" else 1.0
             prev_prog = r.rune_attempt_progress_s
             r.rune_attempt_progress_s += dt * rate
             if r.robot_id == f"{self.agent_team}_sentry" and r.rune_attempt_progress_s > max(0.0, prev_prog):
-                self.step_stats["sentry_rune_progress_delta"] += r.rune_attempt_progress_s - max(0.0, prev_prog)
+                self._add_stat("sentry_rune_progress_delta", r.rune_attempt_progress_s - max(0.0, prev_prog))
             r.ammo = max(0.0, r.ammo - 3.0 * dt)
             if r.rune_attempt_progress_s >= float(rcfg["activation_time_s"]):
                 if self.rng.random() < ts.rune_skill:
                     r.rune_attempt_progress_s = 0.0
-                    self._rune_claimed_windows.add((r.team, rtype, widx))
+                    ts.rune_initiator = ""
+                    ts.rune_operator_until = 0.0
                     ts.rune_active_type = rtype
                     xp_cfg = self.rules.get("experience_system", {})
                     if rtype == "small":
@@ -1997,12 +2027,9 @@ class RMUC2027Engine:
                         ts.rune_cooling_mult = float(rcfg.get("cooling_mult", 1.0))
                         ts.small_rune_bonus_xp_remaining = float(xp_cfg.get("small_rune_bonus_xp_cap", 1200.0))
                     else:
-                        if ts.rune_skill >= 0.85:
-                            ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 3.0, 0.50, 5.0, 55.0
-                        elif ts.rune_skill >= 0.65:
-                            ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 2.0, 0.25, 3.0, 45.0
-                        else:
-                            ts.rune_atk_mult, ts.rune_def_bonus, ts.rune_cooling_mult, ts.rune_buff_timer_s = 1.5, 0.25, 2.0, 35.0
+                        # No individual blade positions on the tactical graph.
+                        hits = 5 + self.rng.binomial(5, ts.rune_skill)
+                        self._large_rune(ts, hits, 1.0 + 9.0 * ts.rune_skill)
                         # Official Sec 5.6.3: Large Rune splits 750 XP equally among alive friendly Infantry!
                         alive_infs = [
                             inf for inf in self.robots.values()
@@ -2015,7 +2042,7 @@ class RMUC2027Engine:
                     ts.rune_def_mult = 1.0 / max(0.25, 1.0 - ts.rune_def_bonus)
                     r.runes_activated += 1
                     if r.robot_id == f"{self.agent_team}_sentry":
-                        self.step_stats[f"sentry_rune_{rtype}"] += 1.0
+                        self._add_stat(f"sentry_rune_{rtype}")
                     label = "大能量机关" if rtype == "large" else "小能量机关"
                     self.step_events.append(
                         f"[{self.t:.0f}s] {r.robot_id} 成功激活{label}! ({ts.rune_buff_timer_s:.0f}s)"

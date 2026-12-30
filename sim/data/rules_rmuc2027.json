@@ -70,12 +70,12 @@
     "small_rune": {
       "windows_s": [
         [
-          5.0,
-          88.0
+          0.0,
+          90.0
         ],
         [
-          92.0,
-          178.0
+          90.0,
+          180.0
         ]
       ],
       "activation_time_s": 5.0,
@@ -88,29 +88,37 @@
     "large_rune": {
       "windows_s": [
         [
-          182.0,
-          250.0
+          180.0,
+          255.0
         ],
         [
-          257.0,
-          325.0
+          255.0,
+          330.0
         ],
         [
-          332.0,
-          405.0
+          330.0,
+          420.0
         ]
       ],
       "activation_time_s": 6.5,
-      "duration_s": 45.0,
       "atk_mult": 2.0,
       "def_bonus": 0.25,
       "cooling_mult": 2.0,
-      "control_bonus": 0.0
+      "control_bonus": 0.0,
+      "duration_by_hits_s": [
+        30,
+        35,
+        40,
+        45,
+        50,
+        60
+      ]
     },
     "team_skill_range": [
       0.35,
       0.92
-    ]
+    ],
+    "operator_window_s": 20.0
   },
   "terrain_buffs": {
     "crossing_def_bonus": 0.25,

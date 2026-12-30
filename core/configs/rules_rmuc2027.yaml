@@ -78,7 +78,7 @@ energy_mechanism:
   enabled: true
   small_rune:
     # Charges granted at 0:00 and 1:30 (usable before 3:00 / 180s)
-    windows_s: [[5.0, 88.0], [92.0, 178.0]]
+    windows_s: [[0.0, 90.0], [90.0, 180.0]]
     activation_time_s: 5.0
     duration_s: 45.0                # Official: 45s duration
     atk_mult: 1.00                  # Official small rune: 25% defense for all robots + outpost + base
@@ -87,13 +87,14 @@ energy_mechanism:
     control_bonus: 0.0
   large_rune:
     # Charges granted at 3:00, 4:15, 5:30 (180s, 255s, 330s)
-    windows_s: [[182.0, 250.0], [257.0, 325.0], [332.0, 405.0]]
+    windows_s: [[180.0, 255.0], [255.0, 330.0], [330.0, 420.0]]
     activation_time_s: 6.5
-    duration_s: 45.0                # Official Table 5-23: 30-60s based on arms lit
+    duration_by_hits_s: [30, 35, 40, 45, 50, 60]  # Table 5-23, five through ten arms
     atk_mult: 2.00                  # Official Table 5-22: 150%-300% scaled by team skill/ring
     def_bonus: 0.25                 # Official: 25% (or 50% at 9-10 ring)
     cooling_mult: 2.00              # Official: 2x-5x cooling
     control_bonus: 0.0
+  operator_window_s: 20.0
   team_skill_range: [0.35, 0.92]
 
 # Official RMUC 2027 V1.0.0 Terrain & Crossing Buffs (Sec 5.6.4, Table 5-27)
